@@ -1,0 +1,474 @@
+{
+  "videos": {
+    "python_automation_for_non-programmers_step_by_step": {
+      "slug": "python_automation_for_non-programmers_step_by_step",
+      "keyword": "python automation for non-programmers step by step",
+      "views": 5,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 348,
+      "upload_date": "2026-06-18",
+      "script_words": 1102,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-06-22T00:06:51.590859",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "machine_learning_tutorial": {
+      "slug": "machine_learning_tutorial",
+      "keyword": "machine learning tutorial",
+      "views": 2,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 601,
+      "upload_date": "2026-06-18",
+      "script_words": 1828,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.5,
+      "recorded_at": "2026-06-22T00:06:51.609066",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "machine_learning_explained_in_plain_english": {
+      "slug": "machine_learning_explained_in_plain_english",
+      "keyword": "machine learning explained in plain english",
+      "views": 2,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 351,
+      "upload_date": "2026-06-18",
+      "script_words": 1076,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.5,
+      "recorded_at": "2026-06-22T00:06:51.615342",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "how_to_use_ai_to_automate_your_daily_tasks": {
+      "slug": "how_to_use_ai_to_automate_your_daily_tasks",
+      "keyword": "how to use ai to automate your daily tasks",
+      "views": 2,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 332,
+      "upload_date": "2026-06-18",
+      "script_words": 1079,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-06-22T00:06:51.620627",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "gop_artificial_intelligence_regulation_debate": {
+      "slug": "gop_artificial_intelligence_regulation_debate",
+      "keyword": "gop artificial intelligence regulation debate",
+      "views": 1,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 361,
+      "upload_date": "2026-06-18",
+      "script_words": 1118,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-06-22T00:06:51.626679",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "chatgpt_tips_and_tricks": {
+      "slug": "chatgpt_tips_and_tricks",
+      "keyword": "chatgpt tips and tricks",
+      "views": 2,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 626,
+      "upload_date": "2026-06-18",
+      "script_words": 1866,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.5,
+      "recorded_at": "2026-06-22T00:06:51.637716",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "best_free_ai_tools_for_beginners_in_2025": {
+      "slug": "best_free_ai_tools_for_beginners_in_2025",
+      "keyword": "best free ai tools for beginners in 2025",
+      "views": 0,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 353,
+      "upload_date": "2026-06-18",
+      "script_words": 1102,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-06-22T00:06:51.642682",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "best_ai_tools_to_make_money_online_in_2025": {
+      "slug": "best_ai_tools_to_make_money_online_in_2025",
+      "keyword": "best ai tools to make money online in 2025",
+      "views": 2,
+      "likes": 2,
+      "comments": 1,
+      "duration_s": 616,
+      "upload_date": "2026-06-18",
+      "script_words": 1890,
+      "thumbnail_style": -1,
+      "engagement_rate": 1.5,
+      "recorded_at": "2026-06-22T00:06:51.648349",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "artificial_intelligence_paragraph": {
+      "slug": "artificial_intelligence_paragraph",
+      "keyword": "artificial intelligence paragraph",
+      "views": 1,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 675,
+      "upload_date": "2026-06-18",
+      "script_words": 1928,
+      "thumbnail_style": -1,
+      "engagement_rate": 1.0,
+      "recorded_at": "2026-06-22T00:06:51.653628",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "artificial_intelligence": {
+      "slug": "artificial_intelligence",
+      "keyword": "artificial intelligence",
+      "views": 3,
+      "likes": 1,
+      "comments": 1,
+      "duration_s": 543,
+      "upload_date": "2026-06-18",
+      "script_words": 1736,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.6667,
+      "recorded_at": "2026-06-22T00:06:51.658878",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "ai_tools_for_video_creation": {
+      "slug": "ai_tools_for_video_creation",
+      "keyword": "ai tools for video creation",
+      "views": 3,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 630,
+      "upload_date": "2026-06-18",
+      "script_words": 2088,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.3333,
+      "recorded_at": "2026-06-22T00:06:51.664160",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "ai_tools_cyberattack_sophistication": {
+      "slug": "ai_tools_cyberattack_sophistication",
+      "keyword": "ai tools cyberattack sophistication",
+      "views": 1,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 392,
+      "upload_date": "2026-06-18",
+      "script_words": 1185,
+      "thumbnail_style": -1,
+      "engagement_rate": 1.0,
+      "recorded_at": "2026-06-22T00:06:51.668917",
+      "upload_hour": 0,
+      "upload_day": "Thursday"
+    },
+    "fifaworldcup26": {
+      "slug": "fifaworldcup26",
+      "keyword": "fifaworldcup26",
+      "views": 2,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 609,
+      "upload_date": "2026-06-20",
+      "script_words": 1872,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-06-22T00:06:51.631933",
+      "upload_hour": 0,
+      "upload_day": "Saturday"
+    },
+    "messi": {
+      "slug": "messi",
+      "keyword": "messi",
+      "views": 1,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 610,
+      "upload_date": "2026-06-20",
+      "script_words": 1842,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-06-22T00:06:51.602036",
+      "upload_hour": 0,
+      "upload_day": "Saturday"
+    },
+    "ai_productivity_sales_compensation_and_transparency_trends_s": {
+      "slug": "ai_productivity_sales_compensation_and_transparency_trends_s",
+      "keyword": "ai productivity sales compensation and transparency trends s",
+      "views": 0,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 597,
+      "upload_date": "2026-06-21",
+      "script_words": 1777,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-06-22T00:06:51.674964",
+      "upload_hour": 0,
+      "upload_day": "Sunday"
+    }
+  },
+  "topic_scores": {
+    "python": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "automation": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "non": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "programmers": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "step": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "machine": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 2,
+      "total_views": 4
+    },
+    "learning": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 2,
+      "total_views": 4
+    },
+    "plain": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "english": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "automate": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "daily": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "tasks": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "gop": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "artificial": {
+      "avg_views": 2,
+      "max_views": 3,
+      "count": 3,
+      "total_views": 5
+    },
+    "intelligence": {
+      "avg_views": 2,
+      "max_views": 3,
+      "count": 3,
+      "total_views": 5
+    },
+    "regulation": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "debate": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "chatgpt": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "tips": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "tricks": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "tools": {
+      "avg_views": 2,
+      "max_views": 3,
+      "count": 4,
+      "total_views": 6
+    },
+    "money": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "online": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "paragraph": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "video": {
+      "avg_views": 3,
+      "max_views": 3,
+      "count": 1,
+      "total_views": 3
+    },
+    "creation": {
+      "avg_views": 3,
+      "max_views": 3,
+      "count": 1,
+      "total_views": 3
+    },
+    "cyberattack": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "sophistication": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "messi": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "productivity": {
+      "avg_views": 0,
+      "max_views": 0,
+      "count": 1,
+      "total_views": 0
+    },
+    "sales": {
+      "avg_views": 0,
+      "max_views": 0,
+      "count": 1,
+      "total_views": 0
+    },
+    "compensation": {
+      "avg_views": 0,
+      "max_views": 0,
+      "count": 1,
+      "total_views": 0
+    },
+    "transparency": {
+      "avg_views": 0,
+      "max_views": 0,
+      "count": 1,
+      "total_views": 0
+    },
+    "trends": {
+      "avg_views": 0,
+      "max_views": 0,
+      "count": 1,
+      "total_views": 0
+    }
+  },
+  "insights": {
+    "total_videos": 15,
+    "avg_views": 2,
+    "max_views": 5,
+    "total_views": 27,
+    "avg_likes": 1,
+    "avg_engagement": 0.4,
+    "best_upload_day": "Thursday",
+    "best_day_avg_views": 2,
+    "best_script_length": "medium(800-1400)",
+    "top_videos": [
+      {
+        "slug": "python_automation_for_non-programmers_step_by_step",
+        "keyword": "python automation for non-programmers step by step",
+        "views": 5
+      },
+      {
+        "slug": "artificial_intelligence",
+        "keyword": "artificial intelligence",
+        "views": 3
+      },
+      {
+        "slug": "ai_tools_for_video_creation",
+        "keyword": "ai tools for video creation",
+        "views": 3
+      },
+      {
+        "slug": "machine_learning_tutorial",
+        "keyword": "machine learning tutorial",
+        "views": 2
+      },
+      {
+        "slug": "machine_learning_explained_in_plain_english",
+        "keyword": "machine learning explained in plain english",
+        "views": 2
+      }
+    ]
+  },
+  "updated_at": "2026-06-22T00:06:51.675715"
+}

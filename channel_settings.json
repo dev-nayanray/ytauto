@@ -1,9 +1,12 @@
 {
-  "channel_niche": "AI & Tech",
-  "channel_description": "We create AI & tech tutorials that help people work smarter.",
+  "channel_niche": "Football",
+  "channel_description": "We create football content covering FIFA World Cup 2026, Lionel Messi, Argentina, match highlights, football news, tactical analysis, player stories, and the biggest moments from the world's most popular sport.\n",
   "seed_topics": [
-    "AI tools",
-    "ChatGPT"
+    "football",
+    "messi",
+    "argentina",
+    "fifawordcup",
+    "fifawordcup2026"
   ],
   "default_count": 1,
   "voice_style": "professional",
@@ -14,5 +17,6 @@
   "auto_reply_tone": "friendly",
   "auto_reply_on_upload": true,
   "auto_short_on_upload": true,
-  "short_hook_style": "question"
+  "short_hook_style": "question",
+  "monthly_budget_usd": 50.0
 }

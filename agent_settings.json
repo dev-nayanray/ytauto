@@ -1,0 +1,8 @@
+{
+  "auto_learn": true,
+  "interval_hours": 6,
+  "auto_analyze_goals": true,
+  "last_learn_at": "2026-06-22T00:06:51.706835",
+  "last_learn_count": 12,
+  "next_learn_at": "2026-06-22T06:06:51.706835"
+}
