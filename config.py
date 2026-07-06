@@ -75,14 +75,32 @@ VIDEO_FPS: int = 30
 CLIPS_PER_KEYWORD: int = 12
 
 # ── Script pacing ──────────────────────────────────────────────────────────────
-TARGET_VIDEO_MINUTES: int = 10
+# v3: dropped from 10 to 6 minutes (audit root cause: 10 min of narration
+# played against generic/looping stock B-roll asked for a retention curve no
+# faceless format could sustain — a 55%-retention 6-minute video beats a
+# 20%-retention 10-minute video on every metric YouTube's algorithm rewards).
+# Override with TARGET_VIDEO_MINUTES in .env once real watch-time data
+# justifies going longer again.
+TARGET_VIDEO_MINUTES: int = int(os.environ.get("TARGET_VIDEO_MINUTES", "6"))
 WORDS_PER_MINUTE: int = 150
-TARGET_WORD_COUNT: int = WORDS_PER_MINUTE * TARGET_VIDEO_MINUTES  # ≈ 1 050
+TARGET_WORD_COUNT: int = WORDS_PER_MINUTE * TARGET_VIDEO_MINUTES  # ≈ 900 at the new default
 
 # ── YouTube upload limits ──────────────────────────────────────────────────────
-MAX_UPLOADS_PER_DAY: int = 6
+# v3: capped from 6 to 1 upload/day by default. Up to 6 same-day uploads,
+# always immediately public, is exactly the fingerprint YouTube's spam/
+# quality classifiers are tuned to suppress on a new/small channel (v2
+# audit root cause #8). Override with MAX_UPLOADS_PER_DAY in .env once the
+# channel has enough history to justify a faster cadence.
+MAX_UPLOADS_PER_DAY: int = int(os.environ.get("MAX_UPLOADS_PER_DAY", "1"))
 YOUTUBE_CATEGORY_ID: str = "28"   # Science & Technology
-YOUTUBE_PRIVACY: str = os.environ.get("YOUTUBE_PRIVACY", "public")  # "public" or "private"
+# "public" | "private" | "unlisted" | "scheduled" (default — private now,
+# automatically flips public at the computed publish_at time via YouTube's
+# own publishAt field). Existing installs that already set YOUTUBE_PRIVACY
+# explicitly to "public"/"private"/"unlisted" in .env keep that exact
+# literal behavior unchanged — "scheduled" only applies to new/default
+# installs that never set this var, per the v2 audit's recommendation to
+# stop publishing instantly-public on a brand-new channel.
+YOUTUBE_PRIVACY: str = os.environ.get("YOUTUBE_PRIVACY", "scheduled")
 
 # ── Telegram Bot ───────────────────────────────────────────────────────────────
 TELEGRAM_BOT_TOKEN: str = os.environ.get("TELEGRAM_BOT_TOKEN", "")

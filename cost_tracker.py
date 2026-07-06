@@ -143,6 +143,34 @@ def get_summary() -> dict:
     }
 
 
+def check_budget() -> dict:
+    """
+    Compares this-month spend against channel_settings.monthly_budget_usd.
+
+    Why this exists
+    ----------------
+    v1/v2 (and the v3 engines added since) tracked `monthly_budget_usd` as a
+    number the dashboard displayed, but nothing ever compared real spend
+    against it — it was purely decorative. That became a real risk once the
+    v3 pipeline started making 15-25x more API calls per video (Title AI,
+    Hook Optimizer, Thumbnail AI, the Recommendation Engine's per-candidate
+    LLM judge, the multi-stage Script Intelligence pipeline). This is the
+    actual enforcement point: master.py checks it before starting each video
+    and refuses to start a new one once the monthly budget is exceeded,
+    rather than silently spending past it.
+
+    Returns {"within_budget": bool, "spent": float, "budget": float, "pct_used": float}.
+    """
+    try:
+        import channel_settings
+        budget = float(channel_settings.get("monthly_budget_usd", 50.0) or 50.0)
+    except Exception:
+        budget = 50.0
+    spent = get_summary().get("this_month_cost_usd", 0.0)
+    pct = round(spent / budget * 100, 1) if budget > 0 else 0.0
+    return {"within_budget": spent < budget, "spent": spent, "budget": budget, "pct_used": pct}
+
+
 def get_per_video() -> list[dict]:
     """Aggregate cost totals per video slug, sorted by cost descending."""
     entries = _load()

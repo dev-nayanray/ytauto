@@ -38,6 +38,10 @@ _COMMANDS = [
     {"command": "shorts",   "description": "Generated Shorts list"},
     {"command": "short",    "description": "Generate short  /short <keyword>"},
     {"command": "schedule", "description": "Show schedule config"},
+    {"command": "review",   "description": "List videos held for review"},
+    {"command": "approve",  "description": "Approve a held video  /approve <slug>"},
+    {"command": "reject",   "description": "Reject a held video  /reject <slug>"},
+    {"command": "ask",      "description": "Ask the growth intelligence layer  /ask <question>"},
 ]
 
 
@@ -84,6 +88,10 @@ async def start_listener(
     get_analytics: Callable[[], dict],
     trigger_stop:  Callable[[], None],
     get_schedule:  Callable[[], dict],
+    get_review_queue: Callable[[], list] | None = None,
+    trigger_approve:  Callable[[str], Awaitable[dict]] | None = None,
+    trigger_reject:   Callable[[str], Awaitable[dict]] | None = None,
+    trigger_ask:      Callable[[str], Awaitable[str]] | None = None,
 ) -> None:
     """
     Long-poll Telegram and dispatch commands.
@@ -122,6 +130,8 @@ async def start_listener(
                     text, chat_id,
                     get_status, trigger_run, trigger_short,
                     get_analytics, trigger_stop, get_schedule,
+                    get_review_queue, trigger_approve, trigger_reject,
+                    trigger_ask,
                 )
         except asyncio.CancelledError:
             logger.info("Telegram command listener stopped.")
@@ -140,6 +150,10 @@ async def _dispatch(
     get_analytics: Callable,
     trigger_stop:  Callable,
     get_schedule:  Callable,
+    get_review_queue: Callable | None = None,
+    trigger_approve:  Callable | None = None,
+    trigger_reject:   Callable | None = None,
+    trigger_ask:      Callable | None = None,
 ) -> None:
     parts = text.split()
     raw_cmd = parts[0].lower().lstrip("/").split("@")[0]
@@ -165,6 +179,10 @@ async def _dispatch(
             "/short &lt;keyword&gt; — Make a Short\n"
             "  e.g. <code>/short chatgpt tips</code>\n"
             "/schedule — Current schedule\n"
+            "/review — Videos held by the Quality Gate\n"
+            "/approve &lt;slug&gt; — Approve a held video and upload it\n"
+            "/reject &lt;slug&gt; — Reject a held video (stays unpublished)\n"
+            "/ask &lt;question&gt; — Ask the growth intelligence layer\n"
             "/help — This message")
 
     elif raw_cmd == "status":
@@ -289,6 +307,67 @@ async def _dispatch(
             f"Daily time: <code>{time_}</code>\n"
             f"Videos/run: <b>{count}</b>\n\n"
             f"<i>Change in the dashboard → Schedule section.</i>")
+
+    elif raw_cmd == "review":
+        if not get_review_queue:
+            _reply(chat_id, "⚠️ Review queue not available.")
+            return
+        queue = get_review_queue()
+        if not queue:
+            _reply(chat_id, "✅ Nothing held for review right now.")
+            return
+        lines = [f"⏸ <b>Held for Review ({len(queue)})</b>\n"]
+        for v in queue[:10]:
+            lines.append(
+                f"• <b>{v['slug']}</b> — quality {v.get('quality_score', '?')}\n"
+                f"  <i>{(v.get('title') or v['keyword'])[:60]}</i>"
+            )
+        lines.append("\nUse <code>/approve &lt;slug&gt;</code> or <code>/reject &lt;slug&gt;</code>")
+        _reply(chat_id, "\n".join(lines))
+
+    elif raw_cmd == "approve":
+        if not trigger_approve:
+            _reply(chat_id, "⚠️ Approve action not available.")
+            return
+        if not args:
+            _reply(chat_id, "Usage: <code>/approve &lt;slug&gt;</code>\nSee /review for the list.")
+            return
+        slug = args[0]
+        result = await trigger_approve(slug)
+        if result.get("error"):
+            _reply(chat_id, f"❌ {result['error']}")
+        else:
+            _reply(chat_id, f"✅ Approved and uploading: <b>{slug}</b>")
+
+    elif raw_cmd == "ask":
+        if not trigger_ask:
+            _reply(chat_id, "⚠️ Growth intelligence not available.")
+            return
+        if not args:
+            _reply(chat_id,
+                "Usage: <code>/ask &lt;question&gt;</code>\n\n"
+                "Examples:\n"
+                "<code>/ask what should I publish tomorrow</code>\n"
+                "<code>/ask what title pattern gets the best CTR</code>\n"
+                "<code>/ask which competitors are exploding today</code>")
+            return
+        question = " ".join(args)
+        answer = await trigger_ask(question)
+        _reply(chat_id, f"🧠 <b>Growth Intelligence</b>\n\n{answer}")
+
+    elif raw_cmd == "reject":
+        if not trigger_reject:
+            _reply(chat_id, "⚠️ Reject action not available.")
+            return
+        if not args:
+            _reply(chat_id, "Usage: <code>/reject &lt;slug&gt;</code>\nSee /review for the list.")
+            return
+        slug = args[0]
+        result = await trigger_reject(slug)
+        if result.get("error"):
+            _reply(chat_id, f"❌ {result['error']}")
+        else:
+            _reply(chat_id, f"🚫 Rejected: <b>{slug}</b>")
 
     else:
         _reply(chat_id,

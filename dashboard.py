@@ -62,6 +62,7 @@ async def lifespan(app_: FastAPI):  # type: ignore[override]
         asyncio.create_task(_milestone_checker_loop()),
         asyncio.create_task(_goal_checker_loop()),
         asyncio.create_task(_agent_auto_learn_loop()),
+        asyncio.create_task(_competitor_scan_loop()),
     ]
     yield
     for t in tasks:
@@ -1971,7 +1972,7 @@ async def _agent_learn_task() -> None:
                     except Exception:
                         pass
                 records.append({
-                    "slug": slug, "keyword": slug.replace("_", " "),
+                    "slug": slug, "keyword": slug.replace("_", " "), "video_id": vid_id,
                     "views": int(s.get("viewCount", 0)),
                     "likes": int(s.get("likeCount", 0)),
                     "comments": int(s.get("commentCount", 0)),
@@ -1979,12 +1980,59 @@ async def _agent_learn_task() -> None:
                     "upload_date": pub,
                     "script_words": script_words,
                 })
+
+        # ── v3: layer in real per-video Analytics (CTR, impressions,
+        # retention curve, traffic sources) on top of the free Data API
+        # numbers above. This is the piece that was previously entirely
+        # missing — v[ctr]/v[watch_minutes] were hardcoded to None because
+        # "per-video watch data requires Analytics API per-video query" (see
+        # the old comment on this endpoint). Best-effort per video: a
+        # non-YPP channel simply won't get impressions/CTR back, everything
+        # else (retention, traffic sources, watch time) still populates.
+        try:
+            import youtube_analytics as _yta
+            for rec in records:
+                try:
+                    extra = await asyncio.to_thread(
+                        _yta.get_full_video_analytics, rec["video_id"], rec["upload_date"]
+                    )
+                except Exception as exc:
+                    logger.debug(f"analytics fetch failed for {rec['slug']}: {exc}")
+                    continue
+                if not extra:
+                    continue
+                rec["ctr"] = extra.get("impressionClickThroughRate")
+                rec["impressions"] = extra.get("impressions")
+                rec["avg_view_duration_s"] = extra.get("averageViewDuration")
+                rec["avg_percentage_viewed"] = extra.get("averageViewPercentage")
+                rec["retention_curve"] = extra.get("retention_curve") or None
+                rec["traffic_sources"] = extra.get("traffic_sources") or None
+                rec["subscribers_gained"] = extra.get("subscribersGained")
+                rec["shares"] = extra.get("shares")
+                rec["returning_viewers_pct"] = extra.get("returning_viewers_pct")
+        except Exception as exc:
+            logger.debug(f"per-video analytics layer skipped: {exc}")
+
         count = await asyncio.to_thread(_agent.record_batch, records)
         await _broadcast({"type": "log", "level": "INFO",
                           "text": f"🤖 Agent: learned from {count} videos"})
         await _broadcast({"type": "agent_updated",
                           "insights": _agent.get_insights(),
                           "recommendations": _agent.get_recommendations()})
+
+        # Self-Optimization Engine: mine title/hook/thumbnail category
+        # performance into db.learnings — this is what feeds prompt
+        # evolution (self_optimize.get_prompt_evolution_context) back into
+        # titles.py/hooks.py's generation prompts.
+        try:
+            import self_optimize as _so
+            n_learnings = await asyncio.to_thread(_so.refresh_learnings)
+            if n_learnings:
+                await _broadcast({"type": "log", "level": "INFO",
+                                  "text": f"🧠 Self-Optimization: {n_learnings} new learning(s) from variant performance"})
+        except Exception as exc:
+            logger.debug(f"Self-optimization refresh skipped: {exc}")
+
         # Also run goal check with fresh data
         await asyncio.to_thread(_run_goal_check)
     except Exception as exc:
@@ -1992,6 +2040,259 @@ async def _agent_learn_task() -> None:
                           "text": f"Agent learn failed: {exc}"})
     finally:
         await _task_end("agent_learn")
+
+
+# ── Competitor Intelligence Engine ────────────────────────────────────────────
+
+@app.get("/api/competitors")
+async def list_competitors() -> JSONResponse:
+    """Configured competitor channels + their most recent tracked videos."""
+    import db as _db
+    channels = _db.get_competitor_channels()
+    top_videos = _db.get_top_competitor_videos(limit=30, since_days=30)
+    return JSONResponse({"channels": channels, "top_videos": top_videos})
+
+
+@app.post("/api/competitors/add")
+async def add_competitor(request: Request) -> JSONResponse:
+    """Body: {"channel": "@handle | URL | UC..."}"""
+    body = await request.json()
+    handle = (body.get("channel") or "").strip()
+    if not handle:
+        return JSONResponse({"error": "channel is required"}, status_code=400)
+    import competitor as _comp
+    import channel_settings as _cs
+    meta = await asyncio.to_thread(_comp.add_competitor_channel, handle)
+    if not meta:
+        return JSONResponse({"error": f"Could not resolve channel: {handle}"}, status_code=404)
+    settings = _cs.load()
+    ids = list(settings.get("competitor_channel_ids", []) or [])
+    if meta["channel_id"] not in ids:
+        ids.append(meta["channel_id"])
+        settings["competitor_channel_ids"] = ids
+        _cs.save(settings)
+    return JSONResponse({"added": meta})
+
+
+@app.delete("/api/competitors/{channel_id}")
+async def remove_competitor(channel_id: str) -> JSONResponse:
+    import channel_settings as _cs
+    settings = _cs.load()
+    ids = [c for c in (settings.get("competitor_channel_ids", []) or []) if c != channel_id]
+    settings["competitor_channel_ids"] = ids
+    _cs.save(settings)
+    return JSONResponse({"removed": channel_id})
+
+
+@app.post("/api/competitors/scan")
+async def trigger_competitor_scan() -> JSONResponse:
+    asyncio.create_task(_competitor_scan_task())
+    return JSONResponse({"status": "started"})
+
+
+async def _competitor_scan_task() -> None:
+    await _task_start("competitor_scan", "research", "", "Competitor Intelligence: scanning tracked channels…")
+    try:
+        import competitor as _comp
+        result = await asyncio.to_thread(_comp.run_competitor_scan)
+        await _broadcast({
+            "type": "log", "level": "INFO",
+            "text": (f"🔎 Competitor scan: {result['channels_checked']} channel(s), "
+                      f"{result['videos_seen']} video(s), "
+                      f"{len(result['top_videos'])} flagged for deep analysis"),
+        })
+        await _broadcast({"type": "competitors_updated", "top_videos": result["top_videos"]})
+
+        # Telegram alert for genuinely-viral, replicate-worthy, low-saturation finds
+        try:
+            import telegram_bot as _tg
+            for v in result["top_videos"]:
+                a = v.get("analysis", {})
+                if a.get("is_genuinely_viral") and a.get("should_replicate") and a.get("saturation_risk") != "high":
+                    _tg.send(
+                        f"🕵️ <b>Competitor video breaking out</b>\n\n"
+                        f"<b>{v['channel_title']}</b>: {v['title'][:80]}\n"
+                        f"👁 {v['views']:,} views ({v['views_per_hour']:.0f}/hr)\n\n"
+                        f"<b>Why:</b> {a.get('why_growing', '')}\n"
+                        f"<b>Replicate:</b> {a.get('replicate_reasoning', '')}\n"
+                        f"<b>Saturation:</b> {a.get('saturation_risk', 'unknown')}"
+                    )
+        except Exception:
+            pass
+    except Exception as exc:
+        await _broadcast({"type": "log", "level": "ERROR", "text": f"Competitor scan failed: {exc}"})
+    finally:
+        await _task_end("competitor_scan")
+
+
+async def _competitor_scan_loop() -> None:
+    """Periodic competitor scan — interval configurable via channel_settings."""
+    await asyncio.sleep(90)   # let the server finish starting up first
+    while True:
+        try:
+            import channel_settings as _cs
+            interval_h = int(_cs.get("competitor_scan_interval_hours", 12))
+            if _cs.get("competitor_channel_ids"):
+                await _competitor_scan_task()
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning(f"Competitor scan loop error: {exc}")
+            interval_h = 12
+        await asyncio.sleep(max(1, interval_h) * 3600)
+
+
+# ── Human Approval Dashboard ──────────────────────────────────────────────────
+#
+# Why this exists
+# ----------------
+# The Quality Gate (quality_gate.py) holds a video instead of uploading it
+# when it fails threshold — but "held" needs somewhere a human can actually
+# see it and decide. This surfaces every held video with the full picture
+# the brief asks for (topic, competition, trend score, thumbnail, title,
+# hook, predicted CTR/retention/views/subscribers, quality score, and a
+# plain-language publish recommendation) and lets a human approve (upload
+# anyway) or reject (leave unpublished) with one call — reusing the existing
+# /api/upload/{slug} upload path rather than duplicating it.
+
+def _review_queue_slugs() -> list[str]:
+    if not OUTPUT_DIR.exists():
+        return []
+    return [d.name for d in OUTPUT_DIR.iterdir()
+            if d.is_dir() and (d / "held_for_review.json").exists()]
+
+
+def _build_review_detail(slug: str) -> dict | None:
+    video_dir = OUTPUT_DIR / slug
+    held_path = video_dir / "held_for_review.json"
+    if not held_path.exists():
+        return None
+
+    import db as _db
+    import quality_gate as _qg
+
+    held = json.loads(held_path.read_text(encoding="utf-8"))
+    keyword = slug.replace("_", " ")
+    seo = {}
+    seo_path = video_dir / "seo.json"
+    if seo_path.exists():
+        try:
+            seo = json.loads(seo_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    idea = next((i for i in _db.get_ideas(limit=300)
+                 if i.keyword.strip().lower() == keyword.strip().lower()), None)
+    title_variants = _db.get_variants(slug, "title")
+    thumb_variants = _db.get_variants(slug, "thumbnail")
+    hook_variants = _db.get_variants(slug, "hook")
+    chosen_title = next((v for v in title_variants if v.get("chosen")), None)
+    chosen_thumb = next((v for v in thumb_variants if v.get("chosen")), None)
+    chosen_hook = next((v for v in hook_variants if v.get("chosen")), None)
+
+    quality_score = held.get("quality_score", 0)
+    topic_score = idea.viral_score if idea else None
+    estimate = _qg.estimate_views_and_subscribers(quality_score, topic_score)
+
+    if quality_score >= _qg.MIN_QUALITY_SCORE:
+        recommendation = "Borderline — gate passed on aggregate but flagged sub-checks. Review before publishing."
+    elif quality_score >= _qg.MIN_QUALITY_SCORE - 15:
+        recommendation = "Weak — several signals below floor. Publish only if you've reviewed the specific issues."
+    else:
+        recommendation = "Do not publish as-is — quality score is well below the floor across multiple checks."
+
+    return {
+        "slug": slug, "keyword": keyword,
+        "title": seo.get("title") or (chosen_title or {}).get("content"),
+        "title_alternatives": seo.get("title_alternatives", []),
+        "hook": (chosen_hook or {}).get("content"),
+        "thumbnail_url": f"/output/{slug}/thumbnail.jpg",
+        "topic_score": topic_score,
+        "competition_score": (idea.sub_scores.get("competition") if idea else None),
+        "trend_score": (idea.sub_scores.get("trend_momentum") if idea else None),
+        "title_score": (chosen_title or {}).get("score"),
+        "thumbnail_score": (chosen_thumb or {}).get("score"),
+        "hook_score": (chosen_hook or {}).get("score"),
+        "predicted_ctr": held.get("scores", {}).get("predicted_ctr"),
+        "predicted_retention": held.get("scores", {}).get("predicted_retention"),
+        "predicted_views": estimate["predicted_views"],
+        "predicted_subscribers": estimate["predicted_subscribers"],
+        "quality_score": quality_score,
+        "reasons": held.get("reasons", []),
+        "publish_recommendation": recommendation,
+    }
+
+
+@app.get("/api/review/queue")
+async def review_queue() -> JSONResponse:
+    slugs = _review_queue_slugs()
+    details = [d for d in (_build_review_detail(s) for s in slugs) if d]
+    details.sort(key=lambda d: d.get("quality_score", 0))
+    return JSONResponse({"queue": details})
+
+
+@app.get("/api/review/{slug}")
+async def review_detail(slug: str) -> JSONResponse:
+    detail = _build_review_detail(slug)
+    if not detail:
+        return JSONResponse({"error": "not found or not held for review"}, status_code=404)
+    return JSONResponse(detail)
+
+
+@app.post("/api/review/{slug}/approve")
+async def review_approve(slug: str) -> JSONResponse:
+    """Human override: upload anyway. Reuses the existing manual-upload path."""
+    video_dir = OUTPUT_DIR / slug
+    held_path = video_dir / "held_for_review.json"
+    if not held_path.exists():
+        return JSONResponse({"error": "not held for review"}, status_code=404)
+    held_path.rename(video_dir / "approved_for_review.json")
+    resp = await manual_upload(slug)
+    try:
+        import telegram_bot as _tg
+        _tg.send(f"✅ <b>Approved from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
+    except Exception:
+        pass
+    return resp
+
+
+@app.post("/api/review/{slug}/reject")
+async def review_reject(slug: str) -> JSONResponse:
+    """Leave unpublished. Assets stay on disk; the keyword is not retried automatically."""
+    video_dir = OUTPUT_DIR / slug
+    held_path = video_dir / "held_for_review.json"
+    if not held_path.exists():
+        return JSONResponse({"error": "not held for review"}, status_code=404)
+    data = json.loads(held_path.read_text(encoding="utf-8"))
+    data["rejected"] = True
+    held_path.rename(video_dir / "rejected.json")
+    (video_dir / "rejected.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        import telegram_bot as _tg
+        _tg.send(f"🚫 <b>Rejected from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
+    except Exception:
+        pass
+    return JSONResponse({"status": "rejected", "slug": slug})
+
+
+# ── Growth Intelligence Layer (Phase 3) ────────────────────────────────────────
+
+@app.get("/api/intelligence/summary")
+async def intelligence_summary() -> JSONResponse:
+    import growth_intelligence as gi
+    return JSONResponse(await asyncio.to_thread(gi.summary))
+
+
+@app.post("/api/intelligence/ask")
+async def intelligence_ask(request: Request) -> JSONResponse:
+    """Body: {"question": "..."} — free-text growth question, grounded in real pipeline data."""
+    body = await request.json()
+    question = (body.get("question") or "").strip()
+    if not question:
+        return JSONResponse({"error": "question is required"}, status_code=400)
+    import growth_intelligence as gi
+    answer = await asyncio.to_thread(gi.ask, question)
+    return JSONResponse({"question": question, "answer": answer})
 
 
 # ── Channel SEO Optimizer ─────────────────────────────────────────────────────
@@ -2480,6 +2781,21 @@ async def _start_telegram_listener() -> None:
                     pass
             return {"time": "09:00", "count": 1, "enabled": False}
 
+        def _get_review_queue() -> list[dict]:
+            return [d for d in (_build_review_detail(s) for s in _review_queue_slugs()) if d]
+
+        async def _trigger_approve(slug: str) -> dict:
+            resp = await review_approve(slug)
+            return json.loads(bytes(resp.body).decode("utf-8"))
+
+        async def _trigger_reject(slug: str) -> dict:
+            resp = await review_reject(slug)
+            return json.loads(bytes(resp.body).decode("utf-8"))
+
+        async def _trigger_ask(question: str) -> str:
+            import growth_intelligence as _gi
+            return await asyncio.to_thread(_gi.ask, question)
+
         await start_listener(
             get_status=_get_status,
             trigger_run=_trigger_run,
@@ -2487,6 +2803,10 @@ async def _start_telegram_listener() -> None:
             get_analytics=_get_analytics,
             trigger_stop=_trigger_stop,
             get_schedule=_get_schedule,
+            get_review_queue=_get_review_queue,
+            trigger_approve=_trigger_approve,
+            trigger_reject=_trigger_reject,
+            trigger_ask=_trigger_ask,
         )
     except Exception as exc:
         logger.warning(f"Telegram listener failed to start: {exc}")

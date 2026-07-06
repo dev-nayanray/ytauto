@@ -47,6 +47,21 @@ def record_video(
     upload_date: str,   # "YYYY-MM-DD"
     script_words: int = 0,
     thumbnail_style: int = -1,
+    # ── v3 additions — all optional, all default to "unknown" so every
+    # existing caller (dashboard.py's old Data-API-only path, tests, etc.)
+    # keeps working with zero changes. These close the CTR/retention gap
+    # identified in the v2 audit: v1/v2 never captured the two metrics that
+    # actually explain distribution (impressions/CTR) and stickiness
+    # (retention) — record_video() had no fields for them at all.
+    ctr: float | None = None,
+    impressions: int | None = None,
+    avg_view_duration_s: float | None = None,
+    avg_percentage_viewed: float | None = None,
+    retention_curve: list | None = None,
+    traffic_sources: dict | None = None,
+    subscribers_gained: int | None = None,
+    shares: int | None = None,
+    returning_viewers_pct: float | None = None,
 ) -> None:
     """Record or update performance data for one video."""
     mem = _load()
@@ -67,6 +82,22 @@ def record_video(
         "recorded_at":     datetime.utcnow().isoformat(),
     })
 
+    # ── v3 analytics fields — only overwrite when a real value is supplied,
+    # so a Data-API-only refresh never wipes out analytics captured earlier
+    # in the same day by a fuller sync.
+    for key, val in (
+        ("ctr", ctr), ("impressions", impressions),
+        ("avg_view_duration_s", avg_view_duration_s),
+        ("avg_percentage_viewed", avg_percentage_viewed),
+        ("retention_curve", retention_curve),
+        ("traffic_sources", traffic_sources),
+        ("subscribers_gained", subscribers_gained),
+        ("shares", shares),
+        ("returning_viewers_pct", returning_viewers_pct),
+    ):
+        if val is not None:
+            entry[key] = val
+
     # Upload hour/day (best-effort from upload_date)
     try:
         dt = datetime.fromisoformat(upload_date)
@@ -83,12 +114,35 @@ def record_video(
     mem["insights"]     = _compute_insights(videos)
     _save(mem)
 
+    # Mirror into the SQLite layer so scoring/gate/competitor agents that
+    # query `db` see the same numbers. Best-effort: the JSON file above is
+    # still the source of truth for this module's own reads, so a DB error
+    # here must never block recording.
+    try:
+        import db as _db
+        _db.upsert_video(
+            slug, keyword=keyword, views=views, likes=likes, comments=comments,
+            ctr=ctr, impressions=impressions,
+            avg_view_duration_s=avg_view_duration_s,
+            avg_percentage_viewed=avg_percentage_viewed,
+            retention_curve=retention_curve, traffic_sources=traffic_sources,
+            subscribers_gained=subscribers_gained, shares=shares,
+            returning_viewers_pct=returning_viewers_pct,
+        )
+    except Exception as exc:
+        logger.debug(f"db mirror skipped for {slug}: {exc}")
+
 
 def record_batch(video_stats: list[dict]) -> int:
     """
     Batch-record from YouTube API results.
     video_stats: list of dicts with keys: slug, keyword, views, likes, comments,
-                 duration_s, upload_date  (all optional/0 if missing)
+                 duration_s, upload_date (all optional/0 if missing), plus the
+                 optional v3 analytics keys accepted by record_video() — ctr,
+                 impressions, avg_view_duration_s, avg_percentage_viewed,
+                 retention_curve, traffic_sources, subscribers_gained, shares,
+                 returning_viewers_pct. Missing keys simply aren't passed
+                 through, so Data-API-only callers are unaffected.
     Returns number of videos recorded.
     """
     count = 0
@@ -106,6 +160,15 @@ def record_batch(video_stats: list[dict]) -> int:
                 duration_s=int(v.get("duration_s", 0)),
                 upload_date=v.get("upload_date") or v.get("published_at", "")[:10],
                 script_words=v.get("script_words", 0),
+                ctr=v.get("ctr"),
+                impressions=v.get("impressions"),
+                avg_view_duration_s=v.get("avg_view_duration_s"),
+                avg_percentage_viewed=v.get("avg_percentage_viewed"),
+                retention_curve=v.get("retention_curve"),
+                traffic_sources=v.get("traffic_sources"),
+                subscribers_gained=v.get("subscribers_gained"),
+                shares=v.get("shares"),
+                returning_viewers_pct=v.get("returning_viewers_pct"),
             )
             count += 1
         except Exception as exc:
@@ -191,6 +254,54 @@ def _compute_insights(videos: dict) -> dict:
     sorted_vids = sorted(videos.values(), key=lambda v: int(v.get("views", 0)), reverse=True)
     top_videos  = [{"slug": v["slug"], "keyword": v.get("keyword",""), "views": v.get("views",0)} for v in sorted_vids[:5]]
 
+    # ── v3: CTR / retention insights ──────────────────────────────────────────
+    # Gated behind a minimum sample size — computing "best upload day" or a
+    # CTR average off a handful of videos is noise, not signal, and v1/v2
+    # never distinguished the two. `sample_size_reliable` lets callers (the
+    # dashboard, the Quality Gate) decide whether to trust these numbers yet.
+    MIN_RELIABLE_SAMPLE = 8
+    sample_size_reliable = len(videos) >= MIN_RELIABLE_SAMPLE
+
+    ctrs = [float(v["ctr"]) for v in videos.values() if v.get("ctr") is not None]
+    pct_viewed = [float(v["avg_percentage_viewed"]) for v in videos.values()
+                  if v.get("avg_percentage_viewed") is not None]
+    avg_ctr = round(sum(ctrs) / len(ctrs), 4) if ctrs else None
+    avg_pct_viewed = round(sum(pct_viewed) / len(pct_viewed), 2) if pct_viewed else None
+
+    # Retention drop-off clustering: bucket each video's steepest drop into a
+    # 10%-of-runtime bucket, and report the bucket most videos share — that's
+    # the difference between "this topic doesn't hold interest" (drops
+    # scattered) and "the script structure has a specific weak point"
+    # (drops cluster at the same relative timestamp, e.g. right after a
+    # mid-video CTA).
+    dropoff_buckets: dict[int, int] = defaultdict(int)
+    for v in videos.values():
+        curve = v.get("retention_curve")
+        if not curve or len(curve) < 3:
+            continue
+        try:
+            from youtube_analytics import analyze_retention_curve
+            info = analyze_retention_curve(curve)
+            if info:
+                bucket = int(info["drop_at_pct"] // 10) * 10
+                dropoff_buckets[bucket] += 1
+        except Exception:
+            continue
+    common_dropoff_bucket = (
+        max(dropoff_buckets, key=lambda b: dropoff_buckets[b]) if dropoff_buckets else None
+    )
+
+    # Traffic-source mix (aggregate share across videos that have data)
+    traffic_totals: dict[str, int] = defaultdict(int)
+    for v in videos.values():
+        for src, cnt in (v.get("traffic_sources") or {}).items():
+            traffic_totals[src] += int(cnt)
+    traffic_total_sum = sum(traffic_totals.values())
+    traffic_mix = (
+        {k: round(v / traffic_total_sum * 100, 1) for k, v in traffic_totals.items()}
+        if traffic_total_sum else {}
+    )
+
     return {
         "total_videos":     len(videos),
         "avg_views":        round(sum(all_views) / len(all_views)) if all_views else 0,
@@ -202,6 +313,11 @@ def _compute_insights(videos: dict) -> dict:
         "best_day_avg_views": best_day_avg,
         "best_script_length": best_length,
         "top_videos":       top_videos,
+        "sample_size_reliable": sample_size_reliable,
+        "avg_ctr":              avg_ctr,
+        "avg_percentage_viewed": avg_pct_viewed,
+        "common_dropoff_bucket_pct": common_dropoff_bucket,
+        "traffic_source_mix":   traffic_mix,
     }
 
 
@@ -291,6 +407,39 @@ def get_recommendations(n: int = 5) -> list[dict]:
             "confidence": "high",
             "action":     "Increase --count to 2 or 3 per run",
         })
+
+    # ── v3: CTR / retention recommendations — only surfaced once the sample
+    # is large enough to be signal rather than noise (see _compute_insights).
+    if insights.get("sample_size_reliable"):
+        avg_ctr = insights.get("avg_ctr")
+        if avg_ctr is not None and avg_ctr < 0.04:
+            recs.append({
+                "type":       "ctr_alert",
+                "title":      "CTR is below a healthy floor — thumbnail/title are underperforming",
+                "reason":     f"Average CTR is {avg_ctr:.1%} (healthy floor for this niche is ~4-6%)",
+                "confidence": "high",
+                "action":     "Route new videos through the Thumbnail/Title engines' N-variant scoring instead of shipping the first draft",
+            })
+
+        avg_pct = insights.get("avg_percentage_viewed")
+        if avg_pct is not None and avg_pct < 40:
+            recs.append({
+                "type":       "retention_alert",
+                "title":      "Average percentage viewed is low — videos lose viewers before the payoff",
+                "reason":     f"Average percentage viewed is {avg_pct:.0f}% (target: 45%+)",
+                "confidence": "high",
+                "action":     "Shorten target video length and verify visuals are synced to script content, not looping",
+            })
+
+        dropoff = insights.get("common_dropoff_bucket_pct")
+        if dropoff is not None:
+            recs.append({
+                "type":       "dropoff_cluster",
+                "title":      f"Viewers consistently drop off around the {dropoff}-{dropoff+10}% mark",
+                "reason":     "Multiple videos show their steepest retention drop in the same relative window — a structural script issue, not a topic issue",
+                "confidence": "medium",
+                "action":     "Review script structure at that relative timestamp (e.g. mid-video CTA placement or a slow section) across recent scripts",
+            })
 
     return recs[:n]
 

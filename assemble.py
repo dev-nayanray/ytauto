@@ -205,3 +205,127 @@ def _ffmpeg(*args: str) -> None:
     if result.returncode != 0:
         tail = result.stderr[-3_000:]
         raise RuntimeError(f"FFmpeg failed (exit {result.returncode}):\n{tail}")
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Dynamic Visual Engine — scene-synced assembly
+#
+# Why this exists
+# ----------------
+# The original assemble_video() above loops a flat pool of clips until it
+# covers the audio duration — the same handful of clips repeat throughout a
+# 10-minute video with no relationship to what's being said at any given
+# moment (root cause #2 in the v2 audit). This assembles from a per-segment
+# plan instead: each segment's own clip is trimmed to exactly its planned
+# duration and placed in narration order, so a viewer sees a new, relevant
+# shot roughly every time the topic moves to a new beat — not a looped pool.
+# ═════════════════════════════════════════════════════════════════════════════
+
+def assemble_video_from_plan(plan: list[dict], audio_path: Path,
+                              output_path: Path, work_dir: Path) -> bool:
+    """
+    Scene-synced assembly from visual_planner.py's per-segment plan (each
+    entry already carries a "clip_path" from visuals.download_clips_for_plan).
+
+    Returns False (caller should fall back to the flat assemble_video()) if
+    fewer than half the segments ended up with a usable clip — a plan that
+    sparse means Pexels coverage for this topic was too thin to trust.
+    """
+    if output_path.exists():
+        logger.info(f"Video cache hit → {output_path}")
+        return True
+
+    usable = [s for s in plan if s.get("clip_path")]
+    if not plan or len(usable) < max(1, len(plan) // 2):
+        logger.warning(
+            f"Visual plan under-covered ({len(usable)}/{len(plan)} segments) — falling back to flat assembly"
+        )
+        return False
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    scaled_dir = work_dir / "scaled_plan"
+    scaled_dir.mkdir(exist_ok=True)
+
+    scaled_clips: list[Path] = []
+    for i, seg in enumerate(plan):
+        src = seg.get("clip_path")
+        dest = scaled_dir / f"s{i:03d}.mp4"
+        duration = seg["duration_s"]
+        if src is None:
+            if scaled_clips:
+                _freeze_last_frame(scaled_clips[-1], dest, duration)
+                scaled_clips.append(dest)
+            # else: no prior clip to freeze from yet — this leading segment
+            # is simply skipped, its narration still plays over the next
+            # segment's clip starting slightly early. Rare (only if the
+            # very first segment has no clip) and far better than a hard
+            # failure or a full flat-pool fallback for one missing shot.
+            continue
+        if not dest.exists():
+            try:
+                _scale_and_trim_clip(src, dest, duration, seg.get("camera_movement", "static"))
+            except Exception as exc:
+                logger.warning(f"Segment {i} scale/trim failed, retrying without zoom: {exc}")
+                _scale_and_trim_clip(src, dest, duration, "static")
+        scaled_clips.append(dest)
+
+    if not scaled_clips:
+        return False
+
+    concat_list = work_dir / "concat_plan.txt"
+    with open(concat_list, "w", encoding="utf-8") as f:
+        for c in scaled_clips:
+            abs_fwd = str(c.resolve()).replace("\\", "/")
+            f.write(f"file '{abs_fwd}'\n")
+
+    srt_path = work_dir / "captions.srt"
+    if not srt_path.exists():
+        _generate_captions(audio_path, srt_path)
+
+    audio_dur = _probe_duration(audio_path)
+    _render(concat_list, audio_path, srt_path, output_path, audio_dur)
+    logger.info(f"Final video (scene-synced, {len(scaled_clips)} distinct segments) → {output_path}")
+    return True
+
+
+def _scale_and_trim_clip(clip: Path, dest: Path, duration_s: float, camera_movement: str) -> None:
+    """
+    Scale/pad *clip* to the frame size and trim (or loop-fill, if shorter
+    than needed) to exactly duration_s, with an optional subtle Ken-Burns
+    zoom so a static shot held for several seconds doesn't look frozen.
+    """
+    zoom_filter = ""
+    if camera_movement in ("slow_zoom_in", "slow_zoom_out"):
+        direction = "1+0.0006*in" if camera_movement == "slow_zoom_in" else "1.15-0.0006*in"
+        zoom_filter = f",zoompan=z='{direction}':d=1:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}"
+    _ffmpeg(
+        "-stream_loop", "-1", "-i", str(clip),
+        "-t", f"{duration_s:.3f}",
+        "-vf",
+        (f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=decrease,"
+         f"pad={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={VIDEO_FPS}{zoom_filter}"),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+        "-an",
+        str(dest),
+    )
+
+
+def _freeze_last_frame(src_clip: Path, dest: Path, duration_s: float) -> None:
+    """
+    Hold the last frame of *src_clip* as a static image for duration_s.
+    Used only when a segment has no clip of its own, so assembly degrades
+    to "repeat one neighboring frame" for that single segment rather than
+    looping the entire clip pool.
+    """
+    frame_path = dest.with_suffix(".freeze.jpg")
+    try:
+        _ffmpeg("-sseof", "-1", "-i", str(src_clip), "-vframes", "1", str(frame_path))
+        _ffmpeg(
+            "-loop", "1", "-i", str(frame_path), "-t", f"{duration_s:.3f}",
+            "-vf", f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT},fps={VIDEO_FPS}",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+            "-an",
+            str(dest),
+        )
+    finally:
+        frame_path.unlink(missing_ok=True)

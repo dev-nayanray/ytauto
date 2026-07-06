@@ -805,6 +805,22 @@
         <span class="nav-label">Channel SEO</span>
       </div>
 
+      <div class="nav-item" :class="activeSection==='review' ? 'active' : ''" @click="navTo('review')">
+        <span class="nav-icon">⏸</span>
+        <span class="nav-label">Review Queue</span>
+        <span x-show="reviewQueue.length > 0" class="nav-badge badge-red" x-text="reviewQueue.length"></span>
+      </div>
+
+      <div class="nav-item" :class="activeSection==='competitors' ? 'active' : ''" @click="navTo('competitors')">
+        <span class="nav-icon">🕵</span>
+        <span class="nav-label">Competitors</span>
+      </div>
+
+      <div class="nav-item" :class="activeSection==='intelligence' ? 'active' : ''" @click="navTo('intelligence')">
+        <span class="nav-icon">🧠</span>
+        <span class="nav-label">Intelligence</span>
+      </div>
+
       <div class="nav-item" :class="activeSection==='settings' ? 'active' : ''" @click="navTo('settings')">
         <span class="nav-icon">⚙</span>
         <span class="nav-label">Settings</span>
@@ -4226,6 +4242,240 @@
 
       </div><!-- /channel_seo section -->
 
+      <div x-show="activeSection==='review'" class="slide-in"
+           x-init="$watch('activeSection', v => { if(v==='review') loadReviewQueue() })">
+
+        <div class="section-header">
+          <div class="section-icon" style="background:linear-gradient(135deg,#ef4444,#f59e0b);">⏸</div>
+          <div>
+            <h2>Review Queue</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Videos the Quality Gate held instead of auto-publishing</p>
+          </div>
+          <div class="ml-auto flex gap-2">
+            <button @click="loadReviewQueue()" :disabled="reviewLoading"
+                    class="h-8 px-4 rounded-xl text-xs btn-ghost flex items-center gap-1.5">
+              <span x-show="!reviewLoading">🔄 Refresh</span>
+              <span x-show="reviewLoading" class="flex items-center gap-1.5"><span class="spin-slow">◉</span> Loading…</span>
+            </button>
+          </div>
+        </div>
+
+        <div x-show="reviewQueue.length === 0 && !reviewLoading" class="glass rounded-2xl p-8 text-center" style="color:var(--text-3);">
+          ✅ Nothing held for review right now — every recent video cleared the Quality Gate.
+        </div>
+
+        <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr));">
+          <template x-for="v in reviewQueue" :key="v.slug">
+            <div class="glass rounded-2xl p-4">
+              <div class="flex gap-3 mb-3">
+                <img :src="v.thumbnail_url" class="w-24 h-14 rounded-lg object-cover"
+                     style="background:rgba(255,255,255,0.05);" onerror="this.style.display='none'">
+                <div class="flex-1 min-w-0">
+                  <div class="text-sm font-semibold truncate" style="color:var(--text-1);" x-text="v.title || v.keyword"></div>
+                  <div class="text-xs mt-0.5 truncate" style="color:var(--text-3);" x-text="v.keyword"></div>
+                </div>
+              </div>
+
+              <div class="grid gap-2 mb-3" style="grid-template-columns:repeat(3,1fr);">
+                <div class="rounded-lg p-2 text-center" style="background:rgba(239,68,68,0.08);">
+                  <div class="text-base font-bold" style="color:#ef4444;" x-text="v.quality_score"></div>
+                  <div class="text-[10px]" style="color:var(--text-3);">Quality</div>
+                </div>
+                <div class="rounded-lg p-2 text-center" style="background:rgba(99,102,241,0.08);">
+                  <div class="text-base font-bold" style="color:var(--brand);" x-text="v.predicted_ctr ?? '—'"></div>
+                  <div class="text-[10px]" style="color:var(--text-3);">Pred. CTR</div>
+                </div>
+                <div class="rounded-lg p-2 text-center" style="background:rgba(16,185,129,0.08);">
+                  <div class="text-base font-bold" style="color:#10b981;" x-text="v.predicted_retention ?? '—'"></div>
+                  <div class="text-[10px]" style="color:var(--text-3);">Pred. Retention</div>
+                </div>
+              </div>
+
+              <div class="text-xs mb-3" style="color:var(--text-2);" x-text="v.publish_recommendation"></div>
+
+              <div x-show="v.reasons && v.reasons.length" class="mb-3">
+                <template x-for="reason in (v.reasons||[])" :key="reason">
+                  <div class="text-[11px] mb-1 px-2 py-1 rounded" style="background:rgba(239,68,68,0.08);color:#fca5a5;"
+                       x-text="'⚠ ' + reason"></div>
+                </template>
+              </div>
+
+              <div class="flex gap-2">
+                <button @click="approveReview(v.slug)" :disabled="reviewActing[v.slug]"
+                        class="flex-1 h-8 rounded-xl text-xs font-semibold"
+                        style="background:rgba(16,185,129,0.15);color:#10b981;border:1px solid rgba(16,185,129,0.3);">
+                  <span x-show="reviewActing[v.slug]!=='approving'">✅ Approve &amp; Upload</span>
+                  <span x-show="reviewActing[v.slug]==='approving'">Uploading…</span>
+                </button>
+                <button @click="rejectReview(v.slug)" :disabled="reviewActing[v.slug]"
+                        class="flex-1 h-8 rounded-xl text-xs font-semibold"
+                        style="background:rgba(239,68,68,0.1);color:#ef4444;border:1px solid rgba(239,68,68,0.25);">
+                  <span x-show="reviewActing[v.slug]!=='rejecting'">🚫 Reject</span>
+                  <span x-show="reviewActing[v.slug]==='rejecting'">Rejecting…</span>
+                </button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+      </div><!-- /review section -->
+
+      <div x-show="activeSection==='competitors'" class="slide-in"
+           x-init="$watch('activeSection', v => { if(v==='competitors') loadCompetitors() })">
+
+        <div class="section-header">
+          <div class="section-icon" style="background:linear-gradient(135deg,#f472b6,#8b5cf6);">🕵</div>
+          <div>
+            <h2>Competitor Intelligence</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Tracks channels you choose · flags videos that are actually breaking out</p>
+          </div>
+          <div class="ml-auto flex gap-2">
+            <button @click="scanCompetitors()" :disabled="competitorScanning"
+                    class="h-8 px-4 rounded-xl text-xs btn-primary flex items-center gap-1.5">
+              <span x-show="!competitorScanning">🔎 Scan Now</span>
+              <span x-show="competitorScanning" class="flex items-center gap-1.5"><span class="spin-slow">◉</span> Scanning…</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="glass rounded-2xl p-4 mb-4">
+          <div class="text-xs font-semibold mb-2" style="color:var(--text-1);">Tracked channels</div>
+          <div class="flex gap-2 mb-3">
+            <input x-model="competitorNewInput" @keydown.enter="addCompetitor()"
+                   placeholder="@handle, channel URL, or UC… channel ID"
+                   class="flex-1 h-9 px-3 rounded-xl text-xs"
+                   style="background:rgba(255,255,255,0.04);border:1px solid var(--border);color:var(--text-1);">
+            <button @click="addCompetitor()" :disabled="competitorAdding" class="h-9 px-4 rounded-xl text-xs btn-ghost">Add</button>
+          </div>
+          <div x-show="competitorChannels.length === 0" class="text-xs" style="color:var(--text-3);">
+            No channels tracked yet — add one above. Nothing scans until you do.
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <template x-for="c in competitorChannels" :key="c.channel_id">
+              <div class="flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-xs" style="background:rgba(255,255,255,0.05);">
+                <span style="color:var(--text-1);" x-text="c.title"></span>
+                <span style="color:var(--text-3);" x-text="'· ' + (c.subscriber_count||0).toLocaleString() + ' subs'"></span>
+                <button @click="removeCompetitor(c.channel_id)" style="color:var(--text-3);">✕</button>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <div class="text-xs font-semibold mb-2" style="color:var(--text-1);">Recent tracked videos</div>
+        <div x-show="competitorVideos.length === 0" class="glass rounded-2xl p-8 text-center" style="color:var(--text-3);">
+          No competitor videos tracked yet — add a channel and run a scan.
+        </div>
+        <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));">
+          <template x-for="v in competitorVideos" :key="v.video_id">
+            <div class="glass rounded-2xl p-4">
+              <div class="text-sm font-semibold mb-1 truncate" style="color:var(--text-1);" x-text="v.title"></div>
+              <div class="flex gap-3 text-xs mb-2" style="color:var(--text-3);">
+                <span x-text="(v.views||0).toLocaleString() + ' views'"></span>
+                <span x-text="Math.round(v.views_per_hour||0) + '/hr'"></span>
+              </div>
+              <template x-if="v.analysis && v.analysis.why_growing">
+                <div class="text-xs mb-2" style="color:var(--text-2);" x-text="v.analysis.why_growing"></div>
+              </template>
+              <div class="flex gap-2" x-show="v.analysis">
+                <span class="text-[10px] px-2 py-0.5 rounded-full font-semibold"
+                      :class="v.analysis?.should_replicate ? 'badge-green' : 'badge-brand'"
+                      x-text="v.analysis?.should_replicate ? 'Replicate' : 'Skip'"></span>
+                <span class="text-[10px] px-2 py-0.5 rounded-full font-semibold"
+                      :class="v.analysis?.saturation_risk === 'high' ? 'badge-red' : (v.analysis?.saturation_risk === 'low' ? 'badge-green' : '')"
+                      :style="v.analysis?.saturation_risk === 'medium' ? 'background:rgba(245,158,11,0.15);color:#f59e0b;' : ''"
+                      x-text="(v.analysis?.saturation_risk||'—') + ' saturation'"></span>
+              </div>
+            </div>
+          </template>
+        </div>
+
+      </div><!-- /competitors section -->
+
+      <div x-show="activeSection==='intelligence'" class="slide-in"
+           x-init="$watch('activeSection', v => { if(v==='intelligence') loadIntelligence() })">
+
+        <div class="section-header">
+          <div class="section-icon" style="background:linear-gradient(135deg,#38bdf8,#6366f1);">🧠</div>
+          <div>
+            <h2>Growth Intelligence</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Everything the platform has learned, in one place</p>
+          </div>
+          <div class="ml-auto flex gap-2">
+            <button @click="loadIntelligence()" :disabled="intelLoading"
+                    class="h-8 px-4 rounded-xl text-xs btn-ghost flex items-center gap-1.5">
+              <span x-show="!intelLoading">🔄 Refresh</span>
+              <span x-show="intelLoading" class="flex items-center gap-1.5"><span class="spin-slow">◉</span> Loading…</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="glass rounded-2xl p-4 mb-4">
+          <div class="text-xs font-semibold mb-2" style="color:var(--text-1);">Ask a question</div>
+          <div class="flex gap-2">
+            <input x-model="intelQuestion" @keydown.enter="askIntelligence()"
+                   placeholder="e.g. what should I publish tomorrow?"
+                   class="flex-1 h-9 px-3 rounded-xl text-xs"
+                   style="background:rgba(255,255,255,0.04);border:1px solid var(--border);color:var(--text-1);">
+            <button @click="askIntelligence()" :disabled="intelAsking" class="h-9 px-4 rounded-xl text-xs btn-primary">
+              <span x-show="!intelAsking">Ask</span>
+              <span x-show="intelAsking" class="spin-slow">◉</span>
+            </button>
+          </div>
+          <div x-show="intelAnswer" class="mt-3 text-xs p-3 rounded-xl"
+               style="background:rgba(56,189,248,0.06);color:var(--text-2);white-space:pre-wrap;" x-text="intelAnswer"></div>
+        </div>
+
+        <template x-if="intelSummary">
+          <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr));">
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Publish tomorrow</div>
+              <div class="text-sm font-bold" style="color:var(--text-1);"
+                   x-text="intelSummary.publish_tomorrow?.keyword || 'Not enough data yet'"></div>
+              <div class="text-xs mt-1" style="color:var(--brand-lt);" x-show="intelSummary.publish_tomorrow"
+                   x-text="'Score ' + intelSummary.publish_tomorrow?.viral_score"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Highest viral probability</div>
+              <div class="text-sm font-bold" style="color:var(--text-1);"
+                   x-text="intelSummary.highest_viral_probability_topic?.keyword || 'Not enough data yet'"></div>
+              <div class="text-xs mt-1" style="color:var(--brand-lt);" x-show="intelSummary.highest_viral_probability_topic"
+                   x-text="'Score ' + intelSummary.highest_viral_probability_topic?.viral_score"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Best title pattern</div>
+              <div class="text-sm font-bold" style="color:var(--text-1);"
+                   x-text="intelSummary.best_title_pattern?.category || 'Not enough data yet'"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Best hook pattern</div>
+              <div class="text-sm font-bold" style="color:var(--text-1);"
+                   x-text="intelSummary.best_hook_pattern?.category || 'Not enough data yet'"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Trending thumbnail style</div>
+              <div class="text-sm font-bold" style="color:var(--text-1);"
+                   x-text="intelSummary.trending_thumbnail_style?.style || 'Not enough data yet'"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Low-competition opportunities</div>
+              <div class="text-sm font-bold" style="color:var(--text-1);"
+                   x-text="(intelSummary.low_competition_opportunities?.length || 0) + ' queued'"></div>
+            </div>
+          </div>
+        </template>
+
+        <div class="mt-4" x-show="intelSummary?.exploding_competitors?.length">
+          <div class="text-xs font-semibold mb-2" style="color:var(--text-1);">Exploding competitors today</div>
+          <template x-for="c in (intelSummary?.exploding_competitors||[])" :key="c.title">
+            <div class="glass rounded-xl p-3 mb-2 flex justify-between items-center">
+              <span class="text-xs" style="color:var(--text-2);" x-text="c.title"></span>
+              <span class="text-xs font-bold" style="color:var(--brand);" x-text="Math.round(c.views_per_hour) + '/hr'"></span>
+            </div>
+          </template>
+        </div>
+
+      </div><!-- /intelligence section -->
+
       <div x-show="activeSection==='settings'" class="slide-in">
         <div class="section-header">
           <div class="section-icon">⚙</div>
@@ -4502,6 +4752,26 @@ function dash() {
     agentData:       { insights: {}, top_topics: [], recommendations: [], memory_size: 0, last_learn_count: 0 },
     agentLearning:   false,
 
+    // Review Queue (Quality Gate — Human Approval Dashboard)
+    reviewQueue:     [],
+    reviewLoading:   false,
+    reviewActing:    {},   // slug -> 'approving' | 'rejecting', for per-card button state
+
+    // Competitor Intelligence
+    competitorChannels: [],
+    competitorVideos:   [],
+    competitorNewInput: '',
+    competitorAdding:   false,
+    competitorScanning: false,
+    competitorLoading:  false,
+
+    // Growth Intelligence
+    intelSummary:    null,
+    intelLoading:    false,
+    intelQuestion:   '',
+    intelAnswer:     '',
+    intelAsking:     false,
+
     // Cost Analysis
     costTab:            'overview',
     costSummary:        {},
@@ -4714,6 +4984,9 @@ function dash() {
       }
       if (section === 'goals') this.loadGoals();
       if (section === 'agent') this.loadAgentInsights();
+      if (section === 'review') this.loadReviewQueue();
+      if (section === 'competitors') this.loadCompetitors();
+      if (section === 'intelligence') this.loadIntelligence();
     },
 
     // ── Channel ────────────────────────────────────────────────────────────
@@ -4937,6 +5210,100 @@ function dash() {
         const set = await setR.json();
         this.agentData = { ...ins, ...set };
       } catch(_) {}
+    },
+
+    // ── Review Queue (Quality Gate — Human Approval Dashboard) ──────────────
+    async loadReviewQueue() {
+      this.reviewLoading = true;
+      try {
+        const r = await fetch('/api/review/queue');
+        const d = await r.json();
+        this.reviewQueue = d.queue || [];
+      } catch(_) {}
+      this.reviewLoading = false;
+    },
+    async approveReview(slug) {
+      this.reviewActing = { ...this.reviewActing, [slug]: 'approving' };
+      try {
+        await fetch(`/api/review/${slug}/approve`, { method: 'POST' });
+        await this.loadReviewQueue();
+      } catch(_) {}
+      delete this.reviewActing[slug];
+    },
+    async rejectReview(slug) {
+      this.reviewActing = { ...this.reviewActing, [slug]: 'rejecting' };
+      try {
+        await fetch(`/api/review/${slug}/reject`, { method: 'POST' });
+        await this.loadReviewQueue();
+      } catch(_) {}
+      delete this.reviewActing[slug];
+    },
+
+    // ── Competitor Intelligence ──────────────────────────────────────────────
+    async loadCompetitors() {
+      this.competitorLoading = true;
+      try {
+        const r = await fetch('/api/competitors');
+        const d = await r.json();
+        this.competitorChannels = d.channels || [];
+        this.competitorVideos   = d.top_videos || [];
+      } catch(_) {}
+      this.competitorLoading = false;
+    },
+    async addCompetitor() {
+      if (!this.competitorNewInput.trim()) return;
+      this.competitorAdding = true;
+      try {
+        const r = await fetch('/api/competitors/add', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel: this.competitorNewInput.trim() }),
+        });
+        const d = await r.json();
+        if (d.added) { this.competitorNewInput = ''; await this.loadCompetitors(); }
+      } catch(_) {}
+      this.competitorAdding = false;
+    },
+    async removeCompetitor(channelId) {
+      try {
+        await fetch(`/api/competitors/${channelId}`, { method: 'DELETE' });
+        await this.loadCompetitors();
+      } catch(_) {}
+    },
+    async scanCompetitors() {
+      this.competitorScanning = true;
+      try {
+        await fetch('/api/competitors/scan', { method: 'POST' });
+      } catch(_) {}
+      // competitorScanning is cleared by the 'competitors_updated' WS broadcast
+      // handler when the (potentially slow) scan actually finishes; this is a
+      // safety timeout in case that broadcast is missed.
+      setTimeout(() => { this.competitorScanning = false; }, 120000);
+    },
+
+    // ── Growth Intelligence ──────────────────────────────────────────────────
+    async loadIntelligence() {
+      this.intelLoading = true;
+      try {
+        const r = await fetch('/api/intelligence/summary');
+        this.intelSummary = await r.json();
+      } catch(_) {}
+      this.intelLoading = false;
+    },
+    async askIntelligence() {
+      if (!this.intelQuestion.trim()) return;
+      this.intelAsking = true;
+      this.intelAnswer = '';
+      try {
+        const r = await fetch('/api/intelligence/ask', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: this.intelQuestion.trim() }),
+        });
+        const d = await r.json();
+        this.intelAnswer = d.answer || '';
+      } catch(_) {
+        this.intelAnswer = 'Request failed — check the dashboard server log.';
+      }
+      this.intelAsking = false;
     },
 
     async triggerAgentLearn() {
@@ -5427,6 +5794,12 @@ function dash() {
       }
       if (msg.type === 'agent_status') {
         this.agentData = { ...this.agentData, ...msg };
+        return;
+      }
+      if (msg.type === 'competitors_updated') {
+        this.competitorScanning = false;
+        this.competitorVideos = msg.top_videos || this.competitorVideos;
+        if (this.activeSection === 'competitors') this.loadCompetitors();
         return;
       }
       if (msg.type === 'pipeline_start') {

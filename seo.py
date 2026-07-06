@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import anthropic
 
@@ -26,6 +26,7 @@ class SeoData(TypedDict):
     description: str
     tags: list[str]
     hashtags: list[str]
+    title_alternatives: NotRequired[list[str]]   # v3: runner-up titles from the Title AI
 
 
 def generate_seo(keyword: str, script_path: Path, output_path: Path) -> SeoData:
@@ -46,6 +47,53 @@ def generate_seo(keyword: str, script_path: Path, output_path: Path) -> SeoData:
 
     logger.info(f"Generating SEO metadata for '{keyword}'…")
 
+    # ── Title AI ───────────────────────────────────────────────────────────────
+    # v1/v2 generated exactly one title inline as part of this JSON blob —
+    # root cause #5 in the v2 audit ("one-shot generation everywhere;
+    # nothing is chosen among alternatives"). titles.py now generates ~100
+    # candidates across 10 formula categories, scores every one, and this
+    # call just takes the winner. Wrapped so a Title AI failure falls back
+    # to asking Claude for a single inline title, exactly like v1/v2 did —
+    # SEO generation must never hard-fail because the title engine had a
+    # bad day.
+    chosen_title: str | None = None
+    title_alternatives: list[str] = []
+    try:
+        import titles as _titles
+        slug = output_path.parent.name
+        competitor_titles: list[str] = []
+        try:
+            import competitor as _comp
+            for sig in _comp.get_actionable_signals(limit=5):
+                if sig.get("title"):
+                    competitor_titles.append(sig["title"])
+        except Exception:
+            pass
+        title_result = _titles.run_title_engine(
+            keyword, slug=slug, script_summary=script_excerpt[:600],
+            competitor_titles=competitor_titles or None,
+        )
+        top = title_result.get("top", [])
+        if top:
+            chosen_title = top[0]["content"]
+            title_alternatives = [t["content"] for t in top[1:]]
+    except Exception as exc:
+        logger.warning(f"Title AI unavailable, falling back to inline title generation: {exc}")
+
+    title_instruction = (
+        f'The title has already been decided by the Title AI: "{chosen_title}"\n'
+        f'Do NOT invent a new title — use this exact string for the "title" field.'
+        if chosen_title else
+        """Write the title using ONE of these proven high-CTR formulas:
+  • Numbers: "7 AI Tools That [Benefit] in 2025 (I Tested All of Them)"
+  • Contrast: "Why [Common Belief] Is WRONG — [Real Truth]"
+  • How-to + benefit: "How to [Outcome] in [Short Time] (Even If You're a Beginner)"
+  • Secret reveal: "The AI Tool Nobody Talks About (But You Need to Know)"
+  • I tested: "I Tried [X] — Here's the Honest Truth"
+  • Curiosity gap: "What Happens When You [Do Unusual Thing With AI]"
+Under 70 characters (ideal), never over 100. Must contain the primary keyword naturally."""
+    )
+
     prompt = f"""You are a YouTube SEO and growth specialist for a {CHANNEL_NICHE} channel.
 Your titles consistently achieve 8-12% CTR. You know YouTube's algorithm deeply.
 
@@ -63,18 +111,8 @@ Return ONLY a JSON object — no markdown, no explanation, no code fences.
   "hashtags": ["#Tag1", "#Tag2", "#Tag3"]
 }}
 
-─── TITLE RULES (most important) ───────────────────────────────────────────────
-Write the title using ONE of these proven high-CTR formulas:
-  • Numbers: "7 AI Tools That [Benefit] in 2025 (I Tested All of Them)"
-  • Contrast: "Why [Common Belief] Is WRONG — [Real Truth]"
-  • How-to + benefit: "How to [Outcome] in [Short Time] (Even If You're a Beginner)"
-  • Secret reveal: "The AI Tool Nobody Talks About (But You Need to Know)"
-  • I tested: "I Tried [X] — Here's the Honest Truth"
-  • Curiosity gap: "What Happens When You [Do Unusual Thing With AI]"
-- Under 70 characters (ideal), never over 100
-- Must contain the primary keyword naturally
-- Use CAPS on 1-2 emotional/power words only (not every word)
-- No vague clickbait — the title must accurately describe what the viewer gets
+─── TITLE ───────────────────────────────────────────────────────────────────────
+{title_instruction}
 
 ─── DESCRIPTION RULES ───────────────────────────────────────────────────────────
 Write 500-700 words structured as:
@@ -119,6 +157,9 @@ Exactly 3 hashtags. Capitalise each word. Format: #AITools #HowTo #MachineLearni
 
     raw = message.content[0].text.strip()
     data = _parse_json(raw, keyword)
+    if chosen_title:
+        data["title"] = chosen_title            # Title AI's pick always wins
+        data["title_alternatives"] = title_alternatives
     data = _enforce_limits(data)
     data = _inject_timestamps(data, script_path)  # add this line
 
