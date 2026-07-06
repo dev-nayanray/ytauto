@@ -11,9 +11,20 @@
       "script_words": 1102,
       "thumbnail_style": -1,
       "engagement_rate": 0.0,
-      "recorded_at": "2026-06-22T00:06:51.590859",
+      "recorded_at": "2026-07-06T23:54:08.456853",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 10,
+      "avg_percentage_viewed": 2.92,
+      "traffic_sources": {
+        "SUBSCRIBER": 2,
+        "EXT_URL": 2,
+        "RELATED_VIDEO": 1,
+        "NO_LINK_OTHER": 0
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "machine_learning_tutorial": {
       "slug": "machine_learning_tutorial",
@@ -26,9 +37,18 @@
       "script_words": 1828,
       "thumbnail_style": -1,
       "engagement_rate": 0.5,
-      "recorded_at": "2026-06-22T00:06:51.609066",
+      "recorded_at": "2026-07-06T23:54:08.477703",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 113,
+      "avg_percentage_viewed": 18.85,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1,
+        "RELATED_VIDEO": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "machine_learning_explained_in_plain_english": {
       "slug": "machine_learning_explained_in_plain_english",
@@ -41,14 +61,23 @@
       "script_words": 1076,
       "thumbnail_style": -1,
       "engagement_rate": 0.5,
-      "recorded_at": "2026-06-22T00:06:51.615342",
+      "recorded_at": "2026-07-06T23:54:08.489047",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 14,
+      "avg_percentage_viewed": 4.24,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1,
+        "YT_CHANNEL": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 50.0
     },
     "how_to_use_ai_to_automate_your_daily_tasks": {
       "slug": "how_to_use_ai_to_automate_your_daily_tasks",
       "keyword": "how to use ai to automate your daily tasks",
-      "views": 2,
+      "views": 3,
       "likes": 0,
       "comments": 0,
       "duration_s": 332,
@@ -56,9 +85,17 @@
       "script_words": 1079,
       "thumbnail_style": -1,
       "engagement_rate": 0.0,
-      "recorded_at": "2026-06-22T00:06:51.620627",
+      "recorded_at": "2026-07-06T23:54:08.499584",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 76,
+      "avg_percentage_viewed": 23.07,
+      "traffic_sources": {
+        "YT_SEARCH": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "gop_artificial_intelligence_regulation_debate": {
       "slug": "gop_artificial_intelligence_regulation_debate",
@@ -71,9 +108,13 @@
       "script_words": 1118,
       "thumbnail_style": -1,
       "engagement_rate": 0.0,
-      "recorded_at": "2026-06-22T00:06:51.626679",
+      "recorded_at": "2026-07-06T23:54:08.510438",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 0,
+      "avg_percentage_viewed": 0,
+      "subscribers_gained": 0,
+      "shares": 0
     },
     "chatgpt_tips_and_tricks": {
       "slug": "chatgpt_tips_and_tricks",
@@ -86,9 +127,19 @@
       "script_words": 1866,
       "thumbnail_style": -1,
       "engagement_rate": 0.5,
-      "recorded_at": "2026-06-22T00:06:51.637716",
+      "recorded_at": "2026-07-06T23:54:08.543582",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 36,
+      "avg_percentage_viewed": 5.87,
+      "traffic_sources": {
+        "RELATED_VIDEO": 1,
+        "EXT_URL": 1,
+        "NO_LINK_OTHER": 0
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "best_free_ai_tools_for_beginners_in_2025": {
       "slug": "best_free_ai_tools_for_beginners_in_2025",
@@ -101,9 +152,13 @@
       "script_words": 1102,
       "thumbnail_style": -1,
       "engagement_rate": 0.0,
-      "recorded_at": "2026-06-22T00:06:51.642682",
+      "recorded_at": "2026-07-06T23:54:08.552582",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 0,
+      "avg_percentage_viewed": 0,
+      "subscribers_gained": 0,
+      "shares": 0
     },
     "best_ai_tools_to_make_money_online_in_2025": {
       "slug": "best_ai_tools_to_make_money_online_in_2025",
@@ -116,9 +171,18 @@
       "script_words": 1890,
       "thumbnail_style": -1,
       "engagement_rate": 1.5,
-      "recorded_at": "2026-06-22T00:06:51.648349",
+      "recorded_at": "2026-07-06T23:54:08.563346",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 121,
+      "avg_percentage_viewed": 19.65,
+      "traffic_sources": {
+        "YT_CHANNEL": 2,
+        "NO_LINK_OTHER": 0
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 50.0
     },
     "artificial_intelligence_paragraph": {
       "slug": "artificial_intelligence_paragraph",
@@ -131,24 +195,41 @@
       "script_words": 1928,
       "thumbnail_style": -1,
       "engagement_rate": 1.0,
-      "recorded_at": "2026-06-22T00:06:51.653628",
+      "recorded_at": "2026-07-06T23:54:08.573349",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 214,
+      "avg_percentage_viewed": 31.8,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "artificial_intelligence": {
       "slug": "artificial_intelligence",
       "keyword": "artificial intelligence",
-      "views": 3,
+      "views": 4,
       "likes": 1,
       "comments": 1,
       "duration_s": 543,
       "upload_date": "2026-06-18",
       "script_words": 1736,
       "thumbnail_style": -1,
-      "engagement_rate": 0.6667,
-      "recorded_at": "2026-06-22T00:06:51.658878",
+      "engagement_rate": 0.5,
+      "recorded_at": "2026-07-06T23:54:08.583452",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 53,
+      "avg_percentage_viewed": 9.86,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 3,
+        "RELATED_VIDEO": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "ai_tools_for_video_creation": {
       "slug": "ai_tools_for_video_creation",
@@ -161,24 +242,42 @@
       "script_words": 2088,
       "thumbnail_style": -1,
       "engagement_rate": 0.3333,
-      "recorded_at": "2026-06-22T00:06:51.664160",
+      "recorded_at": "2026-07-06T23:54:08.606454",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 222,
+      "avg_percentage_viewed": 35.28,
+      "traffic_sources": {
+        "RELATED_VIDEO": 2,
+        "NO_LINK_OTHER": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "ai_tools_cyberattack_sophistication": {
       "slug": "ai_tools_cyberattack_sophistication",
       "keyword": "ai tools cyberattack sophistication",
-      "views": 1,
+      "views": 2,
       "likes": 1,
       "comments": 0,
       "duration_s": 392,
       "upload_date": "2026-06-18",
       "script_words": 1185,
       "thumbnail_style": -1,
-      "engagement_rate": 1.0,
-      "recorded_at": "2026-06-22T00:06:51.668917",
+      "engagement_rate": 0.5,
+      "recorded_at": "2026-07-06T23:54:08.616501",
       "upload_hour": 0,
-      "upload_day": "Thursday"
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 77,
+      "avg_percentage_viewed": 19.79,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1,
+        "EXT_URL": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "fifaworldcup26": {
       "slug": "fifaworldcup26",
@@ -191,14 +290,23 @@
       "script_words": 1872,
       "thumbnail_style": -1,
       "engagement_rate": 0.0,
-      "recorded_at": "2026-06-22T00:06:51.631933",
+      "recorded_at": "2026-07-06T23:54:08.533497",
       "upload_hour": 0,
-      "upload_day": "Saturday"
+      "upload_day": "Saturday",
+      "avg_view_duration_s": 74,
+      "avg_percentage_viewed": 12.16,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1,
+        "EXT_URL": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "messi": {
       "slug": "messi",
       "keyword": "messi",
-      "views": 1,
+      "views": 3,
       "likes": 0,
       "comments": 0,
       "duration_s": 610,
@@ -206,24 +314,542 @@
       "script_words": 1842,
       "thumbnail_style": -1,
       "engagement_rate": 0.0,
-      "recorded_at": "2026-06-22T00:06:51.602036",
+      "recorded_at": "2026-07-06T23:54:08.467854",
       "upload_hour": 0,
-      "upload_day": "Saturday"
+      "upload_day": "Saturday",
+      "avg_view_duration_s": 25,
+      "avg_percentage_viewed": 4.16,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1,
+        "YT_SEARCH": 1,
+        "EXT_URL": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     },
     "ai_productivity_sales_compensation_and_transparency_trends_s": {
       "slug": "ai_productivity_sales_compensation_and_transparency_trends_s",
       "keyword": "ai productivity sales compensation and transparency trends s",
-      "views": 0,
-      "likes": 0,
+      "views": 1,
+      "likes": 1,
       "comments": 0,
       "duration_s": 597,
       "upload_date": "2026-06-21",
       "script_words": 1777,
       "thumbnail_style": -1,
-      "engagement_rate": 0.0,
-      "recorded_at": "2026-06-22T00:06:51.674964",
+      "engagement_rate": 1.0,
+      "recorded_at": "2026-07-06T23:54:08.627503",
       "upload_hour": 0,
-      "upload_day": "Sunday"
+      "upload_day": "Sunday",
+      "avg_view_duration_s": 17,
+      "avg_percentage_viewed": 2.88,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
+    },
+    "amd_s_new_ai_pc_amd_lisasu_gpu": {
+      "slug": "amd_s_new_ai_pc_amd_lisasu_gpu",
+      "keyword": "amd s new ai pc amd lisasu gpu",
+      "views": 14,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 686,
+      "upload_date": "2026-06-23",
+      "script_words": 2124,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0714,
+      "recorded_at": "2026-07-06T23:54:08.595453",
+      "upload_hour": 0,
+      "upload_day": "Tuesday",
+      "avg_view_duration_s": 194,
+      "avg_percentage_viewed": 28.35,
+      "retention_curve": [
+        {
+          "t_pct": 1.0,
+          "retention_pct": 92.31
+        },
+        {
+          "t_pct": 2.0,
+          "retention_pct": 76.92
+        },
+        {
+          "t_pct": 3.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 4.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 5.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 6.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 7.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 8.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 9.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 10.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 11.0,
+          "retention_pct": 61.54
+        },
+        {
+          "t_pct": 12.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 13.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 14.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 15.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 16.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 17.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 18.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 19.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 20.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 21.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 22.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 23.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 24.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 25.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 26.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 27.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 28.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 29.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 30.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 31.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 32.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 33.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 34.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 35.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 36.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 37.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 38.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 39.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 40.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 41.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 42.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 43.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 44.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 45.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 46.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 47.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 48.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 49.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 50.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 51.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 52.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 53.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 54.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 55.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 56.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 57.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 58.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 59.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 60.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 61.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 62.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 63.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 64.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 65.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 66.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 67.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 68.0,
+          "retention_pct": 53.85
+        },
+        {
+          "t_pct": 69.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 70.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 71.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 72.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 73.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 74.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 75.0,
+          "retention_pct": 46.15
+        },
+        {
+          "t_pct": 76.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 77.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 78.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 79.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 80.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 81.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 82.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 83.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 84.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 85.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 86.0,
+          "retention_pct": 38.46
+        },
+        {
+          "t_pct": 87.0,
+          "retention_pct": 30.77
+        },
+        {
+          "t_pct": 88.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 89.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 90.0,
+          "retention_pct": 23.08
+        },
+        {
+          "t_pct": 91.0,
+          "retention_pct": 15.38
+        },
+        {
+          "t_pct": 92.0,
+          "retention_pct": 15.38
+        },
+        {
+          "t_pct": 93.0,
+          "retention_pct": 15.38
+        },
+        {
+          "t_pct": 94.0,
+          "retention_pct": 15.38
+        },
+        {
+          "t_pct": 95.0,
+          "retention_pct": 15.38
+        },
+        {
+          "t_pct": 96.0,
+          "retention_pct": 15.38
+        },
+        {
+          "t_pct": 97.0,
+          "retention_pct": 7.69
+        },
+        {
+          "t_pct": 98.0,
+          "retention_pct": 7.69
+        },
+        {
+          "t_pct": 99.0,
+          "retention_pct": 7.69
+        },
+        {
+          "t_pct": 100.0,
+          "retention_pct": 7.69
+        }
+      ],
+      "traffic_sources": {
+        "EXT_URL": 8,
+        "YT_SEARCH": 5,
+        "YT_CHANNEL": 1,
+        "NO_LINK_OTHER": 0
+      },
+      "subscribers_gained": 1,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
+    },
+    "snapchat_launches_ai-powered_ad_creation_tools": {
+      "slug": "snapchat_launches_ai-powered_ad_creation_tools",
+      "keyword": "snapchat launches ai-powered ad creation tools",
+      "views": 1,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 672,
+      "upload_date": "2026-06-23",
+      "script_words": 1995,
+      "thumbnail_style": -1,
+      "engagement_rate": 1.0,
+      "recorded_at": "2026-07-06T23:54:08.444336",
+      "upload_hour": 0,
+      "upload_day": "Tuesday",
+      "avg_view_duration_s": 33,
+      "avg_percentage_viewed": 5.03,
+      "traffic_sources": {
+        "NO_LINK_OTHER": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
+    },
+    "five_eyes_intelligence_alliance_warns_of_threats_from_new_ai": {
+      "slug": "five_eyes_intelligence_alliance_warns_of_threats_from_new_ai",
+      "keyword": "five eyes intelligence alliance warns of threats from new ai",
+      "views": 5,
+      "likes": 1,
+      "comments": 0,
+      "duration_s": 644,
+      "upload_date": "2026-06-25",
+      "script_words": 1922,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.2,
+      "recorded_at": "2026-07-06T23:54:08.523442",
+      "upload_hour": 0,
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 40,
+      "avg_percentage_viewed": 6.32,
+      "traffic_sources": {
+        "YT_CHANNEL": 2,
+        "NO_LINK_OTHER": 1,
+        "RELATED_VIDEO": 1,
+        "PLAYLIST": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
+    },
+    "un_chief_calls_on_ai_firms_to_come_clean_on_environmental_co": {
+      "slug": "un_chief_calls_on_ai_firms_to_come_clean_on_environmental_co",
+      "keyword": "un chief calls on ai firms to come clean on environmental co",
+      "views": 1,
+      "likes": 0,
+      "comments": 0,
+      "duration_s": 617,
+      "upload_date": "2026-06-25",
+      "script_words": 1798,
+      "thumbnail_style": -1,
+      "engagement_rate": 0.0,
+      "recorded_at": "2026-07-06T23:54:08.280567",
+      "upload_hour": 0,
+      "upload_day": "Thursday",
+      "avg_view_duration_s": 24,
+      "avg_percentage_viewed": 4.03,
+      "traffic_sources": {
+        "YT_CHANNEL": 1
+      },
+      "subscribers_gained": 0,
+      "shares": 0,
+      "returning_viewers_pct": 0.0
     }
   },
   "topic_scores": {
@@ -282,22 +908,22 @@
       "total_views": 2
     },
     "automate": {
-      "avg_views": 2,
-      "max_views": 2,
+      "avg_views": 3,
+      "max_views": 3,
       "count": 1,
-      "total_views": 2
+      "total_views": 3
     },
     "daily": {
-      "avg_views": 2,
-      "max_views": 2,
+      "avg_views": 3,
+      "max_views": 3,
       "count": 1,
-      "total_views": 2
+      "total_views": 3
     },
     "tasks": {
-      "avg_views": 2,
-      "max_views": 2,
+      "avg_views": 3,
+      "max_views": 3,
       "count": 1,
-      "total_views": 2
+      "total_views": 3
     },
     "gop": {
       "avg_views": 1,
@@ -307,15 +933,15 @@
     },
     "artificial": {
       "avg_views": 2,
-      "max_views": 3,
+      "max_views": 4,
       "count": 3,
-      "total_views": 5
+      "total_views": 6
     },
     "intelligence": {
-      "avg_views": 2,
-      "max_views": 3,
-      "count": 3,
-      "total_views": 5
+      "avg_views": 3,
+      "max_views": 5,
+      "count": 4,
+      "total_views": 11
     },
     "regulation": {
       "avg_views": 1,
@@ -350,8 +976,8 @@
     "tools": {
       "avg_views": 2,
       "max_views": 3,
-      "count": 4,
-      "total_views": 6
+      "count": 5,
+      "total_views": 8
     },
     "money": {
       "avg_views": 2,
@@ -378,97 +1004,206 @@
       "total_views": 3
     },
     "creation": {
+      "avg_views": 2,
+      "max_views": 3,
+      "count": 2,
+      "total_views": 4
+    },
+    "cyberattack": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "sophistication": {
+      "avg_views": 2,
+      "max_views": 2,
+      "count": 1,
+      "total_views": 2
+    },
+    "messi": {
       "avg_views": 3,
       "max_views": 3,
       "count": 1,
       "total_views": 3
     },
-    "cyberattack": {
-      "avg_views": 1,
-      "max_views": 1,
-      "count": 1,
-      "total_views": 1
-    },
-    "sophistication": {
-      "avg_views": 1,
-      "max_views": 1,
-      "count": 1,
-      "total_views": 1
-    },
-    "messi": {
-      "avg_views": 1,
-      "max_views": 1,
-      "count": 1,
-      "total_views": 1
-    },
     "productivity": {
-      "avg_views": 0,
-      "max_views": 0,
+      "avg_views": 1,
+      "max_views": 1,
       "count": 1,
-      "total_views": 0
+      "total_views": 1
     },
     "sales": {
-      "avg_views": 0,
-      "max_views": 0,
+      "avg_views": 1,
+      "max_views": 1,
       "count": 1,
-      "total_views": 0
+      "total_views": 1
     },
     "compensation": {
-      "avg_views": 0,
-      "max_views": 0,
+      "avg_views": 1,
+      "max_views": 1,
       "count": 1,
-      "total_views": 0
+      "total_views": 1
     },
     "transparency": {
-      "avg_views": 0,
-      "max_views": 0,
+      "avg_views": 1,
+      "max_views": 1,
       "count": 1,
-      "total_views": 0
+      "total_views": 1
     },
     "trends": {
-      "avg_views": 0,
-      "max_views": 0,
+      "avg_views": 1,
+      "max_views": 1,
       "count": 1,
-      "total_views": 0
+      "total_views": 1
+    },
+    "amd": {
+      "avg_views": 14,
+      "max_views": 14,
+      "count": 2,
+      "total_views": 28
+    },
+    "new": {
+      "avg_views": 14,
+      "max_views": 14,
+      "count": 1,
+      "total_views": 14
+    },
+    "lisasu": {
+      "avg_views": 14,
+      "max_views": 14,
+      "count": 1,
+      "total_views": 14
+    },
+    "gpu": {
+      "avg_views": 14,
+      "max_views": 14,
+      "count": 1,
+      "total_views": 14
+    },
+    "snapchat": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "launches": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "powered": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "five": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "eyes": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "alliance": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "warns": {
+      "avg_views": 5,
+      "max_views": 5,
+      "count": 1,
+      "total_views": 5
+    },
+    "chief": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "calls": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "firms": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "come": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
+    },
+    "clean": {
+      "avg_views": 1,
+      "max_views": 1,
+      "count": 1,
+      "total_views": 1
     }
   },
   "insights": {
-    "total_videos": 15,
-    "avg_views": 2,
-    "max_views": 5,
-    "total_views": 27,
+    "total_videos": 19,
+    "avg_views": 3,
+    "max_views": 14,
+    "total_views": 54,
     "avg_likes": 1,
-    "avg_engagement": 0.4,
-    "best_upload_day": "Thursday",
-    "best_day_avg_views": 2,
-    "best_script_length": "medium(800-1400)",
+    "avg_engagement": 0.4002,
+    "best_upload_day": "Tuesday",
+    "best_day_avg_views": 8,
+    "best_script_length": "long(>1400)",
     "top_videos": [
+      {
+        "slug": "amd_s_new_ai_pc_amd_lisasu_gpu",
+        "keyword": "amd s new ai pc amd lisasu gpu",
+        "views": 14
+      },
       {
         "slug": "python_automation_for_non-programmers_step_by_step",
         "keyword": "python automation for non-programmers step by step",
         "views": 5
       },
       {
+        "slug": "five_eyes_intelligence_alliance_warns_of_threats_from_new_ai",
+        "keyword": "five eyes intelligence alliance warns of threats from new ai",
+        "views": 5
+      },
+      {
         "slug": "artificial_intelligence",
         "keyword": "artificial intelligence",
+        "views": 4
+      },
+      {
+        "slug": "how_to_use_ai_to_automate_your_daily_tasks",
+        "keyword": "how to use ai to automate your daily tasks",
         "views": 3
-      },
-      {
-        "slug": "ai_tools_for_video_creation",
-        "keyword": "ai tools for video creation",
-        "views": 3
-      },
-      {
-        "slug": "machine_learning_tutorial",
-        "keyword": "machine learning tutorial",
-        "views": 2
-      },
-      {
-        "slug": "machine_learning_explained_in_plain_english",
-        "keyword": "machine learning explained in plain english",
-        "views": 2
       }
-    ]
+    ],
+    "sample_size_reliable": true,
+    "avg_ctr": null,
+    "avg_percentage_viewed": 12.33,
+    "common_dropoff_bucket_pct": 0,
+    "traffic_source_mix": {
+      "SUBSCRIBER": 3.9,
+      "EXT_URL": 27.5,
+      "RELATED_VIDEO": 13.7,
+      "NO_LINK_OTHER": 25.5,
+      "YT_CHANNEL": 13.7,
+      "YT_SEARCH": 13.7,
+      "PLAYLIST": 2.0
+    }
   },
-  "updated_at": "2026-06-22T00:06:51.675715"
+  "updated_at": "2026-07-06T23:54:08.627503"
 }

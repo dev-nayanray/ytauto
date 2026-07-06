@@ -52,17 +52,35 @@ def create_thumbnail(video_path: Path, title: str, output_path: Path) -> None:
     """
     Generate a thumbnail from *video_path* with *title* overlaid.
     Skips generation if *output_path* already exists.
+
+    v3: routes through the Thumbnail AI engine (10 concepts — varying both
+    source frame and template style — scored on contrast/mobile-legibility
+    plus an actual vision-model read of each rendered image, see
+    run_thumbnail_engine below). Falls back to the original single-style,
+    hash-selected render if the engine produces nothing (e.g. FFmpeg frame
+    extraction fails entirely) — thumbnail generation must never come up
+    empty.
     """
     if output_path.exists():
         logger.info(f"Thumbnail cache hit → {output_path}")
         return
+
+    slug = output_path.parent.name
+    work_dir = output_path.parent / "thumb_concepts"
+    try:
+        result = run_thumbnail_engine(video_path, title, slug, work_dir, output_path)
+        if result.get("top") is not None:
+            logger.info(f"Thumbnail saved → {output_path}")
+            return
+    except Exception as exc:
+        logger.warning(f"Thumbnail AI engine failed, falling back to single-style render: {exc}")
 
     frame_path = output_path.parent / "_tmp_frame.jpg"
     try:
         _extract_frame(video_path, frame_path)
         img = _build_thumbnail(frame_path, title)
         img.save(str(output_path), "JPEG", quality=95, optimize=True)
-        logger.info(f"Thumbnail saved → {output_path}")
+        logger.info(f"Thumbnail saved (fallback single-style) → {output_path}")
     finally:
         frame_path.unlink(missing_ok=True)
 
@@ -379,3 +397,287 @@ def _wrap(
     if current:
         lines.append(current)
     return lines
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Thumbnail AI — generate multiple concepts, score, select best
+#
+# Why this exists
+# ----------------
+# v1/v2 rendered exactly one thumbnail per video: a single stock frame always
+# extracted at a fixed 5-second timestamp, with a template style chosen by
+# hash(title) % 4 — a deterministic but arbitrary choice, not a decision.
+# That's root cause #7 in the v2 audit. This generates up to N_CONCEPTS_DEFAULT
+# candidates (varying both the source frame — different moments in the video —
+# and the template style), scores every one on programmatic signals (contrast,
+# simulated-mobile-size legibility) blended with an actual vision-model read
+# of the rendered image (emotional strength, curiosity, predicted CTR), and
+# only ships the highest scorer. Every candidate is persisted to db.variants
+# (kind="thumbnail") so rejected concepts stay auditable, and Image
+# generation with a real foreground face/subject is intentionally NOT
+# attempted here — that requires a dedicated image-generation API this
+# codebase doesn't have configured yet (see the v2 audit's "Future AI
+# Upgrades" section); this engine works with what the pipeline already has
+# (FFmpeg stock frames + PIL) and makes the best possible decision among them.
+# ═════════════════════════════════════════════════════════════════════════════
+import base64
+import json as _json
+
+from PIL import ImageFilter, ImageStat
+
+import db
+from config import ANTHROPIC_API_KEY, CLAUDE_MODEL, FFPROBE_EXE
+
+N_CONCEPTS_DEFAULT = 10
+_FRAME_TIMESTAMP_FRACTIONS = (0.08, 0.25, 0.45, 0.65, 0.85)
+_ALL_STYLES = (
+    ("number_punch", _style_number_punch),
+    ("bold_headline", _style_bold_headline),
+    ("split_screen", _style_split_screen),
+    ("alert", _style_alert),
+)
+
+
+def _probe_duration_s(video_path: Path) -> float:
+    try:
+        result = subprocess.run(
+            [FFPROBE_EXE, "-v", "quiet", "-print_format", "json", "-show_format", str(video_path)],
+            capture_output=True, text=True, check=True,
+        )
+        return float(_json.loads(result.stdout)["format"]["duration"])
+    except Exception as exc:
+        logger.debug(f"duration probe failed for {video_path}: {exc}")
+        return 60.0   # safe fallback — still produces a usable timestamp
+
+
+def _extract_frame_at(video_path: Path, dest: Path, seek_seconds: float) -> bool:
+    h, rem = divmod(int(max(seek_seconds, 0)), 3600)
+    m, s = divmod(rem, 60)
+    ts = f"{h:02d}:{m:02d}:{s:02d}"
+    try:
+        subprocess.run(
+            [FFMPEG_EXE, "-y", "-ss", ts, "-i", str(video_path), "-vframes", "1", "-vf",
+             (f"scale={THUMB_W}:{THUMB_H}:force_original_aspect_ratio=increase,"
+              f"crop={THUMB_W}:{THUMB_H}"),
+             str(dest)],
+            capture_output=True, check=True,
+        )
+        return dest.exists()
+    except Exception as exc:
+        logger.debug(f"frame extract at {ts} failed: {exc}")
+        return False
+
+
+def generate_concepts(video_path: Path, title: str, work_dir: Path,
+                       n: int = N_CONCEPTS_DEFAULT) -> list[dict]:
+    """
+    Render up to n thumbnail concepts by combining candidate source frames
+    (different moments in the video) with the 4 template styles, so concepts
+    differ in visual content as well as layout/color — not just a palette swap.
+    """
+    work_dir.mkdir(parents=True, exist_ok=True)
+    duration = _probe_duration_s(video_path)
+
+    frame_paths: list[Path] = []
+    for i, frac in enumerate(_FRAME_TIMESTAMP_FRACTIONS):
+        dest = work_dir / f"_frame_{i}.jpg"
+        if _extract_frame_at(video_path, dest, duration * frac):
+            frame_paths.append(dest)
+    if not frame_paths:
+        dest = work_dir / "_frame_fallback.jpg"
+        if _extract_frame_at(video_path, dest, 5.0):
+            frame_paths.append(dest)
+    if not frame_paths:
+        return []
+
+    combos = [(f, style_name, style_fn)
+              for f in frame_paths for style_name, style_fn in _ALL_STYLES][:n]
+
+    concepts: list[dict] = []
+    for i, (frame_path, style_name, style_fn) in enumerate(combos):
+        try:
+            base = Image.open(frame_path).convert("RGB").resize((THUMB_W, THUMB_H), Image.LANCZOS)
+            rendered = style_fn(base, title)
+            concept_path = work_dir / f"concept_{i:02d}.jpg"
+            rendered.save(str(concept_path), "JPEG", quality=92)
+            concepts.append({"path": concept_path, "style": style_name, "frame_index": i})
+        except Exception as exc:
+            logger.warning(f"Concept render failed ({style_name}, frame {i}): {exc}")
+    logger.info(f"Thumbnail AI: rendered {len(concepts)} concepts")
+    return concepts
+
+
+# ── Programmatic scoring (no LLM cost, computed from real pixel data) ──────────
+
+def _contrast_score(img: Image.Image) -> float:
+    """
+    Approximate text/background contrast using luminance variance in the
+    band where all 4 templates place their title text — high variance
+    means strong light/dark separation (legible text against its
+    background), not a flat, low-contrast region.
+    """
+    band = img.crop((0, int(THUMB_H * 0.35), THUMB_W, THUMB_H)).convert("L")
+    stat = ImageStat.Stat(band)
+    stddev = stat.stddev[0] if stat.stddev else 0.0
+    return round(min(100.0, stddev / 80 * 100), 1)
+
+
+def _mobile_visibility_score(img: Image.Image) -> float:
+    """
+    Downscale to a simulated mobile-feed thumbnail size (~120px wide) and
+    measure edge density after downscaling — legible bold shapes/text
+    survive aggressive downscaling with visible edges; busy fine detail
+    collapses into flat noise.
+    """
+    small = img.resize((120, 68), Image.LANCZOS).convert("L")
+    edges = small.filter(ImageFilter.FIND_EDGES)
+    stat = ImageStat.Stat(edges)
+    mean_edge = stat.mean[0] if stat.mean else 0.0
+    return round(min(100.0, mean_edge / 40 * 100), 1)
+
+
+def attention_heatmap(img: Image.Image, grid: int = 8) -> list[list[float]]:
+    """
+    Coarse saliency approximation: edge-magnitude per grid cell, normalized
+    0-1. A real signal computed from the actual rendered pixels — a
+    lightweight stand-in for a full saliency model, sufficient to answer
+    "where does the eye likely go first" without a heavyweight ML dependency.
+    """
+    edges = img.convert("L").filter(ImageFilter.FIND_EDGES)
+    cell_w, cell_h = max(1, THUMB_W // grid), max(1, THUMB_H // grid)
+    raw: list[list[float]] = []
+    max_val = 1.0
+    for gy in range(grid):
+        row = []
+        for gx in range(grid):
+            box = (gx * cell_w, gy * cell_h, (gx + 1) * cell_w, (gy + 1) * cell_h)
+            stat = ImageStat.Stat(edges.crop(box))
+            val = stat.mean[0] if stat.mean else 0.0
+            row.append(val)
+            max_val = max(max_val, val)
+        raw.append(row)
+    return [[round(v / max_val, 3) for v in row] for row in raw]
+
+
+def _score_concept_programmatic(image_path: Path) -> dict:
+    img = Image.open(image_path).convert("RGB")
+    return {
+        "contrast": _contrast_score(img),
+        "mobile_visibility": _mobile_visibility_score(img),
+    }
+
+
+# ── LLM vision scoring ───────────────────────────────────────────────────────────
+
+def _score_concept_llm(image_path: Path, title: str, slug: str = "") -> dict:
+    """Vision-model read of the actual rendered concept image, not a guess from title text alone."""
+    if not ANTHROPIC_API_KEY:
+        return {}
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        prompt = f"""This is a candidate YouTube thumbnail for a video titled: "{title}"
+
+Score it 0-100 on each, based on what you actually see in the image:
+  emotional_strength — how strong is the emotional/visual pull (expression, color, drama)?
+  curiosity           — does the image create a gap the title doesn't fully resolve?
+  ctr_prediction       — your best estimate of how this performs vs a typical thumbnail in a tech/AI/tutorial niche
+  readability          — is the text/subject legible and uncluttered at a glance?
+  mobile_visibility    — would this still read clearly at ~120px wide (phone feed size)?
+
+Return ONLY JSON, no markdown:
+{{"emotional_strength": 0-100, "curiosity": 0-100, "ctr_prediction": 0-100,
+"readability": 0-100, "mobile_visibility": 0-100, "reason": "one sentence"}}"""
+        message = client.messages.create(
+            model=CLAUDE_MODEL, max_tokens=400,
+            messages=[{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}},
+                {"type": "text", "text": prompt},
+            ]}],
+        )
+        try:
+            from cost_tracker import log_usage
+            log_usage("thumbnail_score", CLAUDE_MODEL,
+                      message.usage.input_tokens, message.usage.output_tokens,
+                      slug=slug, keyword=title)
+        except Exception:
+            pass
+        raw = message.content[0].text.strip()
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        return _json.loads(m.group()) if m else {}
+    except Exception as exc:
+        logger.warning(f"Thumbnail vision scoring failed for {image_path}: {exc}")
+        return {}
+
+
+def score_concepts(concepts: list[dict], title: str, slug: str = "") -> list[dict]:
+    """Blend programmatic (40%) + LLM-vision (60%) scores into concept['score']."""
+    for c in concepts:
+        prog = _score_concept_programmatic(c["path"])
+        llm = _score_concept_llm(c["path"], title, slug=slug)
+        sub_scores = dict(prog)
+        if llm:
+            sub_scores.update({k: v for k, v in llm.items() if k != "reason"})
+            llm_avg = sum(llm.get(k, 50) for k in
+                          ("emotional_strength", "curiosity", "ctr_prediction",
+                           "readability", "mobile_visibility")) / 5
+            prog_avg = (prog["contrast"] + prog["mobile_visibility"]) / 2
+            c["score"] = round(prog_avg * 0.4 + llm_avg * 0.6, 1)
+            c["reason"] = llm.get("reason", "")
+        else:
+            c["score"] = round((prog["contrast"] + prog["mobile_visibility"]) / 2, 1)
+            c["reason"] = ""
+        c["sub_scores"] = sub_scores
+    return concepts
+
+
+# ── Orchestration ────────────────────────────────────────────────────────────────
+
+def run_thumbnail_engine(video_path: Path, title: str, slug: str,
+                          work_dir: Path, output_path: Path,
+                          n: int = N_CONCEPTS_DEFAULT) -> dict:
+    """
+    Full pipeline: render N concepts, score every one, persist to
+    db.variants, copy the winner to output_path.
+    Returns {"top": concept dict or None, "all_count": int}.
+    """
+    concepts = generate_concepts(video_path, title, work_dir, n=n)
+    if not concepts:
+        return {"top": None, "all_count": 0}
+
+    concepts = score_concepts(concepts, title, slug=slug)
+    concepts.sort(key=lambda c: c["score"], reverse=True)
+
+    variant_items = [{
+        "content": str(c["path"]), "category": c["style"],
+        "score": c["score"], "sub_scores": c["sub_scores"],
+    } for c in concepts]
+    variant_ids = db.insert_variants_bulk(slug, "thumbnail", variant_items)
+
+    # Automatic A/B testing — see ab_testing.py's module docstring for why.
+    chosen_idx, is_experiment = 0, False
+    try:
+        import ab_testing as _ab
+        chosen_idx, is_experiment = _ab.select_with_experiment(len(concepts))
+    except Exception:
+        pass
+    if variant_ids:
+        db.mark_variant_chosen(variant_ids[chosen_idx])
+        if is_experiment:
+            logger.info(f"Thumbnail AI: A/B experiment — shipping #{chosen_idx + 1} instead of #1")
+
+    try:
+        import memory as _mem
+        for vid, c in zip(variant_ids, concepts):
+            _mem.remember_variant(slug, "thumbnail", vid, f"{c['style']} — {c.get('reason', '')}")
+    except Exception:
+        pass
+
+    best = concepts[chosen_idx]
+    Image.open(best["path"]).convert("RGB").save(str(output_path), "JPEG", quality=95, optimize=True)
+    logger.info(
+        "Thumbnail AI: selected '%s' (frame %d) — score %.1f — %d concepts scored",
+        best["style"], best["frame_index"], best["score"], len(concepts),
+    )
+    return {"top": best, "all_count": len(concepts)}

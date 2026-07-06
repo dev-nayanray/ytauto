@@ -1,0 +1,109 @@
+{
+  "brand": {
+    "name": "CODE CREATIVITY BD",
+    "label": "CODE CREATIVITY BD"
+  },
+  "channel": {
+    "niche": "AI tools and side-hustle automation",
+    "description": "We help beginners in Bangladesh and globally earn extra income using AI — no coding experience required.",
+    "primary_market": "Beginners in Bangladesh/South Asia and English-speaking beginners globally",
+    "audience_summary": "18-35, no coding background, want practical AI income strategies, not theory"
+  },
+  "tone": {
+    "style": "knowledgeable_friend",
+    "rules": [
+      "Short sentences and contractions",
+      "Explain every technical term on first use",
+      "Specific: real tool names, real numbers, real outcomes",
+      "Encouraging, never condescending",
+      "Never corporate or lecture-heavy"
+    ]
+  },
+  "content_pillars": [
+    {
+      "id": "ai_tools_reviews",
+      "name": "AI tools & reviews",
+      "keywords": [
+        "AI tools", "best AI tools", "free AI tools", "AI tool comparison",
+        "ChatGPT alternatives", "Claude AI", "Gemini", "Perplexity",
+        "AI tool review", "top AI tools"
+      ],
+      "google_news_query": "AI tools review 2025",
+      "youtube_seeds": ["best AI tools", "free AI tools for beginners", "AI tool comparison"]
+    },
+    {
+      "id": "make_money_ai",
+      "name": "Make money / side hustle with AI",
+      "keywords": [
+        "make money with AI", "AI side hustle", "earn online with AI",
+        "passive income AI", "freelance with AI", "AI income",
+        "how to make money with ChatGPT", "AI business ideas"
+      ],
+      "google_news_query": "make money with AI side hustle",
+      "youtube_seeds": ["make money with AI", "AI side hustle 2025", "earn online with AI beginners"]
+    },
+    {
+      "id": "coding_automation",
+      "name": "Python / coding automation",
+      "keywords": [
+        "Python automation", "AI coding", "no-code automation", "n8n tutorial",
+        "Zapier with AI", "build with AI no experience", "vibe coding",
+        "automate with Python", "AI coding tools"
+      ],
+      "google_news_query": "Python automation AI coding 2025",
+      "youtube_seeds": ["Python automation tutorial", "n8n automation", "no-code AI automation"]
+    },
+    {
+      "id": "chatgpt_tips",
+      "name": "ChatGPT tips & prompts",
+      "keywords": [
+        "ChatGPT tips", "ChatGPT prompts", "prompt engineering",
+        "ChatGPT tutorial", "how to use ChatGPT", "ChatGPT tricks",
+        "best ChatGPT prompts", "ChatGPT for beginners"
+      ],
+      "google_news_query": "ChatGPT tips prompts tutorial",
+      "youtube_seeds": ["ChatGPT tips and tricks", "ChatGPT prompts for beginners", "how to use ChatGPT"]
+    },
+    {
+      "id": "productivity_ai",
+      "name": "Productivity with AI",
+      "keywords": [
+        "AI productivity", "save time with AI", "AI workflow",
+        "automate daily tasks", "work smarter with AI",
+        "AI tools for productivity", "AI time management"
+      ],
+      "google_news_query": "AI productivity tools workflow automation",
+      "youtube_seeds": ["AI productivity hacks", "save time with AI", "automate daily tasks with AI"]
+    },
+    {
+      "id": "tech_explained",
+      "name": "Tech explained (beginner-friendly)",
+      "keywords": [
+        "tech explained", "AI explained", "how does AI work",
+        "beginner AI guide", "AI for beginners", "what is ChatGPT",
+        "machine learning explained simply", "AI basics"
+      ],
+      "google_news_query": "AI explained beginners technology",
+      "youtube_seeds": ["AI explained for beginners", "how does AI work simply", "tech explained easy"]
+    }
+  ],
+  "niche_filter": {
+    "must_match_any": [
+      "ai", "chatgpt", "gpt", "llm", "claude", "gemini", "openai",
+      "automation", "python", "n8n", "zapier", "make money", "side hustle",
+      "earn online", "passive income", "freelance", "productivity",
+      "tech", "tutorial", "beginner", "how to", "tools", "workflow",
+      "prompt", "coding", "no-code", "nocode", "perplexity", "cursor",
+      "copilot", "windsurf", "ollama", "hugging face", "agent", "agentic"
+    ],
+    "exclude_topics": [
+      "crypto", "nft", "web3", "blockchain", "gaming", "entertainment",
+      "lifestyle", "fashion", "sports", "politics", "academic research"
+    ]
+  },
+  "competition_threshold": 300000,
+  "publish": {
+    "category_id": "28",
+    "default_privacy": "public"
+  }
+}

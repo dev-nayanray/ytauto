@@ -521,6 +521,10 @@ FALLBACK_KEYWORDS = [
 # How many candidates to keep before competition-filter (cap API calls)
 _MAX_CANDIDATES = 60
 COMPETITION_THRESHOLD = 300_000
+# How many of the top raw-ranked candidates get the full Viral Score Engine
+# treatment (network + LLM judgment per idea) — keeps per-run API cost
+# bounded regardless of how many candidates the discovery sources produce.
+_VIRAL_SCORE_POOL = 15
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -593,27 +597,55 @@ def get_trending_keywords(count: int = 5) -> list[str]:
         # AI ideas override — always use their score (95) even if already seen
         boosted[kw_norm] = max(boosted.get(kw_norm, 0), score)
 
-    # ── Sort and filter ───────────────────────────────────────────────────────
-    ranked = sorted(boosted.items(), key=lambda x: -x[1])[:_MAX_CANDIDATES]
-    logger.info(f"Research: {len(ranked)} total candidates after scoring")
+    # ── Pre-filter before spending scoring calls on candidates we can't use ───
+    pre_filtered = {
+        kw: score for kw, score in boosted.items()
+        if not _already_assembled(kw) and not _recently_used(kw, days=30)
+    }
+    ranked = sorted(pre_filtered.items(), key=lambda x: -x[1])[:_MAX_CANDIDATES]
+    logger.info(f"Research: {len(ranked)} total candidates after raw-signal ranking")
 
+    # ── Viral Score Engine ─────────────────────────────────────────────────────
+    # Replaces the old flat competition-threshold check. That check (result
+    # count > COMPETITION_THRESHOLD=300,000) never actually filtered anything
+    # meaningful for a zero-subscriber channel — this was root cause #3 in the
+    # v2 audit. Every candidate is now scored on an 11-factor rubric
+    # (competition weighted against incumbent channel size, CTR/watch-time/
+    # audience-fit judged by Claude, historical performance from agent
+    # memory) and persisted to db.ideas — rejected ideas stay auditable
+    # instead of silently vanishing.
+    #
+    # Only the top _VIRAL_SCORE_POOL raw-ranked candidates get the full
+    # (network + LLM) scoring treatment, to keep API cost bounded per run.
+    scoring_pool = ranked[:_VIRAL_SCORE_POOL]
     filtered: list[str] = []
-    for kw, score in ranked:
-        if len(filtered) >= count:
-            break
-        if _already_assembled(kw):
-            logger.debug(f"  ~ '{kw}' already assembled, skip")
-            continue
-        if _recently_used(kw, days=30):
-            logger.debug(f"  ~ '{kw}' used within 30 days, skip")
-            continue
-        # Light competition check (only for non-AI-generated to save quota)
-        if score < 90:
-            result_count = _youtube_result_count(kw)
-            if result_count is not None and result_count > COMPETITION_THRESHOLD:
-                logger.info(f"  x '{kw}' too competitive ({result_count:,})")
+    try:
+        import recommend
+        scored = recommend.score_and_rank_candidates(
+            scoring_pool, source="research", top_k=max(count, len(scoring_pool)),
+        )
+        for s in scored:
+            if len(filtered) >= count:
+                break
+            if s.decision == "reject":
+                logger.info(f"  x '{s.keyword}' rejected by Viral Score Engine ({s.final_score})")
                 continue
-        filtered.append(kw)
+            filtered.append(s.keyword)
+        logger.info(
+            "Viral Score Engine: " +
+            ", ".join(f"'{s.keyword}'={s.final_score}({s.decision})" for s in scored[:count])
+        )
+    except Exception as exc:
+        logger.warning(f"Viral Score Engine unavailable, falling back to raw ranking: {exc}")
+        for kw, score in ranked:
+            if len(filtered) >= count:
+                break
+            if score < 90:
+                result_count = _youtube_result_count(kw)
+                if result_count is not None and result_count > COMPETITION_THRESHOLD:
+                    logger.info(f"  x '{kw}' too competitive ({result_count:,})")
+                    continue
+            filtered.append(kw)
 
     # ── Pad with fallbacks if needed ─────────────────────────────────────────
     year = _YEAR

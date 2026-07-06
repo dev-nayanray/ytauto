@@ -36,6 +36,13 @@ DEFAULTS: dict[str, Any] = {
     "short_hook_style":         "question",  # question | statistic | bold-claim
     # Cost budget
     "monthly_budget_usd":       50.0,
+    # Competitor Intelligence Engine — list of channel IDs / @handles / URLs
+    # to track. Empty by default: this is a human-curated list (the audit's
+    # own recommendation — don't auto-discover competitors, since the
+    # "aspire to beat" vs "same faceless-automation format" distinction
+    # needs a human call).
+    "competitor_channel_ids":       [],
+    "competitor_scan_interval_hours": 12,
 }
 
 

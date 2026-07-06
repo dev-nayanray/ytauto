@@ -125,3 +125,63 @@ def _stream_download(url: str, dest: Path) -> None:
         with open(dest, "wb") as f:
             for chunk in r.iter_content(chunk_size=65_536):
                 f.write(chunk)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Dynamic Visual Engine — one distinct clip per script segment, never a
+# looped flat pool. Consumes the per-segment plan from visual_planner.py.
+# See visual_planner.py's module docstring for why this exists (root cause
+# #2 in the v2 audit).
+# ═════════════════════════════════════════════════════════════════════════════
+
+def download_clips_for_plan(plan: list[dict], clips_dir: Path) -> list[dict]:
+    """
+    Download one distinct clip per segment in *plan*, using each segment's
+    stock_footage_query. No Pexels video ID is reused across segments within
+    the same video (the "no repeated clips" requirement) — if a query only
+    turns up already-used clips, retries with a broader 2-keyword query
+    before giving up on that specific segment.
+
+    Returns *plan* with a "clip_path" key added to every segment (None if no
+    unique clip could be found — assemble_video_from_plan() handles that
+    gracefully by holding a neighboring frame rather than failing).
+    """
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    used_video_ids: set[int] = set()
+    result: list[dict] = []
+
+    for i, seg in enumerate(plan):
+        dest = clips_dir / f"seg_{i:03d}.mp4"
+        if dest.exists():
+            result.append({**seg, "clip_path": dest})
+            continue
+
+        clip_path = _download_one_unique(seg["stock_footage_query"], dest, used_video_ids)
+        if clip_path is None and seg.get("visual_keywords"):
+            broad_query = " ".join(seg["visual_keywords"][:2])
+            clip_path = _download_one_unique(broad_query, dest, used_video_ids)
+        result.append({**seg, "clip_path": clip_path})
+        time.sleep(0.2)
+
+    covered = sum(1 for r in result if r["clip_path"])
+    logger.info(f"Visual Engine: {covered}/{len(plan)} segments matched to a distinct clip")
+    return result
+
+
+def _download_one_unique(query: str, dest: Path, used_video_ids: set[int]) -> Optional[Path]:
+    """Download the first Pexels result for *query* whose video ID isn't already in use."""
+    videos = _search_pexels(query, per_page=10)
+    for video in videos:
+        if video.get("id") in used_video_ids:
+            continue
+        url = _best_url(video)
+        if not url:
+            continue
+        try:
+            _stream_download(url, dest)
+            used_video_ids.add(video["id"])
+            return dest
+        except Exception as exc:
+            logger.debug(f"Segment clip download failed for '{query}' (id={video.get('id')}): {exc}")
+            continue
+    return None

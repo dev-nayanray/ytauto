@@ -92,6 +92,36 @@ def get_youtube_service():
 
 # ── Upload ─────────────────────────────────────────────────────────────────────
 
+def _build_status(publish_at: datetime) -> dict:
+    """
+    Build the upload's 'status' block.
+
+    v3: YOUTUBE_PRIVACY == "scheduled" (the new default — see config.py)
+    uploads as private and sets YouTube's own `publishAt` field so the
+    platform itself flips the video public at *publish_at*. v1/v2 computed
+    a publish_at schedule (get_publish_schedule() below) but never actually
+    sent it to the API — every video published immediately-public regardless
+    of the computed stagger, which was pure bookkeeping with no effect.
+
+    Any explicit literal value ("public"/"private"/"unlisted", e.g. an
+    existing install's .env override) is sent through unchanged with no
+    publishAt — identical to v1/v2 behavior for anyone who already set this.
+    """
+    if YOUTUBE_PRIVACY == "scheduled":
+        # YouTube requires privacyStatus="private" whenever publishAt is set,
+        # and publishAt must be a future RFC3339 UTC timestamp.
+        publish_at_utc = publish_at.astimezone(timezone.utc)
+        return {
+            "privacyStatus": "private",
+            "publishAt": publish_at_utc.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "selfDeclaredMadeForKids": False,
+        }
+    return {
+        "privacyStatus": YOUTUBE_PRIVACY,
+        "selfDeclaredMadeForKids": False,
+    }
+
+
 def upload_video(
     video_path: Path,
     thumbnail_path: Path,
@@ -128,13 +158,14 @@ def upload_video(
             "categoryId": YOUTUBE_CATEGORY_ID,
             "defaultLanguage": "en",
         },
-        "status": {
-            "privacyStatus": YOUTUBE_PRIVACY,
-            "selfDeclaredMadeForKids": False,
-        },
+        "status": _build_status(publish_at),
     }
 
-    logger.info(f"Uploading '{title}'  (public, immediate)…")
+    if YOUTUBE_PRIVACY == "scheduled":
+        mode_desc = f"scheduled for {publish_at.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
+    else:
+        mode_desc = f"{YOUTUBE_PRIVACY}, immediate"
+    logger.info(f"Uploading '{title}'  ({mode_desc})…")
     media = MediaFileUpload(
         str(video_path),
         mimetype="video/mp4",

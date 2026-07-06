@@ -26,3 +26,11 @@ google-auth-oauthlib>=1.2.0
 #   pip install torch --index-url https://download.pytorch.org/whl/cpu
 #   pip install openai-whisper
 openai-whisper>=20231117
+
+# ── Tests ──────────────────────────────────────────────────────────────────────
+pytest>=8.0.0
+
+# ── AI Memory / semantic search (Phase 2) ──────────────────────────────────────
+# Local embeddings — no new API key needed, reuses the torch install already
+# required above for openai-whisper.
+sentence-transformers>=3.0.0

@@ -74,6 +74,37 @@ def _run_keyword(
     logger.info(f"  Dir : {out_dir}")
     logger.info(sep)
 
+    # ── Budget circuit breaker ──────────────────────────────────────────────────
+    # v3's engines (Title AI, Hook Optimizer, Thumbnail AI, the Recommendation
+    # Engine's per-candidate LLM judge, the multi-stage Script Intelligence
+    # pipeline) make far more API calls per video than v1/v2 did.
+    # monthly_budget_usd used to be a display-only number; this is the actual
+    # enforcement point, checked before every video so a long batch can't
+    # silently blow through the budget partway through.
+    try:
+        from cost_tracker import check_budget
+        budget_status = check_budget()
+        if not budget_status["within_budget"]:
+            logger.error(
+                f"Monthly budget exceeded (${budget_status['spent']:.2f} / "
+                f"${budget_status['budget']:.2f}) — skipping '{keyword}'. "
+                f"Raise channel_settings.monthly_budget_usd to continue."
+            )
+            try:
+                import telegram_bot as _tg
+                _tg.send(
+                    f"🛑 <b>Monthly budget exceeded</b>\n"
+                    f"Spent ${budget_status['spent']:.2f} of ${budget_status['budget']:.2f} "
+                    f"({budget_status['pct_used']:.0f}%)\n\n"
+                    f"Skipped: <i>{keyword[:60]}</i>\n"
+                    f"Raise the budget in the dashboard's Settings to continue."
+                )
+            except Exception:
+                pass
+            return False
+    except Exception as exc:
+        logger.debug(f"Budget check unavailable, continuing: {exc}")
+
     try:
         # research stage already done in main() — notify start of this keyword
         notify_stage(keyword, "research", 1)
@@ -88,19 +119,46 @@ def _run_keyword(
         generate_voice(script_path, voice_path)
         notify_stage(keyword, "voice", 3)
 
-        # ── 3. Visuals (Pexels clips) ──────────────────────────────────────────
-        clips_dir = out_dir / "clips"
-        clips = download_clips(keyword, clips_dir)
-        if not clips:
-            logger.error(f"No Pexels clips available for '{keyword}'. Skipping keyword.")
-            return False
-        notify_stage(keyword, "visuals", 4)
-
-        # ── 4. Assemble ────────────────────────────────────────────────────────
+        # ── 3+4. Visuals + Assemble — Dynamic Visual Engine ────────────────────
+        # v3: builds a per-segment plan from the script's own [VISUAL:] cues
+        # and downloads one distinct clip per segment instead of one flat
+        # pool looped for the whole video (root cause #2 in the v2 audit —
+        # this was the single biggest retention killer for anyone who did
+        # click). Falls back completely to the original flat download +
+        # looped assembly if the plan can't be built (e.g. no
+        # ANTHROPIC_API_KEY) or comes back too sparse to trust — the video
+        # must always get made even if the smarter path isn't available.
         video_path = out_dir / "video.mp4"
         work_dir = out_dir / "work"
-        assemble_video(clips, voice_path, video_path, work_dir)
-        notify_stage(keyword, "assemble", 5)
+        clips_dir = out_dir / "clips"
+        assembled = False
+
+        visual_coverage_ratio = None
+        try:
+            from visual_planner import build_visual_plan
+            from visuals import download_clips_for_plan
+            from assemble import assemble_video_from_plan
+
+            script_text = script_path.read_text(encoding="utf-8")
+            plan = build_visual_plan(script_text, keyword, slug=slug)
+            if plan:
+                plan = download_clips_for_plan(plan, clips_dir / "segments")
+                visual_coverage_ratio = sum(1 for s in plan if s.get("clip_path")) / len(plan)
+                notify_stage(keyword, "visuals", 4)
+                assembled = assemble_video_from_plan(plan, voice_path, video_path, work_dir)
+                if assembled:
+                    notify_stage(keyword, "assemble", 5)
+        except Exception as exc:
+            logger.warning(f"Dynamic Visual Engine failed for '{keyword}', falling back to flat assembly: {exc}")
+
+        if not assembled:
+            clips = download_clips(keyword, clips_dir)
+            if not clips:
+                logger.error(f"No Pexels clips available for '{keyword}'. Skipping keyword.")
+                return False
+            notify_stage(keyword, "visuals", 4)
+            assemble_video(clips, voice_path, video_path, work_dir)
+            notify_stage(keyword, "assemble", 5)
 
         # ── 5. SEO metadata ────────────────────────────────────────────────────
         seo_path = out_dir / "seo.json"
@@ -111,6 +169,39 @@ def _run_keyword(
         thumb_path = out_dir / "thumbnail.jpg"
         create_thumbnail(video_path, seo["title"], thumb_path)
         notify_stage(keyword, "thumbnail", 7)
+
+        # ── 6.5. Quality Gate — blocking ────────────────────────────────────────
+        # v3: a video NEVER auto-publishes below threshold on topic score,
+        # title score, thumbnail score, hook score, script uniqueness,
+        # visual sync, predicted CTR, predicted retention, or overall
+        # quality (root cause #6 in the v2 audit — v1/v2 had no gate at all,
+        # only a post-hoc audit after upload). A failing or errored gate
+        # holds the video for human review instead of uploading — it still
+        # gets fully produced, just not published, and the dashboard /
+        # Telegram bot (Human Approval Dashboard) can approve it manually.
+        if not dry_run:
+            from quality_gate import run_gate
+            gate = run_gate(slug, keyword, script_path, visual_coverage_ratio=visual_coverage_ratio)
+            if not gate.passed:
+                held_path = out_dir / "held_for_review.json"
+                import json as _json
+                held_path.write_text(_json.dumps({
+                    "quality_score": gate.quality_score, "scores": gate.scores,
+                    "reasons": gate.reasons,
+                }, indent=2, ensure_ascii=False), encoding="utf-8")
+                try:
+                    import telegram_bot as _tg
+                    _tg.send(
+                        f"⏸ <b>Held for review</b> — quality gate did not pass\n\n"
+                        f"🔑 {keyword[:60]}\n"
+                        f"📊 Quality score: <b>{gate.quality_score}</b> (min {60})\n"
+                        f"❗ {'; '.join(gate.reasons) or 'see dashboard for details'}\n\n"
+                        f"Approve from the dashboard to publish anyway, or let it stay unpublished."
+                    )
+                except Exception:
+                    pass
+                logger.warning(f"'{keyword}' held for review — not uploading. See {held_path}")
+                return True
 
         # ── 7. Upload (skipped in dry-run) ─────────────────────────────────────
         video_id = None
