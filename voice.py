@@ -1,5 +1,13 @@
 """
-Converts a script file to an MP3 narration using edge-tts.
+Converts a script file to an MP3 narration.
+
+Two backends:
+  * edge-tts (default, free) — now tuned with rate/pitch instead of flat
+    defaults, and defaults to a more natural-sounding neural voice.
+  * ElevenLabs (optional, paid) — meaningfully more human-sounding; used
+    automatically when ELEVENLABS_API_KEY is set in .env, with no other
+    code changes needed. This is the real lever for "sounds human, not
+    like TTS" if edge-tts's ceiling isn't enough.
 
 Visual cue stripping:
   Anything inside square brackets (e.g. [VISUAL: show terminal]) is removed
@@ -11,8 +19,12 @@ import re
 from pathlib import Path
 
 import edge_tts
+import requests
 
-from config import TTS_VOICE
+from config import (
+    ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID,
+    TTS_PITCH, TTS_RATE, TTS_VOICE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +41,38 @@ def _clean(raw: str) -> str:
     return text.strip()
 
 
-async def _synthesize(text: str, dest: str, voice: str) -> None:
-    communicate = edge_tts.Communicate(text, voice=voice)
+# ── edge-tts backend (default, free) ────────────────────────────────────────────
+
+async def _synthesize_edge(text: str, dest: str, voice: str, rate: str, pitch: str) -> None:
+    communicate = edge_tts.Communicate(text, voice=voice, rate=rate, pitch=pitch)
     await communicate.save(dest)
 
+
+# ── ElevenLabs backend (optional, paid, more natural) ───────────────────────────
+
+def _synthesize_elevenlabs(text: str, dest: Path, voice_id: str, api_key: str) -> None:
+    """
+    ElevenLabs' TTS is a single REST call — no extra SDK dependency needed,
+    `requests` (already a project dependency) is enough. Raises on failure
+    so the caller can fall back to edge-tts rather than silently producing
+    no audio.
+    """
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+    resp = requests.post(
+        url,
+        headers={"xi-api-key": api_key, "Content-Type": "application/json"},
+        json={
+            "text": text,
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": {"stability": 0.45, "similarity_boost": 0.75, "style": 0.35},
+        },
+        timeout=300,
+    )
+    resp.raise_for_status()
+    dest.write_bytes(resp.content)
+
+
+# ── Public entry point ───────────────────────────────────────────────────────────
 
 def generate_voice(
     script_path: Path,
@@ -41,7 +81,8 @@ def generate_voice(
 ) -> None:
     """
     Read *script_path*, strip [VISUAL:] cues, synthesise speech → *output_path*.
-    Skips synthesis if *output_path* already exists.
+    Skips synthesis if *output_path* already exists. Uses ElevenLabs when
+    ELEVENLABS_API_KEY is configured, otherwise edge-tts with tuned prosody.
     """
     if output_path.exists():
         logger.info(f"Voice cache hit → {output_path}")
@@ -50,7 +91,16 @@ def generate_voice(
     raw = script_path.read_text(encoding="utf-8")
     clean_text = _clean(raw)
     word_count = len(clean_text.split())
-    logger.info(f"Synthesising {word_count:,} words with voice '{voice}'…")
 
-    asyncio.run(_synthesize(clean_text, str(output_path), voice))
-    logger.info(f"Voice saved → {output_path}")
+    if ELEVENLABS_API_KEY:
+        logger.info(f"Synthesising {word_count:,} words with ElevenLabs ({ELEVENLABS_VOICE_ID})…")
+        try:
+            _synthesize_elevenlabs(clean_text, output_path, ELEVENLABS_VOICE_ID, ELEVENLABS_API_KEY)
+            logger.info(f"Voice saved (ElevenLabs) → {output_path}")
+            return
+        except Exception as exc:
+            logger.warning(f"ElevenLabs synthesis failed, falling back to edge-tts: {exc}")
+
+    logger.info(f"Synthesising {word_count:,} words with voice '{voice}' (rate {TTS_RATE}, pitch {TTS_PITCH})…")
+    asyncio.run(_synthesize_edge(clean_text, str(output_path), voice, TTS_RATE, TTS_PITCH))
+    logger.info(f"Voice saved (edge-tts) → {output_path}")

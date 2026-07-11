@@ -821,6 +821,11 @@
         <span class="nav-label">Intelligence</span>
       </div>
 
+      <div class="nav-item" :class="activeSection==='engines' ? 'active' : ''" @click="navTo('engines')">
+        <span class="nav-icon">⚡</span>
+        <span class="nav-label">AI Engines</span>
+      </div>
+
       <div class="nav-item" :class="activeSection==='settings' ? 'active' : ''" @click="navTo('settings')">
         <span class="nav-icon">⚙</span>
         <span class="nav-label">Settings</span>
@@ -4347,15 +4352,31 @@
                    style="background:rgba(255,255,255,0.04);border:1px solid var(--border);color:var(--text-1);">
             <button @click="addCompetitor()" :disabled="competitorAdding" class="h-9 px-4 rounded-xl text-xs btn-ghost">Add</button>
           </div>
-          <div x-show="competitorChannels.length === 0" class="text-xs" style="color:var(--text-3);">
-            No channels tracked yet — add one above. Nothing scans until you do.
+          <div x-show="competitorChannels.length === 0" class="text-xs mb-3" style="color:var(--text-3);">
+            No channels tracked yet — add one above, or get suggestions from your own seed topics.
           </div>
-          <div class="flex flex-wrap gap-2">
+          <div class="flex flex-wrap gap-2 mb-3">
             <template x-for="c in competitorChannels" :key="c.channel_id">
               <div class="flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-xs" style="background:rgba(255,255,255,0.05);">
                 <span style="color:var(--text-1);" x-text="c.title"></span>
                 <span style="color:var(--text-3);" x-text="'· ' + (c.subscriber_count||0).toLocaleString() + ' subs'"></span>
                 <button @click="removeCompetitor(c.channel_id)" style="color:var(--text-3);">✕</button>
+              </div>
+            </template>
+          </div>
+
+          <button @click="suggestCompetitors()" :disabled="competitorSuggesting"
+                  class="h-8 px-3 rounded-xl text-xs" style="background:rgba(56,189,248,0.1);color:#38bdf8;border:1px solid rgba(56,189,248,0.25);">
+            <span x-show="!competitorSuggesting">✨ Suggest channels from my seed topics</span>
+            <span x-show="competitorSuggesting" class="flex items-center gap-1.5"><span class="spin-slow">◉</span> Searching…</span>
+          </button>
+
+          <div x-show="competitorSuggestions.length" class="mt-3 flex flex-wrap gap-2">
+            <template x-for="s in competitorSuggestions" :key="s.channel_id">
+              <div class="flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-xs" style="background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.15);">
+                <span style="color:var(--text-1);" x-text="s.title"></span>
+                <span style="color:var(--text-3);" x-text="'· ' + (s.subscriber_count||0).toLocaleString() + ' subs'"></span>
+                <button @click="addSuggestedCompetitor(s)" class="font-semibold" style="color:#38bdf8;">+ Add</button>
               </div>
             </template>
           </div>
@@ -4474,7 +4495,105 @@
           </template>
         </div>
 
+        <div class="glass rounded-2xl p-4 mt-4">
+          <div class="flex items-center justify-between mb-2">
+            <div class="text-xs font-semibold" style="color:var(--text-1);">🗨️ What viewers are asking for</div>
+            <button @click="runAudienceInsights()" :disabled="audienceRunning"
+                    class="h-7 px-3 rounded-xl text-xs btn-ghost flex items-center gap-1.5">
+              <span x-show="!audienceRunning">Analyze recent comments</span>
+              <span x-show="audienceRunning" class="flex items-center gap-1.5"><span class="spin-slow">◉</span> Analyzing…</span>
+            </button>
+          </div>
+          <template x-if="(intelSummary?.audience_requested_content||[]).length">
+            <div class="flex flex-col gap-2">
+              <template x-for="idea in (intelSummary?.audience_requested_content||[])" :key="idea.idea + idea.source_slug">
+                <div class="text-xs p-2 rounded-lg" style="background:rgba(255,255,255,0.04);color:var(--text-2);">
+                  <span x-text="idea.idea"></span>
+                  <span class="ml-1" style="color:var(--text-3);" x-text="'— from ' + idea.source_slug.replace(/_/g,' ')"></span>
+                </div>
+              </template>
+            </div>
+          </template>
+          <div class="text-xs" style="color:var(--text-3);" x-show="!(intelSummary?.audience_requested_content||[]).length">
+            No audience-requested content ideas yet — click "Analyze recent comments" to mine recent videos.
+          </div>
+        </div>
+
       </div><!-- /intelligence section -->
+
+      <div x-show="activeSection==='engines'" class="slide-in"
+           x-init="$watch('activeSection', v => { if(v==='engines') loadEngines() })">
+
+        <div class="section-header">
+          <div class="section-icon" style="background:linear-gradient(135deg,#f59e0b,#ef4444);">⚡</div>
+          <div>
+            <h2>AI Engines</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Health and activity for every engine in the pipeline</p>
+          </div>
+          <div class="ml-auto flex gap-2">
+            <button @click="loadEngines()" :disabled="enginesLoading"
+                    class="h-8 px-4 rounded-xl text-xs btn-ghost flex items-center gap-1.5">
+              <span x-show="!enginesLoading">🔄 Refresh</span>
+              <span x-show="enginesLoading" class="flex items-center gap-1.5"><span class="spin-slow">◉</span> Loading…</span>
+            </button>
+          </div>
+        </div>
+
+        <div x-show="enginesData?.account_exhausted" class="glass rounded-2xl p-4 mb-4"
+             style="border:1px solid rgba(239,68,68,0.4);background:rgba(239,68,68,0.06);">
+          <div class="text-xs font-semibold" style="color:#ef4444;">⚠ Anthropic account out of credits</div>
+          <div class="text-xs mt-1" style="color:var(--text-2);">
+            Every LLM-backed engine below is blocked and falling back to defaults. Add credits at
+            console.anthropic.com → Plans &amp; Billing to restore them — no code change needed, they'll
+            resume automatically.
+          </div>
+        </div>
+
+        <template x-if="enginesData?.summary">
+          <div class="grid gap-3 mb-4" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr));">
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Total engines</div>
+              <div class="text-xl font-bold" style="color:var(--text-1);" x-text="enginesData.summary.total"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Active</div>
+              <div class="text-xl font-bold" style="color:#10b981;" x-text="enginesData.summary.active"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Blocked</div>
+              <div class="text-xl font-bold" style="color:#ef4444;" x-text="enginesData.summary.blocked"></div>
+            </div>
+            <div class="glass rounded-2xl p-4">
+              <div class="text-xs mb-1" style="color:var(--text-3);">Idle / unused</div>
+              <div class="text-xl font-bold" style="color:#f59e0b;" x-text="enginesData.summary.idle"></div>
+            </div>
+          </div>
+        </template>
+
+        <template x-for="cat in engineCategories" :key="cat">
+          <div class="mb-5" x-show="enginesByCategory[cat]?.length">
+            <div class="text-xs font-semibold mb-2" style="color:var(--text-1);" x-text="cat"></div>
+            <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(280px,1fr));">
+              <template x-for="e in (enginesByCategory[cat]||[])" :key="e.key">
+                <div class="glass rounded-2xl p-4">
+                  <div class="flex items-center justify-between mb-1">
+                    <span class="text-sm font-bold" style="color:var(--text-1);" x-text="e.label"></span>
+                    <span class="text-xs font-semibold px-2 py-0.5 rounded-full"
+                          :style="engineStatusStyle(e.status)" x-text="engineStatusLabel(e.status)"></span>
+                  </div>
+                  <div class="text-xs mb-2" style="color:var(--text-3);" x-text="e.description"></div>
+                  <div class="text-xs" style="color:var(--text-2);" x-text="e.analysis"></div>
+                  <div class="flex gap-3 mt-2 text-xs" style="color:var(--text-3);" x-show="e.kind==='llm'">
+                    <span x-text="(e.calls_7d ?? 0) + ' calls/7d'"></span>
+                    <span x-text="'$' + (e.cost_7d ?? 0).toFixed(4) + '/7d'"></span>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </template>
+
+      </div><!-- /engines section -->
 
       <div x-show="activeSection==='settings'" class="slide-in">
         <div class="section-header">
@@ -4764,6 +4883,8 @@ function dash() {
     competitorAdding:   false,
     competitorScanning: false,
     competitorLoading:  false,
+    competitorSuggesting:  false,
+    competitorSuggestions: [],
 
     // Growth Intelligence
     intelSummary:    null,
@@ -4771,6 +4892,12 @@ function dash() {
     intelQuestion:   '',
     intelAnswer:     '',
     intelAsking:     false,
+
+    // AI Engines
+    enginesData:        null,
+    enginesLoading:      false,
+    engineCategories:    ['Content Generation', 'Strategy', 'Intelligence'],
+    audienceRunning:     false,
 
     // Cost Analysis
     costTab:            'overview',
@@ -4987,6 +5114,7 @@ function dash() {
       if (section === 'review') this.loadReviewQueue();
       if (section === 'competitors') this.loadCompetitors();
       if (section === 'intelligence') this.loadIntelligence();
+      if (section === 'engines') this.loadEngines();
     },
 
     // ── Channel ────────────────────────────────────────────────────────────
@@ -5269,6 +5397,20 @@ function dash() {
         await this.loadCompetitors();
       } catch(_) {}
     },
+    async suggestCompetitors() {
+      this.competitorSuggesting = true;
+      try {
+        const r = await fetch('/api/competitors/suggest');
+        const d = await r.json();
+        this.competitorSuggestions = d.suggestions || [];
+      } catch(_) {}
+      this.competitorSuggesting = false;
+    },
+    async addSuggestedCompetitor(s) {
+      this.competitorNewInput = s.channel_id;
+      await this.addCompetitor();
+      this.competitorSuggestions = this.competitorSuggestions.filter(c => c.channel_id !== s.channel_id);
+    },
     async scanCompetitors() {
       this.competitorScanning = true;
       try {
@@ -5304,6 +5446,54 @@ function dash() {
         this.intelAnswer = 'Request failed — check the dashboard server log.';
       }
       this.intelAsking = false;
+    },
+    async runAudienceInsights() {
+      this.audienceRunning = true;
+      try {
+        await fetch('/api/audience-insights/run', { method: 'POST' });
+      } catch(_) {
+        this.audienceRunning = false;
+      }
+      // audienceRunning is cleared by the 'audience_insights_done' WS broadcast;
+      // safety timeout in case that broadcast is missed.
+      setTimeout(() => { this.audienceRunning = false; }, 120000);
+    },
+
+    // ── AI Engines ────────────────────────────────────────────────────────────
+    async loadEngines() {
+      this.enginesLoading = true;
+      try {
+        const r = await fetch('/api/engines');
+        this.enginesData = await r.json();
+      } catch(_) {}
+      this.enginesLoading = false;
+    },
+    get enginesByCategory() {
+      const out = {};
+      if (!this.enginesData?.engines) return out;
+      for (const [key, e] of Object.entries(this.enginesData.engines)) {
+        const cat = e.category || 'Other';
+        (out[cat] = out[cat] || []).push({ key, ...e });
+      }
+      for (const cat in out) out[cat].sort((a, b) => a.label.localeCompare(b.label));
+      return out;
+    },
+    engineStatusLabel(status) {
+      return ({
+        active: 'Active', blocked: 'Blocked', idle: 'Idle',
+        unused: 'Unused', warming_up: 'Warming up', error: 'Error',
+      })[status] || status;
+    },
+    engineStatusStyle(status) {
+      const map = {
+        active:     'background:rgba(16,185,129,0.12);color:#10b981;',
+        blocked:    'background:rgba(239,68,68,0.12);color:#ef4444;',
+        idle:       'background:rgba(245,158,11,0.12);color:#f59e0b;',
+        unused:     'background:rgba(148,163,184,0.12);color:#94a3b8;',
+        warming_up: 'background:rgba(56,189,248,0.12);color:#38bdf8;',
+        error:      'background:rgba(239,68,68,0.12);color:#ef4444;',
+      };
+      return map[status] || map.unused;
     },
 
     async triggerAgentLearn() {
@@ -5800,6 +5990,11 @@ function dash() {
         this.competitorScanning = false;
         this.competitorVideos = msg.top_videos || this.competitorVideos;
         if (this.activeSection === 'competitors') this.loadCompetitors();
+        return;
+      }
+      if (msg.type === 'audience_insights_done') {
+        this.audienceRunning = false;
+        if (this.activeSection === 'intelligence') this.loadIntelligence();
         return;
       }
       if (msg.type === 'pipeline_start') {

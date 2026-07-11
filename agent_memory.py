@@ -230,7 +230,17 @@ def _compute_insights(videos: dict) -> dict:
     best_day = max(day_views, key=lambda d: sum(day_views[d]) / len(day_views[d])) if day_views else None
     best_day_avg = round(sum(day_views[best_day]) / len(day_views[best_day])) if best_day else 0
 
-    # Best script length bracket
+    # Best script length bracket.
+    #
+    # Gated behind a minimum sample size per bucket (3) — with few videos,
+    # "best" bucket is really "whichever bucket happens to contain the
+    # oldest video" (older videos have had more time to accumulate views
+    # regardless of actual quality), which previously surfaced as advice to
+    # lengthen scripts even after the pipeline was deliberately shortened
+    # from a 10-minute to a 6-minute target for retention reasons — the age
+    # confound was recommending the opposite of a considered fix. Below the
+    # threshold this stays None rather than presenting noise as insight.
+    _MIN_BUCKET_SAMPLE = 3
     length_buckets: dict[str, list] = {"short(<800)": [], "medium(800-1400)": [], "long(>1400)": []}
     for v in videos.values():
         w = int(v.get("script_words", 0))
@@ -244,7 +254,7 @@ def _compute_insights(videos: dict) -> dict:
     best_length = None
     best_length_avg = 0
     for bracket, vlist in length_buckets.items():
-        if vlist:
+        if len(vlist) >= _MIN_BUCKET_SAMPLE:
             avg = sum(vlist) / len(vlist)
             if avg > best_length_avg:
                 best_length_avg = avg
@@ -335,10 +345,23 @@ def get_topic_scores() -> dict:
     return _load().get("topic_scores", {})
 
 
-def get_top_topics(n: int = 10) -> list[dict]:
-    """Return top N topics sorted by avg views."""
+def get_top_topics(n: int = 10, min_count: int = 2) -> list[dict]:
+    """
+    Return top N topics sorted by avg views, restricted to topics that
+    recur across at least *min_count* distinct videos.
+
+    Why the filter: _extract_topics() splits a keyword into its individual
+    significant words ("AMD's new AI PC (Lisa Su GPU)" -> "amd", "new",
+    "lisasu", "gpu"), and each word inherits that video's full view count.
+    A single video therefore always produces several "topics" with
+    identical stats and count=1 — that's one data point, not a pattern,
+    and without this filter it reliably drowned out topics with genuine
+    multi-video recurrence in both get_top_topics() and the recommendation
+    this feeds (see get_recommendations' "topic_focus").
+    """
     scores = get_topic_scores()
-    ranked = sorted(scores.items(), key=lambda x: x[1]["avg_views"], reverse=True)
+    eligible = {t: s for t, s in scores.items() if s.get("count", 0) >= min_count}
+    ranked = sorted(eligible.items(), key=lambda x: x[1]["avg_views"], reverse=True)
     return [{"topic": t, **s} for t, s in ranked[:n]]
 
 
@@ -375,15 +398,23 @@ def get_recommendations(n: int = 5) -> list[dict]:
             "action":     f"Set scheduler to run on {best_day}",
         })
 
-    # Rec: script length
+    # Rec: script length. Cumulative view count is confounded with video
+    # age (older videos simply had more time to accumulate views) more than
+    # with actual length — flagged explicitly so this is never read as a
+    # clean causal signal, and deliberately does NOT suggest raising
+    # TARGET_VIDEO_MINUTES, since that was already lowered on purpose for
+    # retention reasons independent of this metric.
     best_len = insights.get("best_script_length")
     if best_len:
         recs.append({
             "type":       "script_length",
-            "title":      f"Optimal script length: {best_len}",
-            "reason":     "Videos in this bracket get the most views for your channel",
-            "confidence": "medium",
-            "action":     "Adjust TARGET_WORD_COUNT in config.py",
+            "title":      f"Videos in the {best_len} bracket have the most accumulated views",
+            "reason":     "Caveat: this is cumulative views, which is confounded with how long ago "
+                          "the video was published, not just its length — treat as a loose signal, "
+                          "not a reason to lengthen future scripts.",
+            "confidence": "low",
+            "action":     "Worth rechecking once avg_percentage_viewed has enough samples per bracket "
+                          "to compare retention (not raw views) directly.",
         })
 
     # Rec: low engagement alert

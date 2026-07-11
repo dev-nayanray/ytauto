@@ -5,23 +5,30 @@ Why this exists
 ----------------
 v1/v2 only ever recorded views/likes/comments/duration via the free YouTube
 Data API (see dashboard.py's old `_agent_learn_task`). That left the Learning
-Agent structurally blind to the two metrics that actually explain
-distribution and stickiness:
+Agent structurally blind to audience retention — the elapsedVideoTimeRatio
+curve that shows whether a video holds attention once clicked, and *where*
+exactly viewers leave. That requires the YouTube Analytics API
+(`youtubeAnalytics` v2) with the `yt-analytics.readonly` OAuth scope, which
+upload.py's SCOPES list already requests but nothing previously called.
 
-  * impressions / impressionClickThroughRate — does the thumbnail+title earn
-    a click when YouTube actually shows it?
-  * audience retention (the elapsedVideoTimeRatio curve) — does the video
-    hold attention once clicked, and *where* exactly do viewers leave?
+About impressions / CTR
+------------------------
+An earlier version of this module also tried to pull `impressions` and
+`impressionClickThroughRate` from this same API, on the assumption that it
+was a permissions/YPP-eligibility gate. Verified against the live API and
+that assumption was wrong: `youtubeAnalytics.reports().query()` returns a
+hard 400 ("Unknown identifier (impressions) given in field
+parameters.metrics") for every channel, YPP or not — these metrics are
+simply not exposed by the public API at all. They exist only inside the
+YouTube Studio UI, which has no supported programmatic access. There is no
+API-based fix for this; `get_video_impressions()` is kept as a stable no-op
+so callers don't need special-casing, and real CTR is approximated
+elsewhere in this codebase via the Title AI / Thumbnail AI's own predicted
+scores (see quality_gate.predict_ctr) rather than real measured data.
 
-Both require the YouTube Analytics API (`youtubeAnalytics` v2) with the
-`yt-analytics.readonly` OAuth scope. That scope is already requested in
-upload.py's SCOPES list — nothing previously called the API with it.
-
-Every function here degrades gracefully: impressions/CTR are only available
-once a channel is a YouTube Partner, and even non-partner metrics can 403 on
-a brand-new channel with almost no data. A failed sub-call returns an empty
-result, never raises — so a channel that doesn't yet qualify for a given
-metric still gets everything it *can* have.
+Every other function here degrades gracefully: a failed sub-call returns an
+empty result, never raises — so a channel with almost no data yet still
+gets everything it *can* have.
 """
 from __future__ import annotations
 
@@ -37,7 +44,6 @@ _CORE_METRICS = (
     "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,"
     "subscribersGained,subscribersLost,likes,comments,shares"
 )
-_IMPRESSION_METRICS = "impressions,impressionClickThroughRate"
 
 
 def _service():
@@ -101,22 +107,12 @@ def get_video_core_metrics(video_id: str, published_at: str) -> dict:
 
 
 def get_video_impressions(video_id: str, published_at: str) -> dict:
-    """Impressions + CTR — only available once the channel is YPP/partnered."""
-    ya = _service()
-    if ya is None:
-        return {}
-    try:
-        resp = ya.reports().query(
-            ids="channel==MINE",
-            startDate=_safe_start_date(published_at),
-            endDate=date.today().isoformat(),
-            metrics=_IMPRESSION_METRICS,
-            filters=f"video=={video_id}",
-        ).execute()
-        return _first_row(resp)
-    except Exception as exc:
-        logger.debug(f"impressions unavailable for {video_id}: {exc}")
-        return {}
+    """
+    Always returns {}. Kept as a stable no-op function (rather than removed)
+    so callers don't need special-casing — see the module docstring's
+    "About impressions/CTR" note for why this can never succeed.
+    """
+    return {}
 
 
 def get_video_retention_curve(video_id: str, published_at: str) -> list[dict]:

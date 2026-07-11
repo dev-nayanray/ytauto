@@ -115,6 +115,90 @@ def _configured_channel_ids() -> list[str]:
         return []
 
 
+# Realistic "aspire to beat" range — excludes near-zero channels (no signal
+# to learn from) and mega-channels (MrBeast-scale outliers whose format
+# usually isn't reproducible by a small channel, per the audit's guidance
+# to filter these out of "aspire to beat" scoring).
+_SUGGEST_MIN_SUBS = 5_000
+_SUGGEST_MAX_SUBS = 2_000_000
+
+
+def suggest_channels(seed_topics: Optional[list[str]] = None, max_results: int = 10) -> list[dict]:
+    """
+    Finds real candidate channels to track, so getting started with the
+    Competitor Intelligence Engine doesn't require already knowing 5-10
+    channel handles off the top of your head — the engine is otherwise
+    fully built but sits idle until *some* channel list exists.
+
+    Searches YouTube for channels matching the configured seed topics
+    (falls back to channel_settings.seed_topics, then a niche-derived
+    default), filters to a realistic subscriber range, and excludes
+    channels already tracked. Returns
+    [{channel_id, title, subscriber_count, description}, ...], sorted by
+    subscriber count descending — a human still picks which ones to add.
+    """
+    if not YOUTUBE_API_KEY:
+        logger.warning("YOUTUBE_API_KEY not set — cannot suggest channels")
+        return []
+
+    if not seed_topics:
+        try:
+            import channel_settings
+            seed_topics = channel_settings.get("seed_topics") or []
+        except Exception:
+            seed_topics = []
+    if not seed_topics:
+        seed_topics = [CHANNEL_NICHE]
+
+    already_tracked = set(_configured_channel_ids())
+    seen_ids: set[str] = set()
+    candidates: list[dict] = []
+
+    try:
+        from googleapiclient.discovery import build
+        yt = build("youtube", "v3", developerKey=YOUTUBE_API_KEY)
+
+        for topic in seed_topics[:5]:
+            try:
+                resp = yt.search().list(
+                    q=topic, part="snippet", type="channel", order="relevance", maxResults=8,
+                ).execute()
+            except Exception as exc:
+                logger.debug(f"suggest_channels search failed for '{topic}': {exc}")
+                continue
+
+            channel_ids = [
+                item["snippet"]["channelId"] for item in resp.get("items", [])
+                if item.get("snippet", {}).get("channelId")
+                and item["snippet"]["channelId"] not in seen_ids
+                and item["snippet"]["channelId"] not in already_tracked
+            ]
+            if not channel_ids:
+                continue
+
+            stats_resp = yt.channels().list(part="snippet,statistics", id=",".join(channel_ids)).execute()
+            for ch in stats_resp.get("items", []):
+                cid = ch["id"]
+                if cid in seen_ids:
+                    continue
+                seen_ids.add(cid)
+                subs = int(ch.get("statistics", {}).get("subscriberCount", 0))
+                if not (_SUGGEST_MIN_SUBS <= subs <= _SUGGEST_MAX_SUBS):
+                    continue
+                candidates.append({
+                    "channel_id": cid,
+                    "title": ch["snippet"]["title"],
+                    "subscriber_count": subs,
+                    "description": (ch["snippet"].get("description", "") or "")[:160],
+                })
+    except Exception as exc:
+        logger.warning(f"suggest_channels failed: {exc}")
+        return candidates
+
+    candidates.sort(key=lambda c: c["subscriber_count"], reverse=True)
+    return candidates[:max_results]
+
+
 # ── Title formula heuristic (cheap, deterministic — no LLM call) ──────────────
 
 _TITLE_FORMULAS: list[tuple[str, re.Pattern]] = [
@@ -285,9 +369,10 @@ Answer as strict JSON, no markdown, no explanation outside the JSON:
             messages=[{"role": "user", "content": content}],
         )
         try:
-            from cost_tracker import log_usage
+            from cost_tracker import log_usage, record_anthropic_success
             log_usage("competitor_analysis", CLAUDE_MODEL,
                       message.usage.input_tokens, message.usage.output_tokens)
+            record_anthropic_success()
         except Exception:
             pass
 
@@ -299,6 +384,11 @@ Answer as strict JSON, no markdown, no explanation outside the JSON:
         return json.loads(m.group())
     except Exception as exc:
         logger.warning(f"analyze_video_with_llm failed for {video.get('video_id')}: {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return {}
 
 
@@ -348,17 +438,38 @@ def run_competitor_scan(channel_ids: Optional[list[str]] = None,
     top_candidates = all_videos[:deep_analysis_top_n]
 
     analyzed: list[dict] = []
-    for v in top_candidates:
-        channel_meta = {"title": v["channel_title"],
-                         "subscriber_count": round(v["views"] / max(v["views_per_sub"], 0.0001))}
-        analysis = analyze_video_with_llm(v, channel_meta)
-        if analysis:
-            db.upsert_competitor_video(
-                v["video_id"],
-                topic_cluster=analysis.get("topic_cluster", ""),
-                analysis=analysis,
-            )
-            analyzed.append({**v, "analysis": analysis})
+    try:
+        from cost_tracker import is_anthropic_known_exhausted
+    except Exception:
+        is_anthropic_known_exhausted = lambda: False  # noqa: E731
+
+    if top_candidates and is_anthropic_known_exhausted():
+        logger.warning(
+            f"Skipping deep analysis for {len(top_candidates)} candidate(s) — "
+            f"Anthropic API is known to be unusable (credit/billing). Not "
+            f"wasting calls that are known to fail; will retry once it recovers."
+        )
+    else:
+        for v in top_candidates:
+            channel_meta = {"title": v["channel_title"],
+                             "subscriber_count": round(v["views"] / max(v["views_per_sub"], 0.0001))}
+            analysis = analyze_video_with_llm(v, channel_meta)
+            if analysis:
+                db.upsert_competitor_video(
+                    v["video_id"],
+                    topic_cluster=analysis.get("topic_cluster", ""),
+                    analysis=analysis,
+                )
+                analyzed.append({**v, "analysis": analysis})
+            elif is_anthropic_known_exhausted():
+                # The failure that just happened was account-level (not a
+                # one-off) — stop burning through the rest of this batch
+                # instead of repeating the same doomed call 9 more times.
+                logger.warning(
+                    f"Stopping deep analysis early — {len(analyzed)}/{len(top_candidates)} "
+                    f"done before hitting a credit/billing failure."
+                )
+                break
 
     logger.info(
         f"Competitor scan complete: {channels_checked} channels, "

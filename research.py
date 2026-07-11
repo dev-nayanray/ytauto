@@ -75,7 +75,7 @@ def _recently_used(keyword: str, days: int = 30) -> bool:
 
 # ── Seed topics ────────────────────────────────────────────────────────────────
 _DEFAULT_SEED_TOPICS = [
-    "artificial intelligence", "AI tools 2025", "machine learning tutorial",
+    "artificial intelligence", f"AI tools {_YEAR}", "machine learning tutorial",
     "ChatGPT tips", "Python automation", "AI productivity",
     "how to use AI", "tech explained", "AI side hustle", "Claude AI",
     "Google Gemini tips", "AI coding tools", "make money with AI",
@@ -130,7 +130,7 @@ def _already_assembled(keyword: str) -> bool:
 _GOOGLE_NEWS_FEEDS = [
     "https://news.google.com/rss/search?q=artificial+intelligence&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=AI+tools&hl=en-US&gl=US&ceid=US:en",
-    "https://news.google.com/rss/search?q=ChatGPT+2025&hl=en-US&gl=US&ceid=US:en",
+    f"https://news.google.com/rss/search?q=ChatGPT+{_YEAR}&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=machine+learning&hl=en-US&gl=US&ceid=US:en",
     "https://news.google.com/rss/search?q=AI+productivity&hl=en-US&gl=US&ceid=US:en",
 ]

@@ -134,7 +134,7 @@ def test_summary_does_not_crash_with_no_data():
     assert set(result.keys()) == {
         "publish_tomorrow", "highest_viral_probability_topic", "best_title_pattern",
         "best_hook_pattern", "trending_thumbnail_style", "exploding_competitors",
-        "low_competition_opportunities",
+        "low_competition_opportunities", "audience_requested_content",
     }
 
 

@@ -528,10 +528,14 @@ def _fetch_full_analytics() -> dict:
     }
 
     # YouTube Analytics API — watch time, CTR, views (last 28 days)
-    # NOTE: "impressions" and "impressionClickThroughRate" are only available
-    # for monetized/partnered channels via the advanced reporting scope.
-    # We request them in a separate optional call so a failure doesn't block
-    # the core metrics.
+    # NOTE: "impressions" / "impressionClickThroughRate" are NOT queryable via
+    # this API at all, for any channel — verified live against the real API,
+    # which returns a hard 400 ("Unknown identifier (impressions) given in
+    # field parameters.metrics"), not a permissions error. This isn't a YPP/
+    # monetization gate as previously assumed; YouTube simply doesn't expose
+    # these metrics outside the Studio UI. See youtube_analytics.py's module
+    # docstring for the full story. Not attempting that call anymore — it
+    # always failed, it just failed silently.
     channel_analytics: dict = {}
     try:
         creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
@@ -539,7 +543,6 @@ def _fetch_full_analytics() -> dict:
         end_date   = date.today()
         start_date = end_date - timedelta(days=28)
 
-        # Core metrics — always available
         ya_resp = ya.reports().query(
             ids="channel==MINE",
             startDate=start_date.isoformat(),
@@ -549,20 +552,6 @@ def _fetch_full_analytics() -> dict:
         if ya_resp.get("rows"):
             headers = [h["name"] for h in ya_resp["columnHeaders"]]
             channel_analytics = dict(zip(headers, ya_resp["rows"][0]))
-
-        # Optional impression metrics (only available for YPP channels)
-        try:
-            ya_imp = ya.reports().query(
-                ids="channel==MINE",
-                startDate=start_date.isoformat(),
-                endDate=end_date.isoformat(),
-                metrics="impressions,impressionClickThroughRate",
-            ).execute()
-            if ya_imp.get("rows"):
-                imp_headers = [h["name"] for h in ya_imp["columnHeaders"]]
-                channel_analytics.update(dict(zip(imp_headers, ya_imp["rows"][0])))
-        except Exception:
-            pass  # Not a YPP channel yet — impressions not available
 
     except Exception as exc:
         _log.getLogger(__name__).warning(f"YouTube Analytics API: {exc}")
@@ -2053,6 +2042,18 @@ async def list_competitors() -> JSONResponse:
     return JSONResponse({"channels": channels, "top_videos": top_videos})
 
 
+@app.get("/api/competitors/suggest")
+async def suggest_competitors() -> JSONResponse:
+    """
+    Candidate channels to track, found from the channel's own seed topics —
+    removes the "I don't have 5-10 handles memorized" friction that leaves
+    the Competitor Intelligence Engine sitting idle with zero channels.
+    """
+    import competitor as _comp
+    suggestions = await asyncio.to_thread(_comp.suggest_channels)
+    return JSONResponse({"suggestions": suggestions})
+
+
 @app.post("/api/competitors/add")
 async def add_competitor(request: Request) -> JSONResponse:
     """Body: {"channel": "@handle | URL | UC..."}"""
@@ -2156,22 +2157,47 @@ async def _competitor_scan_loop() -> None:
 # /api/upload/{slug} upload path rather than duplicating it.
 
 def _review_queue_slugs() -> list[str]:
+    """
+    Slugs needing a human decision: either the Quality Gate explicitly held
+    them, OR they have real production progress (a fully assembled video)
+    but never reached a final disposition (uploaded / held / rejected /
+    approved). That second category exists because a mid-pipeline failure
+    — a network blip, an exhausted API credit balance, anything — used to
+    leave the video completely invisible: not in this queue, not retried,
+    just a wasted render sitting on disk with no trace anywhere except a
+    log line. Dry-run videos land here too, by the same logic — a fully
+    produced video that was never given an upload/discard decision is
+    exactly what this queue is for, dry run or not.
+    """
     if not OUTPUT_DIR.exists():
         return []
-    return [d.name for d in OUTPUT_DIR.iterdir()
-            if d.is_dir() and (d / "held_for_review.json").exists()]
+    slugs: list[str] = []
+    for d in OUTPUT_DIR.iterdir():
+        if not d.is_dir():
+            continue
+        if (d / "held_for_review.json").exists():
+            slugs.append(d.name)
+            continue
+        if (d / "uploaded.txt").exists() or (d / "rejected.json").exists() \
+                or (d / "approved_for_review.json").exists():
+            continue   # already has a final disposition — nothing to review
+        if (d / "video.mp4").exists():
+            slugs.append(d.name)   # stuck: real progress, no final disposition
+    return slugs
 
 
 def _build_review_detail(slug: str) -> dict | None:
     video_dir = OUTPUT_DIR / slug
-    held_path = video_dir / "held_for_review.json"
-    if not held_path.exists():
+    if not video_dir.is_dir():
         return None
+    if (video_dir / "uploaded.txt").exists() or (video_dir / "rejected.json").exists() \
+            or (video_dir / "approved_for_review.json").exists():
+        return None   # already resolved — not part of the queue
 
     import db as _db
     import quality_gate as _qg
 
-    held = json.loads(held_path.read_text(encoding="utf-8"))
+    held_path = video_dir / "held_for_review.json"
     keyword = slug.replace("_", " ")
     seo = {}
     seo_path = video_dir / "seo.json"
@@ -2180,6 +2206,27 @@ def _build_review_detail(slug: str) -> dict | None:
             seo = json.loads(seo_path.read_text(encoding="utf-8"))
         except Exception:
             pass
+
+    if held_path.exists():
+        held = json.loads(held_path.read_text(encoding="utf-8"))
+    elif (video_dir / "video.mp4").exists():
+        # Stuck, not gate-held: never reached a final disposition. Could be
+        # a dry run (gate is intentionally skipped for those) or a real run
+        # that crashed after assembling the video but before finishing SEO/
+        # thumbnail/upload. Distinguish by what's actually missing rather
+        # than guessing.
+        missing = [name for name, path in (
+            ("SEO metadata", seo_path), ("thumbnail", video_dir / "thumbnail.jpg"),
+        ) if not path.exists()]
+        if missing:
+            reasons = [f"Pipeline was interrupted before completing — missing: {', '.join(missing)}. "
+                       f"Re-run the pipeline for this keyword to resume, or reject to discard."]
+        else:
+            reasons = ["Video was fully produced but never uploaded, held, or rejected — "
+                       "most likely a dry run. Approve to publish it for real, or reject to discard."]
+        held = {"quality_score": None, "scores": {}, "reasons": reasons}
+    else:
+        return None
 
     idea = next((i for i in _db.get_ideas(limit=300)
                  if i.keyword.strip().lower() == keyword.strip().lower()), None)
@@ -2190,11 +2237,13 @@ def _build_review_detail(slug: str) -> dict | None:
     chosen_thumb = next((v for v in thumb_variants if v.get("chosen")), None)
     chosen_hook = next((v for v in hook_variants if v.get("chosen")), None)
 
-    quality_score = held.get("quality_score", 0)
+    quality_score = held.get("quality_score")
     topic_score = idea.viral_score if idea else None
-    estimate = _qg.estimate_views_and_subscribers(quality_score, topic_score)
+    estimate = _qg.estimate_views_and_subscribers(quality_score or 0, topic_score)
 
-    if quality_score >= _qg.MIN_QUALITY_SCORE:
+    if quality_score is None:
+        recommendation = "Never gated — this video didn't fail a check, it just never finished the pipeline (see reasons). Verify it manually before publishing."
+    elif quality_score >= _qg.MIN_QUALITY_SCORE:
         recommendation = "Borderline — gate passed on aggregate but flagged sub-checks. Review before publishing."
     elif quality_score >= _qg.MIN_QUALITY_SCORE - 15:
         recommendation = "Weak — several signals below floor. Publish only if you've reviewed the specific issues."
@@ -2203,7 +2252,7 @@ def _build_review_detail(slug: str) -> dict | None:
 
     return {
         "slug": slug, "keyword": keyword,
-        "title": seo.get("title") or (chosen_title or {}).get("content"),
+        "title": seo.get("title") or (chosen_title or {}).get("content") or keyword,
         "title_alternatives": seo.get("title_alternatives", []),
         "hook": (chosen_hook or {}).get("content"),
         "thumbnail_url": f"/output/{slug}/thumbnail.jpg",
@@ -2227,7 +2276,11 @@ def _build_review_detail(slug: str) -> dict | None:
 async def review_queue() -> JSONResponse:
     slugs = _review_queue_slugs()
     details = [d for d in (_build_review_detail(s) for s in slugs) if d]
-    details.sort(key=lambda d: d.get("quality_score", 0))
+    # Ungated/stuck videos (quality_score None) sort first — nobody has
+    # evaluated them at all, which needs attention at least as much as a
+    # low real score. Comparing None values directly raises TypeError, so
+    # sort on (is_gated, score) instead of the raw score.
+    details.sort(key=lambda d: (d.get("quality_score") is not None, d.get("quality_score") or 0))
     return JSONResponse({"queue": details})
 
 
@@ -2241,12 +2294,27 @@ async def review_detail(slug: str) -> JSONResponse:
 
 @app.post("/api/review/{slug}/approve")
 async def review_approve(slug: str) -> JSONResponse:
-    """Human override: upload anyway. Reuses the existing manual-upload path."""
+    """
+    Human override: upload anyway. Reuses the existing manual-upload path.
+    Works for both Quality-Gate holds AND stuck/incomplete videos (see
+    _review_queue_slugs) — held_for_review.json is no longer a hard
+    requirement, since a crashed-before-the-gate video has no such file
+    but can still be perfectly uploadable if video.mp4 and seo.json exist.
+    """
     video_dir = OUTPUT_DIR / slug
+    if not video_dir.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not (video_dir / "video.mp4").exists():
+        return JSONResponse({"error": "no assembled video for this keyword yet"}, status_code=400)
+    if not (video_dir / "seo.json").exists():
+        return JSONResponse({
+            "error": "SEO metadata was never generated for this video — "
+                     "re-run the pipeline for this keyword to resume it before it can be uploaded",
+        }, status_code=400)
+
     held_path = video_dir / "held_for_review.json"
-    if not held_path.exists():
-        return JSONResponse({"error": "not held for review"}, status_code=404)
-    held_path.rename(video_dir / "approved_for_review.json")
+    if held_path.exists():
+        held_path.rename(video_dir / "approved_for_review.json")
     resp = await manual_upload(slug)
     try:
         import telegram_bot as _tg
@@ -2258,15 +2326,22 @@ async def review_approve(slug: str) -> JSONResponse:
 
 @app.post("/api/review/{slug}/reject")
 async def review_reject(slug: str) -> JSONResponse:
-    """Leave unpublished. Assets stay on disk; the keyword is not retried automatically."""
+    """
+    Leave unpublished. Assets stay on disk; the keyword is not retried
+    automatically. Works with or without a held_for_review.json — a stuck/
+    incomplete video can be rejected (discarded from the queue) too.
+    """
     video_dir = OUTPUT_DIR / slug
+    if not video_dir.is_dir():
+        return JSONResponse({"error": "not found"}, status_code=404)
+
     held_path = video_dir / "held_for_review.json"
-    if not held_path.exists():
-        return JSONResponse({"error": "not held for review"}, status_code=404)
-    data = json.loads(held_path.read_text(encoding="utf-8"))
+    data: dict = {}
+    if held_path.exists():
+        data = json.loads(held_path.read_text(encoding="utf-8"))
+        held_path.unlink()
     data["rejected"] = True
-    held_path.rename(video_dir / "rejected.json")
-    (video_dir / "rejected.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    (video_dir / "rejected.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     try:
         import telegram_bot as _tg
         _tg.send(f"🚫 <b>Rejected from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
@@ -2293,6 +2368,46 @@ async def intelligence_ask(request: Request) -> JSONResponse:
     import growth_intelligence as gi
     answer = await asyncio.to_thread(gi.ask, question)
     return JSONResponse({"question": question, "answer": answer})
+
+
+# ── AI Engine Health ────────────────────────────────────────────────────────────
+
+@app.get("/api/engines")
+async def engines_health() -> JSONResponse:
+    """Every AI engine (LLM-backed and data-driven) with live status/analysis."""
+    import engine_registry as er
+    return JSONResponse(await asyncio.to_thread(er.get_all_engine_health))
+
+
+# ── Audience Insight Engine ─────────────────────────────────────────────────────
+
+@app.get("/api/audience-insights")
+async def audience_insights_list() -> JSONResponse:
+    import db as _db
+    return JSONResponse({"insights": _db.get_audience_insights(limit=50)})
+
+
+@app.post("/api/audience-insights/run")
+async def audience_insights_run() -> JSONResponse:
+    asyncio.create_task(_audience_insights_task())
+    return JSONResponse({"status": "started"})
+
+
+async def _audience_insights_task() -> None:
+    await _task_start("audience_insights", "research", "", "Audience Insight Engine: analyzing recent video comments…")
+    try:
+        import audience_insights as _ai
+        result = await asyncio.to_thread(_ai.run_audience_insights)
+        await _broadcast({
+            "type": "log", "level": "INFO",
+            "text": (f"🗨️ Audience insights: analyzed {result['analyzed_count']} video(s), "
+                      f"{result['skipped_no_signal']} skipped (not enough comments)"),
+        })
+        await _broadcast({"type": "audience_insights_done", "result": result})
+    except Exception as exc:
+        await _broadcast({"type": "log", "level": "ERROR", "text": f"Audience insight run failed: {exc}"})
+    finally:
+        await _task_end("audience_insights")
 
 
 # ── Channel SEO Optimizer ─────────────────────────────────────────────────────
