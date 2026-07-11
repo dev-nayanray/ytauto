@@ -55,10 +55,20 @@ def _client() -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 
+def _anthropic_known_exhausted() -> bool:
+    """See titles.py's version of this function for the full rationale."""
+    try:
+        from cost_tracker import is_anthropic_known_exhausted
+        return is_anthropic_known_exhausted()
+    except Exception:
+        return False
+
+
 def _log_cost(stage: str, model: str, usage, slug: str = "", keyword: str = "") -> None:
     try:
-        from cost_tracker import log_usage
+        from cost_tracker import log_usage, record_anthropic_success
         log_usage(stage, model, usage.input_tokens, usage.output_tokens, slug=slug, keyword=keyword)
+        record_anthropic_success()
     except Exception:
         pass
 
@@ -124,6 +134,11 @@ Return ONLY JSON: {{"hooks": ["...", ...]}}"""
         return [h.strip() for h in hooks if isinstance(h, str) and 10 < len(h) < 400][:n]
     except Exception as exc:
         logger.warning(f"Hook generation failed for type '{hook_type}': {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return []
 
 
@@ -198,6 +213,11 @@ Return ONLY JSON:
         by_index = {row.get("index"): row for row in parsed.get("scores", [])}
     except Exception as exc:
         logger.warning(f"Hook scoring failed: {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         by_index = {}
 
     for i, h in enumerate(hooks):
@@ -229,7 +249,7 @@ def run_hook_engine(keyword: str, slug: str, n: int = N_HOOKS_DEFAULT,
     Falls back to an empty top list if ANTHROPIC_API_KEY is unset, so
     script.py can fall back to letting Claude write its own hook inline.
     """
-    if not ANTHROPIC_API_KEY:
+    if not ANTHROPIC_API_KEY or _anthropic_known_exhausted():
         return {"top": [], "all_count": 0}
 
     candidates = generate_all_hooks(keyword, n=n, slug=slug)

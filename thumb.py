@@ -367,6 +367,60 @@ def _style_alert(img: Image.Image, title: str) -> Image.Image:
     return img
 
 
+# ── Style 4: TRENDING BOLD ─────────────────────────────────────────────────────
+
+def _style_trending_bold(img: Image.Image, title: str) -> Image.Image:
+    """
+    High-contrast 'trending' aesthetic: a solid saturated color banner
+    (not a gradient) behind huge condensed caps text, plus a circular
+    pointer badge — the bold, minimal-clutter look common across current
+    trending tech/finance/how-to thumbnails, distinct from the more
+    editorial gradient-overlay styles above. Solid color (not gradient)
+    is deliberate — it holds contrast at the ~120px mobile-feed size where
+    a gradient can wash out.
+    """
+    img = img.convert("RGB")
+
+    banner_h = int(THUMB_H * 0.38)
+    banner_y = THUMB_H - banner_h
+    accent = (255, 214, 10)  # saturated yellow — reads at high contrast against most video content
+    # Fully opaque (not a semi-transparent overlay) — a source frame that
+    # already has burned-in captions or bright detail can otherwise ghost
+    # through a translucent banner and muddy the text underneath it.
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, banner_y, THUMB_W, THUMB_H], fill=accent)
+
+    font_title = _font(TITLE_SIZE + 10)
+    lines = _wrap(draw, title.upper(), font_title, THUMB_W - 2 * MARGIN)[:2]
+    line_h = (TITLE_SIZE + 10) + 10
+    total_h = line_h * len(lines)
+    y = banner_y + max(0, (banner_h - total_h) // 2)
+    for line in lines:
+        text_w = draw.textbbox((0, 0), line, font=font_title)[2]
+        x = (THUMB_W - text_w) // 2
+        _draw_text_outlined(draw, (x, y), line, font_title,
+                            fill=(15, 15, 15), outline=(255, 255, 255), outline_width=2)
+        y += line_h
+
+    # Circular pointer badge, top-right — the arrow/circle callout common to
+    # trending thumbnails, giving the eye one extra focal point.
+    r = 70
+    cx, cy = THUMB_W - MARGIN - r, MARGIN + r
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(230, 30, 30), outline=(255, 255, 255), width=6)
+    font_arrow = _font(64)
+    arrow = "▲"
+    aw = draw.textbbox((0, 0), arrow, font=font_arrow)[2]
+    draw.text((cx - aw // 2, cy - 38), arrow, font=font_arrow, fill=(255, 255, 255))
+
+    font_brand = _font(BRAND_SIZE)
+    brand_w = draw.textbbox((0, 0), BRAND_LABEL, font=font_brand)[2]
+    draw.rounded_rectangle([MARGIN - 8, MARGIN - 4, MARGIN + brand_w + 8, MARGIN + BRAND_SIZE + 10],
+                            radius=8, fill=(0, 0, 0))
+    draw.text((MARGIN, MARGIN), BRAND_LABEL, font=font_brand, fill=(255, 214, 10))
+
+    return img
+
+
 def _font(size: int) -> ImageFont.FreeTypeFont:
     for path in _FONT_CANDIDATES:
         try:
@@ -435,6 +489,7 @@ _ALL_STYLES = (
     ("bold_headline", _style_bold_headline),
     ("split_screen", _style_split_screen),
     ("alert", _style_alert),
+    ("trending_bold", _style_trending_bold),
 )
 
 
@@ -585,10 +640,17 @@ Score it 0-100 on each, based on what you actually see in the image:
   ctr_prediction       — your best estimate of how this performs vs a typical thumbnail in a tech/AI/tutorial niche
   readability          — is the text/subject legible and uncluttered at a glance?
   mobile_visibility    — would this still read clearly at ~120px wide (phone feed size)?
+  trending_fit          — how well does this match the bold, high-saturation,
+                          minimal-clutter, one-clear-focal-point look of
+                          currently trending YouTube thumbnails (think: huge
+                          condensed caps text, one strong accent color,
+                          no more than one extra visual element) — as
+                          opposed to a busier or more muted, editorial look?
 
 Return ONLY JSON, no markdown:
 {{"emotional_strength": 0-100, "curiosity": 0-100, "ctr_prediction": 0-100,
-"readability": 0-100, "mobile_visibility": 0-100, "reason": "one sentence"}}"""
+"readability": 0-100, "mobile_visibility": 0-100, "trending_fit": 0-100,
+"reason": "one sentence"}}"""
         message = client.messages.create(
             model=CLAUDE_MODEL, max_tokens=400,
             messages=[{"role": "user", "content": [
@@ -621,7 +683,7 @@ def score_concepts(concepts: list[dict], title: str, slug: str = "") -> list[dic
             sub_scores.update({k: v for k, v in llm.items() if k != "reason"})
             llm_avg = sum(llm.get(k, 50) for k in
                           ("emotional_strength", "curiosity", "ctr_prediction",
-                           "readability", "mobile_visibility")) / 5
+                           "readability", "mobile_visibility", "trending_fit")) / 6
             prog_avg = (prog["contrast"] + prog["mobile_visibility"]) / 2
             c["score"] = round(prog_avg * 0.4 + llm_avg * 0.6, 1)
             c["reason"] = llm.get("reason", "")

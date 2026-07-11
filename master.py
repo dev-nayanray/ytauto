@@ -28,6 +28,10 @@ from config import MAX_UPLOADS_PER_DAY, OUTPUT_DIR, setup_logging
 setup_logging()
 logger = logging.getLogger(__name__)
 
+# Minimum keywords the manual queue must have to skip the Viral Score Engine
+# this run — see the keyword-selection comment in main() for why this isn't 0.
+_QUEUE_REFILL_THRESHOLD = 5
+
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -36,6 +40,29 @@ def _slugify(text: str) -> str:
     text = re.sub(r"[^\w\s-]", "", text.lower())
     text = re.sub(r"[\s]+", "_", text.strip())
     return text[:60]
+
+
+def _uploads_today() -> int:
+    """
+    Count videos actually uploaded today (UTC), by uploaded.txt's file mtime.
+    This is the real enforcement point for MAX_UPLOADS_PER_DAY across every
+    invocation of master.py — see the comment at its call site for why a
+    per-process count alone wasn't enough.
+    """
+    from datetime import datetime, timezone
+    if not OUTPUT_DIR.exists():
+        return 0
+    today = datetime.now(timezone.utc).date()
+    count = 0
+    for d in OUTPUT_DIR.iterdir():
+        if not d.is_dir():
+            continue
+        sentinel = d / "uploaded.txt"
+        if sentinel.exists():
+            mtime = datetime.fromtimestamp(sentinel.stat().st_mtime, tz=timezone.utc).date()
+            if mtime == today:
+                count += 1
+    return count
 
 
 # ── Single-keyword pipeline ────────────────────────────────────────────────────
@@ -208,6 +235,33 @@ def _run_keyword(
         if dry_run:
             logger.info("[DRY-RUN] Skipping YouTube upload.")
         else:
+            # Real daily cap, enforced across ALL invocations of master.py —
+            # not just within one run's loop. MAX_UPLOADS_PER_DAY previously
+            # only capped `count` inside a single process (main()'s
+            # `min(args.count, MAX_UPLOADS_PER_DAY, 5)`); nothing stopped
+            # separate manual/scheduled runs on the same calendar day from
+            # each uploading 1 more. A real channel on this system hit 17
+            # separate uploads in a single day this way — exactly the
+            # same-day-mass-upload pattern that reads as spam to YouTube's
+            # new-channel classifiers.
+            uploaded_today = _uploads_today()
+            if uploaded_today >= MAX_UPLOADS_PER_DAY:
+                logger.warning(
+                    f"Daily upload cap reached ({uploaded_today}/{MAX_UPLOADS_PER_DAY} today) — "
+                    f"holding '{keyword}' instead of uploading. The video is fully produced; "
+                    f"it will upload on a future run once the cap resets tomorrow."
+                )
+                try:
+                    import telegram_bot as _tg
+                    _tg.send(
+                        f"🛑 <b>Daily upload cap reached</b> ({uploaded_today}/{MAX_UPLOADS_PER_DAY})\n"
+                        f"🔑 {keyword[:60]}\n"
+                        f"Video is fully produced but not uploaded today — it will go out "
+                        f"on a future run once the cap resets."
+                    )
+                except Exception:
+                    pass
+                return True
             if video_index >= len(publish_times):
                 logger.warning("Publish schedule exhausted — skipping upload.")
                 return True
@@ -276,25 +330,34 @@ def main() -> None:
     logger.info(f"Master pipeline starting  count={count}  dry_run={dry_run}")
 
     # ── Keyword selection: queue first, then research ─────────────────────────
+    # v3: the Viral Score Engine (recommend.py) only ever runs as a side
+    # effect of research.py being invoked — and research.py was previously
+    # only invoked when the queue had fewer than `count` items. A queue that
+    # always had >= count items (even a stale, months-old backlog) meant
+    # recommend.py had *never* actually run in production: db.ideas stayed
+    # permanently empty and the Growth Intelligence layer had nothing to
+    # report ("what should I publish tomorrow" etc. all returned null).
+    # Research/scoring now also runs whenever the queue is running low
+    # (below _QUEUE_REFILL_THRESHOLD, not just empty), so the queue gets
+    # topped up with freshly-scored ideas well before fully draining —
+    # keeping the intelligence layer continuously fed instead of dormant.
     try:
         from keywords_queue import load_queue, pop_keywords
 
         queued = load_queue()
-        if len(queued) >= count:
-            # Enough queued keywords — no research needed this run
+        if len(queued) >= count and len(queued) >= _QUEUE_REFILL_THRESHOLD:
             keywords = pop_keywords(count)
-            logger.info(f"Using {count} keyword(s) from queue: {keywords}")
+            logger.info(f"Using {count} keyword(s) from queue ({len(queued)} left, above refill threshold): {keywords}")
         else:
-            # Pop whatever's in the queue, fill rest with research
-            from_queue = pop_keywords(len(queued))
+            from_queue = pop_keywords(min(len(queued), count))
             needed     = count - len(from_queue)
             from research import get_trending_keywords
             researched = get_trending_keywords(count=max(5, needed * 2))
             keywords   = from_queue + researched[:needed]
             if from_queue:
-                logger.info(f"Queue supplied: {from_queue}; research supplied: {researched[:needed]}")
+                logger.info(f"Queue supplied: {from_queue}; Viral Score Engine supplied: {researched[:needed]}")
             else:
-                logger.info(f"Queue empty — using research: {keywords}")
+                logger.info(f"Queue low/empty — Viral Score Engine supplied: {keywords}")
     except Exception as exc:
         logger.critical(f"Keyword selection failed — cannot continue: {exc}", exc_info=True)
         sys.exit(1)

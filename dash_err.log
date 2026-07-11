@@ -1,0 +1,10 @@
+INFO:     Started server process [67356]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     ('127.0.0.1', 12256) - "WebSocket /ws" [accepted]
+INFO:     connection open
+2026-07-11 20:33:00,442 [INFO] telegram_commands: Telegram command listener started.
+INFO:     ('127.0.0.1', 2685) - "WebSocket /ws" [accepted]
+INFO:     connection open
+2026-07-11 20:33:13,363 [INFO] db: DB ready \u2192 F:\ytauto\data\ytauto.db

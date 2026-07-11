@@ -12,10 +12,24 @@ Upload behaviour:
 
 NOTE: If you add new scopes to SCOPES, delete token.json and re-run OAuth so the
 token is re-issued with the updated scope set.
+
+About end screens, cards, and pinned comments
+----------------------------------------------
+These are NOT implemented here, and can't be: the YouTube Data API v3 has no
+`endScreens` or `cards` resource at all (confirmed by enumerating every
+resource the client exposes — the closest thing, `playlistImages`, is
+unrelated), and comment pinning is likewise a YouTube Studio-UI-only action
+with no API equivalent (`comments().setModerationStatus()` only supports
+held/published/rejected). This is the same category of limitation as
+impressions/CTR in youtube_analytics.py — not a missing feature here, a gap
+in the public API itself. Playlists and posting (non-pinned) comments ARE
+real API resources and are implemented below.
 """
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -24,6 +38,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 from config import (
+    BASE_DIR,
     YOUTUBE_CATEGORY_ID,
     YOUTUBE_CLIENT_SECRETS,
     YOUTUBE_TOKEN_FILE,
@@ -90,6 +105,185 @@ def get_youtube_service():
     return build("youtube", "v3", credentials=creds)
 
 
+# ── Description placeholder resolution ──────────────────────────────────────────
+
+_channel_url_cache: str | None = None
+
+
+def _get_channel_url(youtube) -> str:
+    """Real channel URL (custom handle if set, else /channel/ID) — cached for the process lifetime."""
+    global _channel_url_cache
+    if _channel_url_cache:
+        return _channel_url_cache
+    try:
+        resp = youtube.channels().list(part="snippet", mine=True).execute()
+        items = resp.get("items", [])
+        if items:
+            ch_id = items[0]["id"]
+            handle = items[0]["snippet"].get("customUrl")
+            _channel_url_cache = f"https://youtube.com/{handle}" if handle else f"https://youtube.com/channel/{ch_id}"
+            return _channel_url_cache
+    except Exception as exc:
+        logger.debug(f"Could not resolve channel URL: {exc}")
+    return ""
+
+
+def _recent_video_links(output_dir: Path, limit: int = 3) -> str:
+    """Real links to the channel's own recently uploaded videos — genuine 'watch next' value, not a placeholder."""
+    from config import OUTPUT_DIR
+    import json as _json
+    links: list[str] = []
+    try:
+        dirs = sorted(
+            (d for d in OUTPUT_DIR.iterdir() if d.is_dir()),
+            key=lambda p: p.stat().st_mtime, reverse=True,
+        )
+    except Exception:
+        return ""
+    for d in dirs:
+        if d.resolve() == output_dir.resolve():
+            continue
+        uploaded = d / "uploaded.txt"
+        seo_path = d / "seo.json"
+        if not (uploaded.exists() and seo_path.exists()):
+            continue
+        try:
+            vid_id = uploaded.read_text(encoding="utf-8").strip()
+            title = _json.loads(seo_path.read_text(encoding="utf-8")).get("title", d.name)
+            links.append(f"• {title}: https://youtu.be/{vid_id}")
+        except Exception:
+            continue
+        if len(links) >= limit:
+            break
+    return "\n".join(links)
+
+
+def _resolve_description_placeholders(desc: str, youtube, output_dir: Path) -> str:
+    """Fill in [CHANNEL_LINK] / [RELATED_LINKS] with real URLs before upload."""
+    if "[CHANNEL_LINK]" in desc:
+        channel_url = _get_channel_url(youtube)
+        desc = desc.replace(
+            "[CHANNEL_LINK]",
+            f"👉 Subscribe: {channel_url}" if channel_url else "",
+        )
+    if "[RELATED_LINKS]" in desc:
+        links = _recent_video_links(output_dir)
+        desc = desc.replace(
+            "[RELATED_LINKS]",
+            links if links else "(more videos coming soon — subscribe to catch them)",
+        )
+    return desc
+
+
+# ── Playlist auto-assignment ─────────────────────────────────────────────────────
+# Content pillars from .claude/CHANNEL-IDENTITY.md — kept in sync manually
+# since that file is the documented single source of truth for niche logic.
+_PLAYLIST_PILLARS: dict[str, tuple[str, ...]] = {
+    "AI Tools & Reviews": ("ai tool", "ai tools", "chatgpt alternative", "claude ai",
+                            "gemini", "perplexity", "best ai", "free ai"),
+    "Make Money with AI": ("make money", "side hustle", "passive income", "earn online",
+                            "freelance", "ai income"),
+    "Python & Coding Automation": ("python", "automation", "no-code", "n8n", "zapier",
+                                    "coding", "build with ai", "automate"),
+    "ChatGPT Tips & Prompts": ("chatgpt", "prompt engineering", "prompt", "gpt"),
+    "AI Productivity": ("productivity", "save time", "workflow", "daily tasks", "work smarter"),
+    "Tech Explained": ("tech explained", "ai explained", "how does ai", "beginner",
+                        "machine learning", "explained"),
+}
+
+_PLAYLIST_CACHE_FILE = BASE_DIR / "playlist_cache.json"
+
+
+def _classify_pillar(keyword: str) -> str:
+    kw = keyword.lower()
+    for pillar, markers in _PLAYLIST_PILLARS.items():
+        if any(m in kw for m in markers):
+            return pillar
+    return "AI Tools & Reviews"   # sensible default — the broadest pillar
+
+
+def _load_playlist_cache() -> dict:
+    if _PLAYLIST_CACHE_FILE.exists():
+        try:
+            return json.loads(_PLAYLIST_CACHE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _save_playlist_cache(cache: dict) -> None:
+    _PLAYLIST_CACHE_FILE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+
+
+def _get_or_create_playlist(youtube, title: str) -> Optional[str]:
+    """Returns the playlist ID for *title*, creating it on the channel if it doesn't exist yet."""
+    cache = _load_playlist_cache()
+    if title in cache:
+        return cache[title]
+    try:
+        resp = youtube.playlists().insert(
+            part="snippet,status",
+            body={
+                "snippet": {"title": title, "description": f"{title} — auto-organized by ytauto"},
+                "status": {"privacyStatus": "public"},
+            },
+        ).execute()
+        playlist_id = resp["id"]
+        cache[title] = playlist_id
+        _save_playlist_cache(cache)
+        logger.info(f"Created playlist '{title}' → {playlist_id}")
+        return playlist_id
+    except Exception as exc:
+        logger.warning(f"Could not create/find playlist '{title}': {exc}")
+        return None
+
+
+def assign_to_playlist(youtube, video_id: str, keyword: str) -> Optional[str]:
+    """Adds *video_id* to the playlist matching its content pillar. Returns the playlist title, or None."""
+    pillar = _classify_pillar(keyword)
+    playlist_id = _get_or_create_playlist(youtube, pillar)
+    if not playlist_id:
+        return None
+    try:
+        youtube.playlistItems().insert(
+            part="snippet",
+            body={"snippet": {"playlistId": playlist_id,
+                               "resourceId": {"kind": "youtube#video", "videoId": video_id}}},
+        ).execute()
+        logger.info(f"Added video {video_id} to playlist '{pillar}'")
+        return pillar
+    except Exception as exc:
+        logger.warning(f"Could not add video {video_id} to playlist '{pillar}': {exc}")
+        return None
+
+
+# ── Engagement comment (pinning is Studio-UI-only — see module docstring) ───────
+
+def post_engagement_comment(youtube, video_id: str, seo: dict) -> bool:
+    """
+    Posts a real top-level comment designed to prompt replies (a specific
+    question related to the video). NOT pinned — the API has no pin
+    capability at all (see module docstring). The caller should still pin
+    it manually in Studio for the visibility boost; this just saves typing
+    the comment itself.
+    """
+    title = seo.get("title", "")
+    question = (
+        f"What's your experience with this? Drop a comment — I read and reply to every one 👇"
+    )
+    try:
+        youtube.commentThreads().insert(
+            part="snippet",
+            body={"snippet": {"videoId": video_id,
+                               "topLevelComment": {"snippet": {"textOriginal": question}}}},
+        ).execute()
+        logger.info(f"Posted engagement comment on {video_id}")
+        return True
+    except Exception as exc:
+        logger.warning(f"Could not post engagement comment on {video_id}: {exc}")
+        return False
+
+
 # ── Upload ─────────────────────────────────────────────────────────────────────
 
 def _build_status(publish_at: datetime) -> dict:
@@ -148,7 +342,16 @@ def upload_video(
     tags: list[str] = seo.get("tags", [])
     hashtags: list[str] = seo.get("hashtags", [])
 
-    full_description = desc + "\n\n" + " ".join(hashtags)
+    # Hashtags first (YouTube shows up to 3 above the title when they're
+    # near the top of the description — and it puts them right next to the
+    # hook, which is what actually gets read before "Show more"), then the
+    # generated description with its [CHANNEL_LINK]/[RELATED_LINKS]
+    # placeholders resolved to real URLs. Those placeholders were being
+    # requested in seo.py's prompt but nothing ever filled them in — every
+    # real published video's description previously ended with the literal,
+    # broken-looking text "[CHANNEL_LINK]" and "[RELATED_LINKS]".
+    desc = _resolve_description_placeholders(desc, youtube, output_dir)
+    full_description = " ".join(hashtags) + "\n\n" + desc
 
     body = {
         "snippet": {
@@ -181,6 +384,18 @@ def upload_video(
         _set_thumbnail(youtube, video_id, thumbnail_path)
     except Exception as exc:
         logger.warning(f"Thumbnail upload failed (non-fatal): {exc}")
+
+    # Playlist auto-assignment + an engagement-prompting comment. Both are
+    # non-fatal — a failure here must never undo an otherwise-successful
+    # upload.
+    try:
+        assign_to_playlist(youtube, video_id, title)
+    except Exception as exc:
+        logger.warning(f"Playlist assignment failed (non-fatal): {exc}")
+    try:
+        post_engagement_comment(youtube, video_id, seo)
+    except Exception as exc:
+        logger.warning(f"Engagement comment failed (non-fatal): {exc}")
 
     sentinel.write_text(video_id, encoding="utf-8")
     (output_dir / "publish_at.txt").write_text(publish_at.isoformat(), encoding="utf-8")

@@ -203,6 +203,12 @@ def _llm_judge(keyword: str, evidence: dict) -> dict:
     if not ANTHROPIC_API_KEY:
         return {}
     try:
+        from cost_tracker import is_anthropic_known_exhausted
+        if is_anthropic_known_exhausted():
+            return {}
+    except Exception:
+        pass
+    try:
         import anthropic
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         prompt = f"""You are scoring a candidate YouTube video topic for a channel in: {CHANNEL_NICHE}
@@ -235,9 +241,10 @@ Return ONLY strict JSON, no markdown:
             messages=[{"role": "user", "content": prompt}],
         )
         try:
-            from cost_tracker import log_usage
+            from cost_tracker import log_usage, record_anthropic_success
             log_usage("recommend_score", CLAUDE_MODEL,
                       message.usage.input_tokens, message.usage.output_tokens)
+            record_anthropic_success()
         except Exception:
             pass
 
@@ -249,6 +256,11 @@ Return ONLY strict JSON, no markdown:
         return {k: v for k, v in parsed.items() if k in _JUDGED_FACTORS}
     except Exception as exc:
         logger.debug(f"LLM judge failed for '{keyword}': {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return {}
 
 

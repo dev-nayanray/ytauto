@@ -66,7 +66,24 @@ CHANNEL_NICHE: str = "Tech, AI, and How-to tutorials"
 CLAUDE_MODEL: str = "claude-sonnet-4-6"
 
 # ── TTS ────────────────────────────────────────────────────────────────────────
-TTS_VOICE: str = os.environ.get("TTS_VOICE", "en-US-GuyNeural")
+# Default switched from en-US-GuyNeural to en-US-AndrewNeural — Microsoft's
+# newer "multilingual" neural voices (Andrew/Brian/Ava/Emma) are widely
+# documented as noticeably more natural/less flat than the older Guy/Jenny
+# voices this project shipped with originally. Override with TTS_VOICE in
+# .env; run `edge-tts --list-voices` to browse the full set.
+TTS_VOICE: str = os.environ.get("TTS_VOICE", "en-US-AndrewMultilingualNeural")
+# edge-tts prosody — a slightly faster, slightly brighter delivery reads as
+# more energetic/engaged than flat default settings for narration-style
+# YouTube content. "+0%"/"+0Hz" restores the old flat default.
+TTS_RATE: str = os.environ.get("TTS_RATE", "+6%")
+TTS_PITCH: str = os.environ.get("TTS_PITCH", "+0Hz")
+
+# ── Optional premium TTS (ElevenLabs) ────────────────────────────────────────────
+# If set, voice.py uses ElevenLabs instead of edge-tts — meaningfully more
+# natural/human-sounding, at a per-character cost. Leave unset to keep using
+# the free edge-tts path; nothing else changes either way.
+ELEVENLABS_API_KEY: str = os.environ.get("ELEVENLABS_API_KEY", "")
+ELEVENLABS_VOICE_ID: str = os.environ.get("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")  # "Rachel" — a natural default
 
 # ── Video dimensions ───────────────────────────────────────────────────────────
 VIDEO_WIDTH: int = 1920

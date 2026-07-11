@@ -31,7 +31,16 @@ Your writing style:
   • Strong close that makes subscribing feel obvious and valuable.
 
 Include [VISUAL: brief description] inline cues — stripped before TTS, guide the editor.
-The first word must NOT be "Hey", "Hi", "Welcome", or "Today".\
+The first word must NOT be "Hey", "Hi", "Welcome", or "Today".
+
+NEVER use these overused AI-writing tells — a human wrote this, it should
+never sound like a template: "in today's fast-paced world/digital age",
+"let's dive in/into", "without further ado", "in conclusion", "it's
+important to note that", "whether you're a beginner or an expert",
+"buckle up", "game-changer", "unlock the power of", "embark on a journey",
+"let's face it", "at the end of the day", "in this video, we will explore".
+If you catch yourself about to write one of these, say the same thing the
+way an actual person would say it out loud to a friend instead.\
 """
 
 _HOOK_SECTION_FORMULA = """\
@@ -112,11 +121,21 @@ def _client() -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 
+def _anthropic_known_exhausted() -> bool:
+    """See titles.py's version of this function for the full rationale."""
+    try:
+        from cost_tracker import is_anthropic_known_exhausted
+        return is_anthropic_known_exhausted()
+    except Exception:
+        return False
+
+
 def _log_cost(stage: str, model: str, usage, slug: str = "", keyword: str = "") -> None:
     try:
-        from cost_tracker import log_usage
+        from cost_tracker import log_usage, record_anthropic_success
         log_usage(stage=stage, model=model, input_tokens=usage.input_tokens,
                    output_tokens=usage.output_tokens, slug=slug, keyword=keyword)
+        record_anthropic_success()
     except Exception:
         pass
 
@@ -158,7 +177,7 @@ def build_outline(keyword: str, slug: str = "") -> dict:
     keyword (if it was scored via recommend.py) so the outline is grounded
     in *why* this topic was chosen, not just the keyword string alone.
     """
-    if not ANTHROPIC_API_KEY:
+    if not ANTHROPIC_API_KEY or _anthropic_known_exhausted():
         return {}
 
     evidence_block = ""
@@ -200,6 +219,11 @@ Return ONLY JSON, no markdown:
         return _extract_json_object(message.content[0].text.strip())
     except Exception as exc:
         logger.warning(f"Outline planning failed for '{keyword}': {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return {}
 
 
@@ -294,6 +318,11 @@ SCRIPT:
         return revised if revised_words > draft_words * 0.6 else draft
     except Exception as exc:
         logger.warning(f"Retention pass failed for '{keyword}', keeping draft as-is: {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return draft
 
 
@@ -313,6 +342,10 @@ delivery through text-to-speech — not content changes, just delivery:
   - Spell out abbreviations/acronyms the way they're meant to be spoken the
     first time they appear (keep them as-is after that)
   - Remove any construct that reads fine on a page but sounds stilted aloud
+  - Replace any generic AI-writing filler you find (e.g. "in today's
+    fast-paced world", "let's dive in", "in conclusion", "it's important
+    to note that", "unlock the power of", "game-changer") with how an
+    actual person would say the same point out loud
 
 Do NOT change the meaning, facts, structure, or [VISUAL: ...] cues. Return
 ONLY the edited script text, no commentary, no markdown fences.
@@ -330,6 +363,11 @@ SCRIPT:
         return revised if len(revised.split()) > len(script_text.split()) * 0.6 else script_text
     except Exception as exc:
         logger.warning(f"Voice optimization pass failed, keeping prior text as-is: {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return script_text
 
 
@@ -369,6 +407,11 @@ SCRIPT:
         return parsed.get("flags", [])
     except Exception as exc:
         logger.warning(f"Fact-check pass failed for '{keyword}': {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return []
 
 

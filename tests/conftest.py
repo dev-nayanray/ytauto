@@ -11,11 +11,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from unittest import mock
+
 import pytest
 
 import db
 
 TEST_PREFIX = "pytest_"
+
+
+@pytest.fixture(autouse=True)
+def isolate_from_real_anthropic_health():
+    """
+    cost_tracker.is_anthropic_known_exhausted() reflects real, live account
+    state (anthropic_health.json) — if the real account is ever actually
+    out of credits while the suite runs, every engine's fail-fast gate
+    (titles.py, hooks.py, script.py, etc.) would short-circuit before
+    reaching the mocked functions the tests are actually exercising. Tests
+    must never depend on real external state; force it False by default so
+    the suite is deterministic regardless of production account status. A
+    test that specifically wants to exercise the exhausted-path can still
+    override this locally with its own mock.patch.
+    """
+    with mock.patch("cost_tracker.is_anthropic_known_exhausted", return_value=False):
+        yield
 
 
 @pytest.fixture(autouse=True)

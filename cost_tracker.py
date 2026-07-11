@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 _BASE = Path(__file__).parent
 COST_LOG_FILE = _BASE / "cost_log.json"
+_HEALTH_FILE = _BASE / "anthropic_health.json"
+_ALERT_COOLDOWN_HOURS = 12
 
 # USD per million tokens — update when Anthropic adjusts pricing
 MODEL_PRICING: dict[str, dict[str, float]] = {
@@ -78,6 +80,106 @@ def log_usage(
         f"({input_tokens:,}in / {output_tokens:,}out) slug={slug or '—'}"
     )
     return cost
+
+
+# ── Anthropic API health tracking ────────────────────────────────────────────────
+#
+# Why this exists
+# ----------------
+# Every engine (script, titles, hooks, thumbnails, competitor analysis,
+# growth intelligence) wraps its own Anthropic calls in try/except and logs
+# a warning on failure — reasonable in isolation, but with no shared memory
+# of "is the account even working right now," a persistent failure (an
+# exhausted credit balance, an expired key, anything account-level rather
+# than call-level) meant every engine kept retrying every single sub-call,
+# every cycle, forever. A real account observed 72 identical "credit
+# balance is too low" failures accumulate from the competitor scan loop
+# alone, retrying the same 10 candidates every 12 hours with zero memory of
+# the previous 10 failures. This tracks that state so callers can check
+# once and skip straight to their fallback instead of grinding through a
+# dozen doomed calls, and so the user gets ONE clear alert instead of
+# nothing actionable in a wall of WARNING log lines.
+_CREDIT_ERROR_MARKERS = ("credit balance is too low", "insufficient_quota", "billing")
+
+
+def _load_health() -> dict:
+    if _HEALTH_FILE.exists():
+        try:
+            return json.loads(_HEALTH_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _save_health(state: dict) -> None:
+    _HEALTH_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def record_anthropic_failure(error: object) -> None:
+    """
+    Call from an Anthropic API exception handler. Only acts on
+    account-level failures (credit/billing) — a one-off network blip or
+    rate limit is not the same signal and shouldn't trip this. Sends at
+    most one Telegram alert per _ALERT_COOLDOWN_HOURS, not one per failure.
+    """
+    msg = str(error).lower()
+    if not any(marker in msg for marker in _CREDIT_ERROR_MARKERS):
+        return
+
+    state = _load_health()
+    now = datetime.utcnow()
+    was_already_known = state.get("credit_exhausted", False)
+    last_alert = state.get("last_alert_at")
+    should_alert = not was_already_known or not last_alert or (
+        now - datetime.fromisoformat(last_alert) >= timedelta(hours=_ALERT_COOLDOWN_HOURS)
+    )
+
+    state["credit_exhausted"] = True
+    state.setdefault("first_failure_at", now.isoformat())
+    state["last_failure_at"] = now.isoformat()
+
+    if should_alert:
+        state["last_alert_at"] = now.isoformat()
+        try:
+            import telegram_bot as _tg
+            _tg.send(
+                "🛑 <b>Anthropic API is not usable right now</b>\n"
+                f"{str(error)[:200]}\n\n"
+                "Every AI engine (script, titles, hooks, thumbnails, competitor "
+                "analysis) will keep failing and falling back to defaults until "
+                "this is fixed. Check console.anthropic.com → Plans & Billing.\n\n"
+                "This alert repeats at most once every 12h while the problem persists."
+            )
+        except Exception:
+            pass
+        logger.error(f"Anthropic API unusable (credit/billing): {error}")
+
+    _save_health(state)
+
+
+def record_anthropic_success() -> None:
+    """Call after any successful Anthropic response — clears the exhausted flag and alerts once on recovery."""
+    state = _load_health()
+    if state.get("credit_exhausted"):
+        state["credit_exhausted"] = False
+        state["recovered_at"] = datetime.utcnow().isoformat()
+        _save_health(state)
+        try:
+            import telegram_bot as _tg
+            _tg.send("✅ <b>Anthropic API is working again</b> — credits/billing resolved.")
+        except Exception:
+            pass
+        logger.info("Anthropic API recovered — credit_exhausted flag cleared")
+
+
+def is_anthropic_known_exhausted() -> bool:
+    """
+    True if the last known Anthropic failure was a credit/billing issue and
+    nothing has succeeded since. Callers should check this before starting
+    a multi-call batch (title/hook generation, competitor deep-analysis) and
+    skip straight to their fallback instead of attempting calls known to fail.
+    """
+    return _load_health().get("credit_exhausted", False)
 
 
 def get_all() -> list[dict]:

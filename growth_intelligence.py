@@ -56,15 +56,31 @@ def highest_viral_probability_topic() -> Optional[dict]:
             "status": best.status, "sub_scores": best.sub_scores}
 
 
+def _min_sample() -> int:
+    try:
+        import self_optimize as so
+        return so.MIN_SAMPLE_FOR_LEARNING
+    except Exception:
+        return 3
+
+
 def best_historical_title_pattern() -> Optional[dict]:
-    """Which title category has produced the highest CTR historically."""
+    """
+    Which title category has produced the highest CTR (or views, as a
+    fallback) historically. Requires the same minimum sample size per
+    category that self_optimize.py uses before writing a real learning —
+    without this gate, a category with a single lucky video would get
+    reported as "the best pattern," which is noise dressed up as insight.
+    """
     try:
         import self_optimize as so
         analysis = so.analyze_variant_performance("title")
-        candidates = {k: v for k, v in analysis.items() if v.get("avg_ctr") is not None}
+        min_n = _min_sample()
+        candidates = {k: v for k, v in analysis.items()
+                      if v.get("avg_ctr") is not None and v["n"] >= min_n}
         if not candidates:
-            # Fall back to views if no CTR data exists yet
-            candidates = {k: v for k, v in analysis.items() if v.get("avg_views") is not None}
+            candidates = {k: v for k, v in analysis.items()
+                          if v.get("avg_views") is not None and v["n"] >= min_n}
             if not candidates:
                 return None
             best = max(candidates.items(), key=lambda kv: kv[1]["avg_views"])
@@ -77,11 +93,13 @@ def best_historical_title_pattern() -> Optional[dict]:
 
 
 def best_hook_pattern() -> Optional[dict]:
-    """Which hook type has produced the best outcomes historically."""
+    """Which hook type has produced the best outcomes historically (gated by sample size — see above)."""
     try:
         import self_optimize as so
         analysis = so.analyze_variant_performance("hook")
-        candidates = {k: v for k, v in analysis.items() if v.get("avg_views") is not None}
+        min_n = _min_sample()
+        candidates = {k: v for k, v in analysis.items()
+                      if v.get("avg_views") is not None and v["n"] >= min_n}
         if not candidates:
             return None
         best = max(candidates.items(), key=lambda kv: kv[1]["avg_views"])
@@ -92,11 +110,13 @@ def best_hook_pattern() -> Optional[dict]:
 
 
 def trending_thumbnail_style() -> Optional[dict]:
-    """Which thumbnail template style is currently winning selection + performance."""
+    """Which thumbnail template style is currently winning selection + performance (gated by sample size)."""
     try:
         import self_optimize as so
         analysis = so.analyze_variant_performance("thumbnail")
-        candidates = {k: v for k, v in analysis.items() if v.get("avg_views") is not None}
+        min_n = _min_sample()
+        candidates = {k: v for k, v in analysis.items()
+                      if v.get("avg_views") is not None and v["n"] >= min_n}
         if not candidates:
             return None
         best = max(candidates.items(), key=lambda kv: kv[1]["avg_views"])
@@ -128,6 +148,16 @@ def low_competition_opportunities(limit: int = 5) -> list[dict]:
               "viral_score": i.viral_score} for i in candidates[:limit]]
 
 
+def audience_requested_content(limit: int = 5) -> list[dict]:
+    """Concrete content ideas viewers have actually asked for, mined from real comments."""
+    try:
+        import audience_insights as ai
+        return ai.top_content_ideas(limit=limit)
+    except Exception as exc:
+        logger.debug(f"audience_requested_content failed: {exc}")
+        return []
+
+
 def summary() -> dict:
     """Every canonical question, answered, in one call — powers the dashboard's Intelligence tab."""
     return {
@@ -138,6 +168,7 @@ def summary() -> dict:
         "trending_thumbnail_style": trending_thumbnail_style(),
         "exploding_competitors": exploding_competitors_today(),
         "low_competition_opportunities": low_competition_opportunities(),
+        "audience_requested_content": audience_requested_content(),
     }
 
 
@@ -152,6 +183,13 @@ def ask(question: str) -> str:
     data = summary()
     if not ANTHROPIC_API_KEY:
         return json.dumps(data, indent=2, default=str)
+    try:
+        from cost_tracker import is_anthropic_known_exhausted
+        if is_anthropic_known_exhausted():
+            return ("Anthropic API is currently unusable (credit/billing issue) — "
+                    "showing raw data instead:\n\n" + json.dumps(data, indent=2, default=str))
+    except Exception:
+        pass
     try:
         import anthropic
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
@@ -169,12 +207,18 @@ Data:
             messages=[{"role": "user", "content": prompt}],
         )
         try:
-            from cost_tracker import log_usage
+            from cost_tracker import log_usage, record_anthropic_success
             log_usage("growth_intelligence_ask", CLAUDE_MODEL,
                       message.usage.input_tokens, message.usage.output_tokens)
+            record_anthropic_success()
         except Exception:
             pass
         return message.content[0].text.strip()
     except Exception as exc:
         logger.warning(f"growth_intelligence.ask failed, returning raw data: {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return json.dumps(data, indent=2, default=str)

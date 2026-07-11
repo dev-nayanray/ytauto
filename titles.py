@@ -57,10 +57,25 @@ def _client() -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 
+def _anthropic_known_exhausted() -> bool:
+    """
+    True if Anthropic is known to be failing account-wide (credit/billing)
+    right now — checked once at the top of run_title_engine() so a dry
+    account fails straight to the fallback instead of attempting up to 15
+    doomed API calls (10 generation + up to 5 scoring batches) per video.
+    """
+    try:
+        from cost_tracker import is_anthropic_known_exhausted
+        return is_anthropic_known_exhausted()
+    except Exception:
+        return False
+
+
 def _log_cost(stage: str, model: str, usage, slug: str = "", keyword: str = "") -> None:
     try:
-        from cost_tracker import log_usage
+        from cost_tracker import log_usage, record_anthropic_success
         log_usage(stage, model, usage.input_tokens, usage.output_tokens, slug=slug, keyword=keyword)
+        record_anthropic_success()
     except Exception:
         pass
 
@@ -144,6 +159,11 @@ Return ONLY JSON, no markdown: {{"titles": ["...", ...]}}"""
         return [t.strip() for t in titles if isinstance(t, str) and 10 < len(t) < 100][:n]
     except Exception as exc:
         logger.warning(f"Title generation failed for category '{category}': {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return []
 
 
@@ -222,6 +242,11 @@ Return ONLY JSON, no markdown:
         return results
     except Exception as exc:
         logger.warning(f"Title scoring batch failed: {exc}")
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         return {}
 
 
@@ -256,7 +281,7 @@ def run_title_engine(
     Falls back to a single-title heuristic if ANTHROPIC_API_KEY is unset,
     so the caller (seo.py) always gets a usable title.
     """
-    if not ANTHROPIC_API_KEY:
+    if not ANTHROPIC_API_KEY or _anthropic_known_exhausted():
         fallback = keyword[:70]
         return {"top": [{"content": fallback, "category": "fallback", "score": 50.0}],
                 "all_count": 1}

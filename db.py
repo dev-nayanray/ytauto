@@ -224,6 +224,25 @@ CREATE TABLE IF NOT EXISTS prompt_versions (
     first_seen_at TEXT NOT NULL,
     UNIQUE(name, version)
 );
+
+-- ── Audience Insight Engine ─────────────────────────────────────────────────
+-- One row per (video, analysis run). auto_reply.py already replies to
+-- individual comments but never aggregates them — this is that aggregate:
+-- sentiment + recurring themes + concrete content ideas viewers are asking
+-- for, mined from real comment text so growth_intelligence.py can surface
+-- "what do viewers actually want next" instead of guessing from view counts.
+CREATE TABLE IF NOT EXISTS audience_insights (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug          TEXT NOT NULL,
+    video_id      TEXT,
+    comment_count INTEGER NOT NULL DEFAULT 0,
+    sentiment     TEXT,            -- json: {positive, neutral, negative} percentages
+    themes        TEXT,            -- json: list of recurring theme strings
+    content_ideas TEXT,            -- json: list of viewer-requested content ideas
+    summary       TEXT,            -- short natural-language summary
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audience_insights_slug ON audience_insights(slug);
 """
 
 
@@ -555,6 +574,56 @@ def get_gate_history(slug: Optional[str] = None, limit: int = 50) -> list[dict]:
                 "SELECT * FROM quality_gate_log ORDER BY created_at DESC LIMIT ?", (limit,)
             ).fetchall()
         return [dict(r) | {"checks": _loads(r["checks"], {})} for r in rows]
+
+
+# ── Audience Insight Engine ─────────────────────────────────────────────────────
+
+def save_audience_insight(
+    slug: str, video_id: str, comment_count: int,
+    sentiment: dict, themes: list, content_ideas: list, summary: str,
+) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO audience_insights "
+            "(slug, video_id, comment_count, sentiment, themes, content_ideas, summary, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (slug, video_id, comment_count, _dumps(sentiment), _dumps(themes),
+             _dumps(content_ideas), summary, _now()),
+        )
+        return cur.lastrowid
+
+
+def get_audience_insights(limit: int = 50) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM audience_insights ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) | {"sentiment": _loads(r["sentiment"], {}),
+                            "themes": _loads(r["themes"], []),
+                            "content_ideas": _loads(r["content_ideas"], [])} for r in rows]
+
+
+def get_latest_audience_insight(slug: str) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM audience_insights WHERE slug=? ORDER BY created_at DESC LIMIT 1",
+            (slug,),
+        ).fetchone()
+        if not row:
+            return None
+        return dict(row) | {"sentiment": _loads(row["sentiment"], {}),
+                             "themes": _loads(row["themes"], []),
+                             "content_ideas": _loads(row["content_ideas"], [])}
+
+
+def get_analyzed_slugs_since(days: int = 7) -> set[str]:
+    """Slugs already analyzed within the last *days* — lets the engine skip re-analysis."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT slug FROM audience_insights WHERE created_at >= datetime('now', ?)",
+            (f"-{days} days",),
+        ).fetchall()
+        return {r["slug"] for r in rows}
 
 
 # ── Embeddings / AI Memory (Phase 2) ────────────────────────────────────────────

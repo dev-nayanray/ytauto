@@ -4,6 +4,7 @@ Generates YouTube SEO metadata via Claude.
 Claude is instructed to return strict JSON; this module validates the
 structure and enforces YouTube character limits before persisting to seo.json.
 """
+import datetime
 import json
 import logging
 import re
@@ -18,6 +19,12 @@ logger = logging.getLogger(__name__)
 
 MAX_TITLE_CHARS = 100
 MAX_TAGS = 15
+
+# Computed at call time, not import time, so a long-running dashboard/
+# scheduler process rolls over to the new year correctly instead of staying
+# pinned to whatever year it happened to start in.
+def _current_year() -> str:
+    return str(datetime.datetime.now().year)
 MAX_HASHTAGS = 3
 
 
@@ -80,18 +87,22 @@ def generate_seo(keyword: str, script_path: Path, output_path: Path) -> SeoData:
     except Exception as exc:
         logger.warning(f"Title AI unavailable, falling back to inline title generation: {exc}")
 
+    _year = _current_year()
     title_instruction = (
         f'The title has already been decided by the Title AI: "{chosen_title}"\n'
         f'Do NOT invent a new title — use this exact string for the "title" field.'
         if chosen_title else
-        """Write the title using ONE of these proven high-CTR formulas:
-  • Numbers: "7 AI Tools That [Benefit] in 2025 (I Tested All of Them)"
+        f"""Write the title using ONE of these proven high-CTR formulas — the
+year shown is an EXAMPLE FORMAT ONLY, always substitute the real current
+year ({_year}), never copy a year literally from these examples:
+  • Numbers: "7 AI Tools That [Benefit] in {_year} (I Tested All of Them)"
   • Contrast: "Why [Common Belief] Is WRONG — [Real Truth]"
   • How-to + benefit: "How to [Outcome] in [Short Time] (Even If You're a Beginner)"
   • Secret reveal: "The AI Tool Nobody Talks About (But You Need to Know)"
   • I tested: "I Tried [X] — Here's the Honest Truth"
   • Curiosity gap: "What Happens When You [Do Unusual Thing With AI]"
-Under 70 characters (ideal), never over 100. Must contain the primary keyword naturally."""
+Under 70 characters (ideal), never over 100. Must contain the primary keyword naturally.
+If you reference a year at all, it must be {_year} — never an earlier year."""
     )
 
     prompt = f"""You are a YouTube SEO and growth specialist for a {CHANNEL_NICHE} channel.
@@ -124,12 +135,21 @@ Write 500-700 words structured as:
   Then: Natural keyword integration (mention keyword 3-4 times)
   End with: [CHANNEL_LINK]
 
+If you reference a year anywhere in the description body, it must be {_year}
+— never an earlier year, even as a casual aside.
+
+Write it the way an actual person would, not a template. Never use: "in
+today's fast-paced world/digital age", "let's dive in", "in conclusion",
+"it's important to note that", "unlock the power of", "game-changer",
+"whether you're a beginner or an expert", "buckle up".
+
 ─── TAGS RULES ──────────────────────────────────────────────────────────────────
 Exactly 15 tags mixing:
   - 3 broad terms (e.g. "artificial intelligence", "AI tools", "tech tutorial")
-  - 7 specific mid-tail (e.g. "best ai tools 2025", "chatgpt tips")
-  - 5 long-tail exact-match (e.g. "how to use ai tools for beginners 2025")
+  - 7 specific mid-tail (e.g. "best ai tools {_year}", "chatgpt tips")
+  - 5 long-tail exact-match (e.g. "how to use ai tools for beginners {_year}")
   Each tag under 30 characters. No special chars except spaces and hyphens.
+  If any tag references a year, it must be {_year} — never an earlier year.
 
 ─── HASHTAGS ─────────────────────────────────────────────────────────────────────
 Exactly 3 hashtags. Capitalise each word. Format: #AITools #HowTo #MachineLearning
