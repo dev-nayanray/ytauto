@@ -6,14 +6,38 @@ All tests that touch db.py use a distinctive slug/source prefix
 prefix after each test — the suite must never leave rows behind in the
 production data/ytauto.db that dashboard.py and the real pipeline read from.
 """
+import os
 import sys
 from pathlib import Path
+
+# Engines short-circuit to a fallback when ANTHROPIC_API_KEY is empty; tests
+# mock every API call, so give them a dummy key BEFORE config is imported.
+os.environ.setdefault("ANTHROPIC_API_KEY", "test-dummy-key")
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from unittest import mock
+import types
 
 import pytest
+
+# Allow the suite to run where the `anthropic` SDK isn't installed (CI,
+# minimal envs): every real call in the code is mocked in tests anyway.
+try:
+    import anthropic  # noqa: F401
+except ImportError:
+    _stub = types.ModuleType("anthropic")
+
+    class _NoClient:
+        def __init__(self, *a, **k):
+            raise RuntimeError("anthropic SDK not installed (test stub)")
+
+    class _APIError(Exception):
+        pass
+
+    _stub.Anthropic = _NoClient
+    _stub.APIError = _stub.APIStatusError = _stub.BadRequestError = _APIError
+    sys.modules["anthropic"] = _stub
 
 import tempfile
 
