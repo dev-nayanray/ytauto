@@ -433,6 +433,17 @@ your real data.
 
 ---
 
+
+### End-to-end test
+
+`tests/test_e2e_pipeline.py` runs the real `master.py` for one keyword —
+queue, config checks, run lock, every script stage, the visual plan, the
+FFmpeg render with captions, SEO + chapters, thumbnails, the Quality Gate,
+the publish guard and the state machine — with only the external services
+faked (Anthropic, edge-tts, Whisper, Pexels, YouTube). It needs `ffmpeg` on
+PATH (skipped otherwise) and takes about a minute. Run it alone with
+`python -m pytest tests/test_e2e_pipeline.py -q`.
+
 ## Folder structure
 
 ```
