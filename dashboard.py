@@ -127,6 +127,11 @@ def _scan_videos() -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     if not OUTPUT_DIR.exists():
         return result
+    try:
+        import db as _db
+        _states = {r["slug"]: r for r in _db.get_video_states()}
+    except Exception:
+        _states = {}
     for d in sorted(OUTPUT_DIR.iterdir(), reverse=True):
         if not d.is_dir():
             continue
@@ -176,6 +181,11 @@ def _scan_videos() -> list[dict[str, Any]]:
                 uploaded_file.stat().st_mtime).strftime("%Y-%m-%d")
         else:
             v["upload_date"] = None
+        st = _states.get(d.name) or {}
+        v["state"] = st.get("state")            # db.VIDEO_STATES, None for pre-state videos
+        v["last_error"] = st.get("last_error")
+        if st.get("keyword"):
+            v["keyword"] = st["keyword"]        # real keyword, punctuation intact
         result.append(v)
     return result
 
@@ -357,6 +367,15 @@ async def _manual_upload_task(slug: str, video_dir: Path, approved: bool = False
         held = video_dir / "held_for_review.json"
         if approved and held.exists():
             held.rename(video_dir / "approved_for_review.json")
+        try:
+            import db as _db
+            if approved:
+                _db.set_video_state(slug, "approved")
+            pa = video_dir / "publish_at.txt"
+            _db.set_video_state(slug, "scheduled", video_id=video_id,
+                                publish_at=pa.read_text(encoding="utf-8").strip() if pa.exists() else None)
+        except Exception:
+            pass
         await _broadcast({
             "type":     "upload_complete",
             "slug":     slug,
@@ -1209,6 +1228,17 @@ async def download_logs():
     text = redact(log_file.read_text(encoding="utf-8", errors="replace"))
     return Response(text, media_type="text/plain",
                     headers={"Content-Disposition": 'attachment; filename="ytauto.log"'})
+
+
+@app.get("/api/videos/states")
+async def video_states() -> JSONResponse:
+    """Where every video is in the pipeline (db.VIDEO_STATES), newest first, with failure reasons."""
+    import db as _db
+    states = await asyncio.to_thread(_db.get_video_states)
+    counts: dict[str, int] = {}
+    for v in states:
+        counts[v["state"]] = counts.get(v["state"], 0) + 1
+    return JSONResponse({"videos": states, "counts": counts})
 
 
 @app.get("/healthz")
@@ -2500,6 +2530,11 @@ async def review_reject(slug: str) -> JSONResponse:
         held_path.unlink()
     data["rejected"] = True
     _atomic_write_text((video_dir / "rejected.json"), json.dumps(data, indent=2, ensure_ascii=False))
+    try:
+        import db as _db
+        _db.set_video_state(slug, "rejected")
+    except Exception:
+        pass
     try:
         import telegram_bot as _tg
         await asyncio.to_thread(
