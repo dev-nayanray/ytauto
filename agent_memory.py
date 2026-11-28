@@ -7,6 +7,8 @@ These insights feed back into research.py keyword ranking and upload scheduling.
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 from collections import defaultdict
 from datetime import datetime, timedelta
@@ -32,7 +34,7 @@ def _load() -> dict:
 
 def _save(mem: dict) -> None:
     mem["updated_at"] = datetime.utcnow().isoformat()
-    MEMORY_FILE.write_text(json.dumps(mem, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(MEMORY_FILE, json.dumps(mem, indent=2, ensure_ascii=False))
 
 
 # ── Recording ─────────────────────────────────────────────────────────────────

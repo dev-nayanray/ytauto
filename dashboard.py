@@ -7,6 +7,8 @@ Open: http://127.0.0.1:8000
 import asyncio
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 import sys
 from pathlib import Path
@@ -299,10 +301,22 @@ def _run_blocking_oauth() -> None:
     YOUTUBE_TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
 
 
+def _safe_video_dir(slug: str) -> Path | None:
+    """Resolve OUTPUT_DIR/<slug>, refusing anything that escapes OUTPUT_DIR."""
+    if not slug or "/" in slug or "\\" in slug or slug in (".", ".."):
+        return None
+    d = (OUTPUT_DIR / slug).resolve()
+    try:
+        d.relative_to(OUTPUT_DIR.resolve())
+    except ValueError:
+        return None
+    return d
+
+
 @app.post("/api/upload/{slug}")
-async def manual_upload(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
-    if not video_dir.exists():
+async def manual_upload(slug: str, approved: bool = False) -> JSONResponse:
+    video_dir = _safe_video_dir(slug)
+    if video_dir is None or not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     video_path = video_dir / "video.mp4"
     seo_path   = video_dir / "seo.json"
@@ -313,11 +327,18 @@ async def manual_upload(slug: str) -> JSONResponse:
     if (video_dir / "uploaded.txt").exists():
         vid = (video_dir / "uploaded.txt").read_text(encoding="utf-8").strip()
         return JSONResponse({"status": "already_uploaded", "video_id": vid})
-    asyncio.create_task(_manual_upload_task(slug, video_dir))
+    if f"upload:{slug}" in _active_tasks:
+        return JSONResponse({"error": "upload already in progress"}, status_code=409)
+    from upload import publish_guard
+    ok, reason = publish_guard(video_dir, approved=approved)
+    if not ok:
+        return JSONResponse({"error": reason}, status_code=409)
+    asyncio.create_task(_manual_upload_task(slug, video_dir, approved=approved))
     return JSONResponse({"status": "upload_started", "slug": slug})
 
 
-async def _manual_upload_task(slug: str, video_dir: Path) -> None:
+async def _manual_upload_task(slug: str, video_dir: Path, approved: bool = False) -> bool:
+    """Upload one video. Returns True on success. Records failures for the review queue."""
     await _task_start(f"upload:{slug}", "upload", slug, f"Uploading: {slug.replace('_',' ')}")
     try:
         label = slug.replace("_", " ")
@@ -329,8 +350,13 @@ async def _manual_upload_task(slug: str, video_dir: Path) -> None:
         publish_at = datetime.now(timezone.utc) + timedelta(hours=2)
         video_id = await asyncio.to_thread(
             _blocking_upload, video_dir / "video.mp4",
-            video_dir / "thumbnail.jpg", seo, publish_at, video_dir,
+            video_dir / "thumbnail.jpg", seo, publish_at, video_dir, approved,
         )
+        (video_dir / "last_upload_error.txt").unlink(missing_ok=True)
+        # Only now that the upload really succeeded is the approval final.
+        held = video_dir / "held_for_review.json"
+        if approved and held.exists():
+            held.rename(video_dir / "approved_for_review.json")
         await _broadcast({
             "type":     "upload_complete",
             "slug":     slug,
@@ -339,19 +365,25 @@ async def _manual_upload_task(slug: str, video_dir: Path) -> None:
         })
         await _broadcast({"type": "log", "level": "INFO",
                           "text": f"Upload complete — video ID: {video_id}"})
+        return True
     except Exception as exc:
+        try:
+            (video_dir / "last_upload_error.txt").write_text(str(exc), encoding="utf-8")
+        except Exception:
+            pass
         await _broadcast({"type": "log", "level": "ERROR",
                           "text": f"Manual upload failed for {slug}: {exc}"})
+        return False
     finally:
         await _task_end(f"upload:{slug}")
 
 
 def _blocking_upload(
     video_path: Path, thumb_path: Path,
-    seo: dict, publish_at: Any, output_dir: Path,
+    seo: dict, publish_at: Any, output_dir: Path, approved: bool = False,
 ) -> str:
     from upload import upload_video
-    return upload_video(video_path, thumb_path, seo, publish_at, output_dir)
+    return upload_video(video_path, thumb_path, seo, publish_at, output_dir, approved=approved)
 
 
 @app.get("/api/youtube/analytics")
@@ -762,7 +794,7 @@ def _parse_iso_duration(dur: str) -> int:
 
 @app.post("/api/drive-backup/{slug}")
 async def drive_backup_one(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     if not (video_dir / "video.mp4").exists():
@@ -815,7 +847,7 @@ async def _drive_backup_all_task(slugs: list[str]) -> None:
 
 @app.post("/api/auto-reply/{slug}")
 async def auto_reply(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     uploaded = video_dir / "uploaded.txt"
@@ -846,7 +878,7 @@ def _blocking_auto_reply(video_id: str, video_dir: Path) -> int:
 
 @app.post("/api/upload-short/{slug}")
 async def upload_short_endpoint(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     short_path = video_dir / "short" / "video.mp4"
     if not short_path.exists():
         return JSONResponse({"error": "Short video not found — generate it first"}, status_code=404)
@@ -881,7 +913,7 @@ async def _upload_short_task(slug: str, video_dir: Path) -> None:
 
 @app.post("/api/make-short/{slug}")
 async def make_short(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     asyncio.create_task(_short_task(slug, video_dir))
@@ -929,7 +961,7 @@ async def sheets_url() -> JSONResponse:
 
 @app.post("/api/sheets/sync/{slug}")
 async def sheets_sync(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
     asyncio.create_task(_sheets_sync_task(slug, video_dir))
@@ -991,7 +1023,7 @@ async def optimizer_ranks() -> JSONResponse:
 
 @app.get("/api/optimizer/{slug}")
 async def optimizer_audit(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
@@ -1016,7 +1048,7 @@ async def get_schedule() -> JSONResponse:
 @app.post("/api/schedule")
 async def save_schedule(request: Request) -> JSONResponse:
     data = await request.json()
-    _SCHEDULE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _atomic_write_text(_SCHEDULE_FILE, json.dumps(data, indent=2))
     return JSONResponse({"status": "saved"})
 
 
@@ -1025,6 +1057,12 @@ async def start_run(count: int = 1, dry_run: bool = False) -> JSONResponse:
     global _running
     if _running:
         return JSONResponse({"error": "Pipeline already running"}, status_code=409)
+    import runcontrol
+    holder = runcontrol.lock_holder()
+    if holder:
+        return JSONResponse({"error": f"Pipeline already running in another process (PID {holder})"},
+                            status_code=409)
+    count = max(1, min(int(count), 5))
     _running = True
     asyncio.create_task(_pipeline_task(count, dry_run))
     return JSONResponse({"status": "started", "count": count, "dry_run": dry_run})
@@ -1102,9 +1140,9 @@ async def _pipeline_task(count: int, dry_run: bool) -> None:
             kw_match = re.search(r"VIDEO \d+:\s+(.+)$", text)
             if kw_match:
                 _current_keyword = kw_match.group(1).strip()
-            # Stop-requested: terminate subprocess after current video finishes
-            if _stop_requested and "Pipeline complete:" in text:
-                proc.terminate()
+            # Stop is handled by master.py itself: it checks the STOP flag
+            # file (written by /api/pipeline/stop) before each video and
+            # exits cleanly after the one in progress.
 
         await proc.wait()
         _current_keyword = ""
@@ -1173,6 +1211,13 @@ async def download_logs():
                     headers={"Content-Disposition": 'attachment; filename="ytauto.log"'})
 
 
+@app.get("/api/youtube/quota")
+async def youtube_quota() -> JSONResponse:
+    """Rough Data API units used today (Pacific day) and whether the quota is exhausted."""
+    import yt_quota
+    return JSONResponse(yt_quota.summary())
+
+
 @app.get("/api/system/info")
 async def system_info() -> JSONResponse:
     """Return system health info."""
@@ -1204,6 +1249,8 @@ async def pipeline_stop() -> JSONResponse:
     if not _running:
         return JSONResponse({"status": "not_running"})
     _stop_requested = True
+    import runcontrol
+    runcontrol.request_stop()
     await _broadcast({"type": "log", "level": "WARNING",
                       "text": "⛔ Stop requested — will halt after current video."})
     return JSONResponse({"status": "stop_requested"})
@@ -1211,18 +1258,30 @@ async def pipeline_stop() -> JSONResponse:
 
 # ── Built-in scheduler ────────────────────────────────────────────────────────
 
+_SCHEDULER_STATE = BASE / "data" / "scheduler_state.json"
+_SCHEDULER_CATCHUP_MINUTES = 120
+
+
 async def _scheduler_loop() -> None:
     """
-    Background loop: reads schedule.json every 60s and fires the pipeline
-    when the configured time matches and enabled=True.
+    Background loop: reads schedule.json every 30 s and fires the pipeline
+    once per day at/after the configured time.
+
+    The old loop fired only when the clock read exactly HH:MM during a 60 s
+    sleep cycle, so drift or a busy event loop could skip the minute, and a
+    run already in progress at that minute skipped the whole day. Now it
+    fires at any point in a catch-up window after HH:MM (waiting for a busy
+    pipeline to finish), and the last fired date is stored on disk so a
+    dashboard restart can't fire twice the same day. master.py's run lock
+    prevents overlap with scheduler.py / run.bat.
     """
     global _running
     import datetime as _dt
-    _last_fired: str = ""   # "YYYY-MM-DD HH:MM" of the last trigger
+    from jsonio import read_json, atomic_write_json
 
     while True:
         try:
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)
             sf = BASE / "schedule.json"
             if not sf.exists():
                 continue
@@ -1230,29 +1289,33 @@ async def _scheduler_loop() -> None:
                 cfg = json.loads(sf.read_text(encoding="utf-8"))
             except Exception:
                 continue
-
             if not cfg.get("enabled", False):
                 continue
 
             sched_time = cfg.get("time", "09:00")  # "HH:MM"
-            now        = _dt.datetime.now().strftime("%H:%M")
-            today_key  = _dt.datetime.now().strftime("%Y-%m-%d ") + sched_time
+            try:
+                hh, mm = (int(x) for x in sched_time.split(":"))
+            except Exception:
+                continue
+            now = _dt.datetime.now()
+            due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            today = now.strftime("%Y-%m-%d")
+            state = read_json(_SCHEDULER_STATE, default={}) or {}
+            if state.get("last_fired_date") == today:
+                continue
+            if not (due <= now <= due + _dt.timedelta(minutes=_SCHEDULER_CATCHUP_MINUTES)):
+                continue
+            if _running:
+                continue   # try again on the next tick — still inside the window
 
-            if now == sched_time and today_key != _last_fired and not _running:
-                _last_fired = today_key
-                count = int(cfg.get("count", 1))
-                logger.info(f"Scheduler: firing pipeline count={count} at {sched_time}")
-                await _broadcast({"type": "log", "level": "INFO",
-                                  "text": f"⏰ Scheduler: auto-starting pipeline ({count} video(s))"})
-                _running = True
-                asyncio.create_task(_pipeline_task(count, False))
-
-                # Send Telegram notification
-                try:
-                    from telegram_bot import notify_pipeline_start
-                    await asyncio.to_thread(notify_pipeline_start, count)
-                except Exception:
-                    pass
+            atomic_write_json(_SCHEDULER_STATE, {"last_fired_date": today, "fired_at": now.isoformat()})
+            count = int(cfg.get("count", 1))
+            logger.info(f"Scheduler: firing pipeline count={count} (scheduled {sched_time})")
+            await _broadcast({"type": "log", "level": "INFO",
+                              "text": f"⏰ Scheduler: auto-starting pipeline ({count} video(s))"})
+            _running = True
+            # master.py sends the Telegram "pipeline started" message itself.
+            asyncio.create_task(_pipeline_task(count, False))
 
         except asyncio.CancelledError:
             break
@@ -1262,17 +1325,45 @@ async def _scheduler_loop() -> None:
 
 # ── Bulk operations ────────────────────────────────────────────────────────────
 
+def _bulk_upload_candidates() -> list[str]:
+    """
+    Videos that are allowed to go out without another human decision:
+    assembled, SEO done, not uploaded, not rejected, not held for review,
+    and either passed the Quality Gate or were explicitly approved.
+    Dry-run / never-gated videos are NOT included — they belong in the
+    review queue.
+    """
+    import db as _db
+    out: list[str] = []
+    for v in _scan_videos():
+        slug = v["slug"]
+        d = OUTPUT_DIR / slug
+        if not (d / "video.mp4").exists() or not (d / "seo.json").exists():
+            continue
+        if (d / "uploaded.txt").exists() or (d / "rejected.json").exists() \
+                or (d / "held_for_review.json").exists():
+            continue
+        approved = (d / "approved_for_review.json").exists()
+        gate_ok = bool((_db.get_video(slug) or {}).get("gate_passed"))
+        if approved or gate_ok:
+            out.append(slug)
+    return out
+
+
 @app.post("/api/bulk/upload-all")
 async def bulk_upload_all() -> JSONResponse:
-    """Queue upload for every assembled-but-not-uploaded video."""
-    pending = [v for v in _scan_videos()
-               if v.get("stages", {}).get("assemble") and not v.get("video_id") and not v.get("stages", {}).get("upload")]
+    """Upload every gate-passed/approved video, one at a time; the publish guard spreads them across days."""
+    pending = _bulk_upload_candidates()
     if not pending:
         return JSONResponse({"status": "nothing_to_upload", "count": 0})
-    for v in pending:
-        asyncio.create_task(_manual_upload_task(v["slug"], OUTPUT_DIR / v["slug"]))
-    return JSONResponse({"status": "started", "count": len(pending),
-                         "slugs": [v["slug"] for v in pending]})
+
+    async def _run_sequentially() -> None:
+        for slug in pending:
+            await _manual_upload_task(slug, OUTPUT_DIR / slug,
+                                      approved=(OUTPUT_DIR / slug / "approved_for_review.json").exists())
+
+    asyncio.create_task(_run_sequentially())
+    return JSONResponse({"status": "started", "count": len(pending), "slugs": pending})
 
 
 @app.post("/api/bulk/short-all")
@@ -1302,7 +1393,7 @@ async def bulk_reply_all() -> JSONResponse:
 @app.get("/api/video/{slug}/detail")
 async def video_detail(slug: str) -> JSONResponse:
     """Return full metadata for a single video: SEO, script preview, stats."""
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
 
@@ -1449,7 +1540,7 @@ async def get_active_tasks() -> JSONResponse:
 
 @app.post("/api/regen/thumbnail/{slug}")
 async def regen_thumbnail(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
     if not (video_dir / "seo.json").exists():
@@ -1501,6 +1592,13 @@ async def _milestone_checker_loop() -> None:
         try:
             await asyncio.sleep(4 * 3600)
             await asyncio.to_thread(_check_milestones_sync)
+            try:
+                from upload import post_publish_tasks
+                n = await asyncio.to_thread(post_publish_tasks)
+                if n:
+                    logger.info(f"Post-publish: engagement comment posted on {n} newly public video(s)")
+            except Exception as exc:
+                logger.debug(f"Post-publish tasks error: {exc}")
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -1548,7 +1646,7 @@ def _check_milestones_sync() -> None:
                         except Exception:
                             pass
 
-        _MILESTONE_FILE.write_text(json.dumps(history, indent=2), encoding="utf-8")
+        _atomic_write_text(_MILESTONE_FILE, json.dumps(history, indent=2))
     except Exception as exc:
         logger.debug(f"Milestone check failed: {exc}")
 
@@ -1827,9 +1925,7 @@ def _agent_settings_load() -> dict:
 
 
 def _agent_settings_save(s: dict) -> None:
-    _AGENT_SETTINGS_FILE.write_text(
-        json.dumps(s, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    _atomic_write_text(_AGENT_SETTINGS_FILE, json.dumps(s, indent=2, ensure_ascii=False))
 
 
 async def _agent_auto_learn_loop() -> None:
@@ -2122,13 +2218,13 @@ async def _competitor_scan_task() -> None:
             for v in result["top_videos"]:
                 a = v.get("analysis", {})
                 if a.get("is_genuinely_viral") and a.get("should_replicate") and a.get("saturation_risk") != "high":
-                    _tg.send(
+                    await asyncio.to_thread(_tg.send,
                         f"🕵️ <b>Competitor video breaking out</b>\n\n"
-                        f"<b>{v['channel_title']}</b>: {v['title'][:80]}\n"
+                        f"<b>{_tg.esc(v['channel_title'])}</b>: {_tg.esc(v['title'][:80])}\n"
                         f"👁 {v['views']:,} views ({v['views_per_hour']:.0f}/hr)\n\n"
-                        f"<b>Why:</b> {a.get('why_growing', '')}\n"
-                        f"<b>Replicate:</b> {a.get('replicate_reasoning', '')}\n"
-                        f"<b>Saturation:</b> {a.get('saturation_risk', 'unknown')}"
+                        f"<b>Why:</b> {_tg.esc(a.get('why_growing', ''))}\n"
+                        f"<b>Replicate:</b> {_tg.esc(a.get('replicate_reasoning', ''))}\n"
+                        f"<b>Saturation:</b> {_tg.esc(a.get('saturation_risk', 'unknown'))}"
                     )
         except Exception:
             pass
@@ -2190,27 +2286,30 @@ def _review_queue_slugs() -> list[str]:
         if (d / "held_for_review.json").exists():
             slugs.append(d.name)
             continue
-        if (d / "uploaded.txt").exists() or (d / "rejected.json").exists() \
-                or (d / "approved_for_review.json").exists():
+        if (d / "uploaded.txt").exists() or (d / "rejected.json").exists():
             continue   # already has a final disposition — nothing to review
+        # approved_for_review.json without uploaded.txt = approved but the
+        # upload never completed (older versions renamed before uploading):
+        # keep it visible so it can be retried.
         if (d / "video.mp4").exists():
             slugs.append(d.name)   # stuck: real progress, no final disposition
     return slugs
 
 
 def _build_review_detail(slug: str) -> dict | None:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.is_dir():
         return None
-    if (video_dir / "uploaded.txt").exists() or (video_dir / "rejected.json").exists() \
-            or (video_dir / "approved_for_review.json").exists():
+    if (video_dir / "uploaded.txt").exists() or (video_dir / "rejected.json").exists():
         return None   # already resolved — not part of the queue
 
     import db as _db
     import quality_gate as _qg
 
     held_path = video_dir / "held_for_review.json"
-    keyword = slug.replace("_", " ")
+    # The real keyword (punctuation intact) is stored by the gate/pipeline;
+    # rebuilding it from the slug lost characters and broke the idea lookup.
+    keyword = ((_db.get_video(slug) or {}).get("keyword") or slug.replace("_", " "))
     seo = {}
     seo_path = video_dir / "seo.json"
     if seo_path.exists():
@@ -2219,8 +2318,13 @@ def _build_review_detail(slug: str) -> dict | None:
         except Exception:
             pass
 
+    approved_path = video_dir / "approved_for_review.json"
     if held_path.exists():
         held = json.loads(held_path.read_text(encoding="utf-8"))
+    elif approved_path.exists():
+        held = json.loads(approved_path.read_text(encoding="utf-8"))
+        held["reasons"] = [*held.get("reasons", []),
+                           "Approved earlier, but the upload never completed — approve again to retry."]
     elif (video_dir / "video.mp4").exists():
         # Stuck, not gate-held: never reached a final disposition. Could be
         # a dry run (gate is intentionally skipped for those) or a real run
@@ -2240,7 +2344,7 @@ def _build_review_detail(slug: str) -> dict | None:
     else:
         return None
 
-    idea = next((i for i in _db.get_ideas(limit=300)
+    idea = next((i for i in _db.get_ideas(limit=1000)
                  if i.keyword.strip().lower() == keyword.strip().lower()), None)
     title_variants = _db.get_variants(slug, "title")
     thumb_variants = _db.get_variants(slug, "thumbnail")
@@ -2248,6 +2352,11 @@ def _build_review_detail(slug: str) -> dict | None:
     chosen_title = next((v for v in title_variants if v.get("chosen")), None)
     chosen_thumb = next((v for v in thumb_variants if v.get("chosen")), None)
     chosen_hook = next((v for v in hook_variants if v.get("chosen")), None)
+
+    last_err = video_dir / "last_upload_error.txt"
+    if last_err.exists():
+        held = {**held, "reasons": [*held.get("reasons", []),
+                f"Last upload attempt failed: {last_err.read_text(encoding='utf-8')[:300]}"]}
 
     quality_score = held.get("quality_score")
     topic_score = idea.viral_score if idea else None
@@ -2307,14 +2416,14 @@ async def review_detail(slug: str) -> JSONResponse:
 @app.post("/api/review/{slug}/approve")
 async def review_approve(slug: str) -> JSONResponse:
     """
-    Human override: upload anyway. Reuses the existing manual-upload path.
-    Works for both Quality-Gate holds AND stuck/incomplete videos (see
-    _review_queue_slugs) — held_for_review.json is no longer a hard
-    requirement, since a crashed-before-the-gate video has no such file
-    but can still be perfectly uploadable if video.mp4 and seo.json exist.
+    Human override: upload anyway. Works for Quality-Gate holds and for
+    stuck/never-gated videos. held_for_review.json is only renamed to
+    approved_for_review.json AFTER the upload succeeds, so a failed upload
+    keeps the video in the review queue (with the error shown) instead of
+    making it vanish unpublished.
     """
-    video_dir = OUTPUT_DIR / slug
-    if not video_dir.is_dir():
+    video_dir = _safe_video_dir(slug)
+    if video_dir is None or not video_dir.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
     if not (video_dir / "video.mp4").exists():
         return JSONResponse({"error": "no assembled video for this keyword yet"}, status_code=400)
@@ -2324,13 +2433,11 @@ async def review_approve(slug: str) -> JSONResponse:
                      "re-run the pipeline for this keyword to resume it before it can be uploaded",
         }, status_code=400)
 
-    held_path = video_dir / "held_for_review.json"
-    if held_path.exists():
-        held_path.rename(video_dir / "approved_for_review.json")
-    resp = await manual_upload(slug)
+    resp = await manual_upload(slug, approved=True)
     try:
         import telegram_bot as _tg
-        _tg.send(f"✅ <b>Approved from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
+        await asyncio.to_thread(
+            _tg.send, f"✅ <b>Approved from review queue</b>\n🔑 {_tg.esc(slug.replace('_',' ')[:60])}")
     except Exception:
         pass
     return resp
@@ -2343,7 +2450,7 @@ async def review_reject(slug: str) -> JSONResponse:
     automatically. Works with or without a held_for_review.json — a stuck/
     incomplete video can be rejected (discarded from the queue) too.
     """
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
 
@@ -2353,10 +2460,11 @@ async def review_reject(slug: str) -> JSONResponse:
         data = json.loads(held_path.read_text(encoding="utf-8"))
         held_path.unlink()
     data["rejected"] = True
-    (video_dir / "rejected.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text((video_dir / "rejected.json"), json.dumps(data, indent=2, ensure_ascii=False))
     try:
         import telegram_bot as _tg
-        _tg.send(f"🚫 <b>Rejected from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
+        await asyncio.to_thread(
+            _tg.send, f"🚫 <b>Rejected from review queue</b>\n🔑 {_tg.esc(slug.replace('_',' ')[:60])}")
     except Exception:
         pass
     return JSONResponse({"status": "rejected", "slug": slug})
@@ -2437,7 +2545,7 @@ def _channel_seo_load() -> dict:
 
 
 def _channel_seo_save(data: dict) -> None:
-    _CHANNEL_SEO_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(_CHANNEL_SEO_FILE, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 @app.get("/api/channel-seo")
@@ -2875,7 +2983,7 @@ async def _start_telegram_listener() -> None:
             # Find matching output dir: try exact slug first, then fuzzy
             slug = re.sub(r"[^\w\s-]", "", keyword_or_slug.lower())
             slug = re.sub(r"\s+", "_", slug.strip())[:60]
-            video_dir = OUTPUT_DIR / slug
+            video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
             if not video_dir.exists():
                 # Fuzzy: find first folder whose name contains all words
                 words = slug.split("_")[:3]
@@ -2895,6 +3003,8 @@ async def _start_telegram_listener() -> None:
         def _trigger_stop() -> None:
             global _stop_requested
             _stop_requested = True
+            import runcontrol
+            runcontrol.request_stop()
 
         def _get_analytics() -> dict:
             return _cached_analytics

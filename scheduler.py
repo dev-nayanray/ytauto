@@ -7,13 +7,18 @@ Usage:
     python scheduler.py --now      # run immediately then schedule
 
 Keep this running in a terminal or add it to Windows Startup.
+
+Use ONE scheduler: this script, run.bat in Task Scheduler, OR the
+dashboard's built-in scheduler (Schedule page). master.py holds a run lock
+(data/run.lock), so if two of them fire at once the second run just exits —
+but there is no reason to keep more than one enabled.
 """
 import argparse
 import logging
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 logging.basicConfig(
@@ -55,11 +60,20 @@ def main() -> None:
     if args.now:
         run_pipeline(args.count)
 
+    hh, mm = (int(x) for x in args.time.split(":"))
+    last_fired = datetime.now().strftime("%Y-%m-%d") if args.now else ""
     while True:
-        now = datetime.now().strftime("%H:%M")
-        if now == args.time:
-            run_pipeline(args.count)
-            time.sleep(61)   # prevent double-trigger within the same minute
+        now = datetime.now()
+        due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        today = now.strftime("%Y-%m-%d")
+        # Fire once per day at/after the time (an exact-minute match could be
+        # skipped by drift or a long previous run).
+        if last_fired != today and due <= now <= due + timedelta(hours=2):
+            last_fired = today
+            try:
+                run_pipeline(args.count)
+            except Exception as exc:
+                logger.error(f"Could not start pipeline: {exc}")
         time.sleep(30)
 
 

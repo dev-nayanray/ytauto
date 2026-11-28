@@ -120,11 +120,18 @@ def _best_url(video: dict) -> Optional[str]:
 
 
 def _stream_download(url: str, dest: Path) -> None:
-    with requests.get(url, stream=True, timeout=_TIMEOUT) as r:
-        r.raise_for_status()
-        with open(dest, "wb") as f:
-            for chunk in r.iter_content(chunk_size=65_536):
-                f.write(chunk)
+    """Download to <dest>.part and rename on success, so an interrupted
+    download is never mistaken for a finished clip on the next run."""
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with requests.get(url, stream=True, timeout=_TIMEOUT) as r:
+            r.raise_for_status()
+            with open(part, "wb") as f:
+                for chunk in r.iter_content(chunk_size=65_536):
+                    f.write(chunk)
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

@@ -18,6 +18,8 @@ remaining keywords continue.
 """
 import argparse
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 import sys
 from pathlib import Path
@@ -36,34 +38,9 @@ _QUEUE_REFILL_THRESHOLD = 5
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _slugify(text: str) -> str:
-    """Convert a keyword to a filesystem-safe directory name."""
-    text = re.sub(r"[^\w\s-]", "", text.lower())
-    text = re.sub(r"[\s]+", "_", text.strip())
-    return text[:60]
-
-
-def _uploads_today() -> int:
-    """
-    Count videos actually uploaded today (UTC), by uploaded.txt's file mtime.
-    This is the real enforcement point for MAX_UPLOADS_PER_DAY across every
-    invocation of master.py — see the comment at its call site for why a
-    per-process count alone wasn't enough.
-    """
-    from datetime import datetime, timezone
-    if not OUTPUT_DIR.exists():
-        return 0
-    today = datetime.now(timezone.utc).date()
-    count = 0
-    for d in OUTPUT_DIR.iterdir():
-        if not d.is_dir():
-            continue
-        sentinel = d / "uploaded.txt"
-        if sentinel.exists():
-            mtime = datetime.fromtimestamp(sentinel.stat().st_mtime, tz=timezone.utc).date()
-            if mtime == today:
-                count += 1
-    return count
-
+    """Shared slug rule — see config.slugify."""
+    from config import slugify
+    return slugify(text)
 
 # ── Single-keyword pipeline ────────────────────────────────────────────────────
 
@@ -72,10 +49,11 @@ def _run_keyword(
     video_index: int,
     dry_run: bool,
     publish_times: list,
-) -> bool:
+) -> bool | None:
     """
     Run every pipeline stage for *keyword*.
-    Returns True on success, False if the keyword must be skipped.
+    Returns True on success (incl. held for review), False on failure, None
+    when skipped without trying (monthly budget exceeded).
     """
     # Lazy imports so logging is already configured when modules load
     from script import generate_script
@@ -123,12 +101,12 @@ def _run_keyword(
                     f"🛑 <b>Monthly budget exceeded</b>\n"
                     f"Spent ${budget_status['spent']:.2f} of ${budget_status['budget']:.2f} "
                     f"({budget_status['pct_used']:.0f}%)\n\n"
-                    f"Skipped: <i>{keyword[:60]}</i>\n"
+                    f"Skipped: <i>{_tg.esc(keyword[:60])}</i>\n"
                     f"Raise the budget in the dashboard's Settings to continue."
                 )
             except Exception:
                 pass
-            return False
+            return None   # skipped, not failed — the keyword stays queued untouched
     except Exception as exc:
         logger.debug(f"Budget check unavailable, continuing: {exc}")
 
@@ -207,22 +185,22 @@ def _run_keyword(
         # gets fully produced, just not published, and the dashboard /
         # Telegram bot (Human Approval Dashboard) can approve it manually.
         if not dry_run:
-            from quality_gate import run_gate
+            from quality_gate import run_gate, MIN_QUALITY_SCORE as _qg_min
             gate = run_gate(slug, keyword, script_path, visual_coverage_ratio=visual_coverage_ratio)
             if not gate.passed:
                 held_path = out_dir / "held_for_review.json"
                 import json as _json
-                held_path.write_text(_json.dumps({
+                _atomic_write_text(held_path, _json.dumps({
                     "quality_score": gate.quality_score, "scores": gate.scores,
                     "reasons": gate.reasons,
-                }, indent=2, ensure_ascii=False), encoding="utf-8")
+                }, indent=2, ensure_ascii=False))
                 try:
                     import telegram_bot as _tg
                     _tg.send(
                         f"⏸ <b>Held for review</b> — quality gate did not pass\n\n"
-                        f"🔑 {keyword[:60]}\n"
-                        f"📊 Quality score: <b>{gate.quality_score}</b> (min {60})\n"
-                        f"❗ {'; '.join(gate.reasons) or 'see dashboard for details'}\n\n"
+                        f"🔑 {_tg.esc(keyword[:60])}\n"
+                        f"📊 Quality score: <b>{gate.quality_score}</b> (min {_qg_min})\n"
+                        f"❗ {_tg.esc('; '.join(gate.reasons) or 'see dashboard for details')}\n\n"
                         f"Approve from the dashboard to publish anyway, or let it stay unpublished."
                     )
                 except Exception:
@@ -235,45 +213,44 @@ def _run_keyword(
         if dry_run:
             logger.info("[DRY-RUN] Skipping YouTube upload.")
         else:
-            # Real daily cap, enforced across ALL invocations of master.py —
-            # not just within one run's loop. MAX_UPLOADS_PER_DAY previously
-            # only capped `count` inside a single process (main()'s
-            # `min(args.count, MAX_UPLOADS_PER_DAY, 5)`); nothing stopped
-            # separate manual/scheduled runs on the same calendar day from
-            # each uploading 1 more. A real channel on this system hit 17
-            # separate uploads in a single day this way — exactly the
-            # same-day-mass-upload pattern that reads as spam to YouTube's
-            # new-channel classifiers.
-            uploaded_today = _uploads_today()
-            if uploaded_today >= MAX_UPLOADS_PER_DAY:
-                logger.warning(
-                    f"Daily upload cap reached ({uploaded_today}/{MAX_UPLOADS_PER_DAY} today) — "
-                    f"holding '{keyword}' instead of uploading. The video is fully produced; "
-                    f"it will upload on a future run once the cap resets tomorrow."
+            # The daily cap, review/rejection checks and publish-day
+            # scheduling are all enforced inside upload_video() (the single
+            # publish guard shared with the dashboard and Telegram). In
+            # "scheduled" mode a full day pushes the video to the next free
+            # day instead of refusing; in immediate modes it raises
+            # PublishBlocked and the video stays produced but unpublished.
+            if video_index >= len(publish_times):
+                logger.warning("Publish schedule exhausted — skipping upload.")
+                return True
+            from upload import PublishBlocked
+            try:
+                video_id = upload_video(
+                    video_path=video_path,
+                    thumbnail_path=thumb_path,
+                    seo={**seo, "keyword": keyword},
+                    publish_at=publish_times[video_index],
+                    output_dir=out_dir,
                 )
+            except PublishBlocked as blocked:
+                logger.warning(f"Upload held for '{keyword}': {blocked}")
                 try:
                     import telegram_bot as _tg
                     _tg.send(
-                        f"🛑 <b>Daily upload cap reached</b> ({uploaded_today}/{MAX_UPLOADS_PER_DAY})\n"
-                        f"🔑 {keyword[:60]}\n"
-                        f"Video is fully produced but not uploaded today — it will go out "
-                        f"on a future run once the cap resets."
+                        f"🛑 <b>Upload held</b>\n🔑 {_tg.esc(keyword[:60])}\n"
+                        f"{_tg.esc(str(blocked))}\n"
+                        f"The video is fully produced — approve/upload it from the dashboard later."
                     )
                 except Exception:
                     pass
                 return True
-            if video_index >= len(publish_times):
-                logger.warning("Publish schedule exhausted — skipping upload.")
-                return True
-            video_id = upload_video(
-                video_path=video_path,
-                thumbnail_path=thumb_path,
-                seo=seo,
-                publish_at=publish_times[video_index],
-                output_dir=out_dir,
-            )
             notify_video_complete(keyword, seo.get("title", keyword), video_id,
                                   thumbnail_path=thumb_path)
+            try:
+                import db as _db
+                _db.mark_idea_produced(keyword)
+                _db.upsert_video(slug, keyword=keyword, video_id=video_id)
+            except Exception as exc:
+                logger.debug(f"Could not mark idea produced: {exc}")
 
         # ── 8. Google Drive full backup + Sheets sync + rank audit ─────────────
         try:
@@ -324,10 +301,19 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    count = min(args.count, MAX_UPLOADS_PER_DAY, 5)
+    count = max(1, min(args.count, MAX_UPLOADS_PER_DAY, 5))
     dry_run: bool = args.dry_run
 
     logger.info(f"Master pipeline starting  count={count}  dry_run={dry_run}")
+
+    # One run at a time, no matter which scheduler started it.
+    import runcontrol
+    if not runcontrol.acquire_run_lock():
+        logger.warning(f"Another pipeline run is in progress (PID {runcontrol.lock_holder()}) — exiting.")
+        sys.exit(0)
+    import atexit
+    atexit.register(runcontrol.release_run_lock)
+    runcontrol.clear_stop()   # a stale STOP from an earlier run must not cancel this one
 
     # ── Keyword selection: queue first, then research ─────────────────────────
     # v3: the Viral Score Engine (recommend.py) only ever runs as a side
@@ -341,19 +327,31 @@ def main() -> None:
     # (below _QUEUE_REFILL_THRESHOLD, not just empty), so the queue gets
     # topped up with freshly-scored ideas well before fully draining —
     # keeping the intelligence layer continuously fed instead of dormant.
+    # Keywords are only *peeked* here — they leave the queue when their video
+    # is produced (complete_keyword) and are re-queued with an attempt count
+    # when a run fails (record_failure). Previously they were popped before
+    # the pipeline ran, so any failure lost the topic for good.
     try:
-        from keywords_queue import load_queue, pop_keywords
+        from keywords_queue import add_keywords, load_queue, peek_keywords
 
         queued = load_queue()
         if len(queued) >= count and len(queued) >= _QUEUE_REFILL_THRESHOLD:
-            keywords = pop_keywords(count)
-            logger.info(f"Using {count} keyword(s) from queue ({len(queued)} left, above refill threshold): {keywords}")
+            keywords = peek_keywords(count)
+            logger.info(f"Using {count} keyword(s) from queue ({len(queued)} queued, above refill threshold): {keywords}")
         else:
-            from_queue = pop_keywords(min(len(queued), count))
+            from_queue = peek_keywords(min(len(queued), count))
             needed     = count - len(from_queue)
             from research import get_trending_keywords
-            researched = get_trending_keywords(count=max(5, needed * 2))
+            researched = [k for k in get_trending_keywords(count=max(5, needed * 2))
+                          if k.lower() not in {q.lower() for q in from_queue}]
             keywords   = from_queue + researched[:needed]
+            # Research scores (and marks as used) up to 10 topics but only
+            # `needed` are produced now — queue the rest instead of discarding
+            # topics whose scoring was already paid for.
+            extras = researched[needed:]
+            if extras:
+                n_added = add_keywords(extras, added_by="research")
+                logger.info(f"Queued {n_added} extra researched keyword(s) for later runs: {extras}")
             if from_queue:
                 logger.info(f"Queue supplied: {from_queue}; Viral Score Engine supplied: {researched[:needed]}")
             else:
@@ -379,11 +377,29 @@ def main() -> None:
         pass
 
     # ── Per-keyword pipeline ───────────────────────────────────────────────────
+    from keywords_queue import complete_keyword, record_failure
     successes = 0
     for i, kw in enumerate(keywords[:count]):
+        if runcontrol.stop_requested():
+            logger.warning(f"Stop requested — not starting the remaining {count - i} video(s).")
+            runcontrol.clear_stop()
+            break
         ok = _run_keyword(kw, i, dry_run, publish_times)
+        if ok is None:
+            continue
         if ok:
             successes += 1
+            complete_keyword(kw)
+        else:
+            still_queued = record_failure(kw, "pipeline failed — see log.txt")
+            logger.warning(f"'{kw}' failed; {'re-queued for a later run' if still_queued else 'dropped after repeated failures'}")
+
+    if not dry_run:
+        try:
+            from upload import post_publish_tasks
+            post_publish_tasks()
+        except Exception as exc:
+            logger.debug(f"Post-publish tasks skipped: {exc}")
 
     logger.info(f"\nPipeline complete: {successes}/{count} video(s) succeeded.")
     if successes < count:

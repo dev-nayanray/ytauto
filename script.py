@@ -6,6 +6,8 @@ these before TTS so they never appear in the narration.
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 from pathlib import Path
 
@@ -432,6 +434,13 @@ def generate_script(keyword: str, output_path: Path) -> str:
     # ── Stage 1: outline (information hierarchy + curiosity loops + scenes) ──
     outline = build_outline(keyword, slug=slug)
     outline_block = _outline_to_block(outline)
+    if outline:
+        # Kept for seo.py: real chapter titles come from the outline sections.
+        try:
+            _atomic_write_text(output_path.parent / "outline.json",
+                               json.dumps(outline, indent=2, ensure_ascii=False))
+        except Exception:
+            pass
 
     # ── Hook Optimizer (staged separately in hooks.py) ────────────────────────
     hook_section = _HOOK_SECTION_FORMULA.format(minutes=TARGET_WORD_COUNT // 150)
@@ -463,7 +472,7 @@ def generate_script(keyword: str, output_path: Path) -> str:
                         + "; ".join(f"[{f.get('confidence')}] {f.get('claim')}" for f in flags))
         try:
             fact_check_path = output_path.parent / "fact_check.json"
-            fact_check_path.write_text(json.dumps(flags, indent=2, ensure_ascii=False), encoding="utf-8")
+            _atomic_write_text(fact_check_path, json.dumps(flags, indent=2, ensure_ascii=False))
         except Exception:
             pass
 

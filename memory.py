@@ -41,6 +41,11 @@ def _remember(ref_type: str, ref_id: str, text: str) -> None:
         return
     try:
         vector = emb.embed(text)
+        # embed() returns a zero vector when the model is unavailable —
+        # storing it would pollute semantic recall with "matches nothing" rows.
+        if not vector.any():
+            logger.debug(f"memory: skipping zero-vector embedding for {ref_type}:{ref_id}")
+            return
         blob = emb.to_blob(vector)
         db.store_embedding(ref_type, ref_id, text, blob)
     except Exception as exc:

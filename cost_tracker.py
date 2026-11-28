@@ -1,11 +1,15 @@
 """
 API cost tracker for ytauto.
 
-Logs every Anthropic API call (tokens + USD) to cost_log.json.
-Call log_usage() immediately after each client.messages.create().
+Logs every Anthropic API call (tokens + USD) to the SQLite `cost_log` table
+(data/ytauto.db). An existing cost_log.json is imported once, then renamed to
+cost_log.json.migrated. Call log_usage() immediately after each
+client.messages.create().
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,19 +34,63 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
 }
 
 
-def _load() -> list[dict]:
+_COLS = ("id", "timestamp", "slug", "keyword", "stage", "model",
+         "input_tokens", "output_tokens", "cost_usd", "run_id", "estimated")
+_migrated = False
+
+
+def _insert_entries(entries: list[dict]) -> None:
+    import db
+    rows = [(
+        e.get("id") or str(uuid.uuid4()), e["timestamp"], e.get("slug") or "",
+        e.get("keyword") or "", e["stage"], e["model"], int(e.get("input_tokens", 0)),
+        int(e.get("output_tokens", 0)), float(e.get("cost_usd", 0.0)),
+        e.get("run_id") or "", 1 if e.get("estimated") else 0,
+    ) for e in entries]
+    with db.get_conn() as conn:
+        conn.executemany(
+            f"INSERT OR IGNORE INTO cost_log ({','.join(_COLS)}) VALUES ({','.join('?' * len(_COLS))})",
+            rows,
+        )
+
+
+def _migrate_json_once() -> None:
+    """Import the legacy cost_log.json into SQLite exactly once."""
+    global _migrated
+    if _migrated:
+        return
+    _migrated = True
     if not COST_LOG_FILE.exists():
-        return []
+        return
     try:
-        return json.loads(COST_LOG_FILE.read_text(encoding="utf-8"))
-    except Exception:
+        entries = json.loads(COST_LOG_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        # Never silently drop history: leave the file in place for a human.
+        logger.error(f"cost_log.json is unreadable ({exc}) — not migrated, please inspect it")
+        return
+    try:
+        _insert_entries([e for e in entries if isinstance(e, dict) and "timestamp" in e])
+        COST_LOG_FILE.rename(COST_LOG_FILE.with_suffix(".json.migrated"))
+        logger.info(f"Migrated {len(entries)} cost entries from cost_log.json into SQLite")
+    except Exception as exc:
+        logger.error(f"cost_log.json migration failed: {exc}")
+
+
+def _load() -> list[dict]:
+    import db
+    _migrate_json_once()
+    try:
+        with db.get_conn() as conn:
+            rows = conn.execute(f"SELECT {','.join(_COLS)} FROM cost_log ORDER BY timestamp").fetchall()
+    except Exception as exc:
+        logger.warning(f"cost_log read failed: {exc}")
         return []
-
-
-def _save(entries: list[dict]) -> None:
-    COST_LOG_FILE.write_text(
-        json.dumps(entries, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    out = []
+    for r in rows:
+        e = dict(r)
+        e["estimated"] = bool(e["estimated"])
+        out.append(e)
+    return out
 
 
 def compute_cost(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -61,8 +109,8 @@ def log_usage(
 ) -> float:
     """Append one API call entry. Returns cost in USD."""
     cost = compute_cost(model, input_tokens, output_tokens)
-    entries = _load()
-    entries.append({
+    _migrate_json_once()
+    _insert_entries([{
         "id":            str(uuid.uuid4()),
         "timestamp":     datetime.utcnow().isoformat(),
         "slug":          slug,
@@ -73,8 +121,7 @@ def log_usage(
         "output_tokens": output_tokens,
         "cost_usd":      round(cost, 6),
         "run_id":        run_id,
-    })
-    _save(entries)
+    }])
     logger.info(
         f"API cost: {stage} ${cost:.4f} "
         f"({input_tokens:,}in / {output_tokens:,}out) slug={slug or '—'}"
@@ -112,7 +159,7 @@ def _load_health() -> dict:
 
 
 def _save_health(state: dict) -> None:
-    _HEALTH_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    _atomic_write_text(_HEALTH_FILE, json.dumps(state, indent=2))
 
 
 def record_anthropic_failure(error: object) -> None:
@@ -144,7 +191,7 @@ def record_anthropic_failure(error: object) -> None:
             import telegram_bot as _tg
             _tg.send(
                 "🛑 <b>Anthropic API is not usable right now</b>\n"
-                f"{str(error)[:200]}\n\n"
+                f"{_tg.esc(str(error)[:200])}\n\n"
                 "Every AI engine (script, titles, hooks, thumbnails, competitor "
                 "analysis) will keep failing and falling back to defaults until "
                 "this is fixed. Check console.anthropic.com → Plans & Billing.\n\n"
@@ -416,8 +463,7 @@ def backfill_from_outputs(output_dir: Path, model: str = "claude-sonnet-4-6") ->
                 pass
 
     if new_entries:
-        existing.extend(new_entries)
-        _save(existing)
+        _insert_entries(new_entries)
         logger.info(f"Backfill: inserted {len(new_entries)} estimated cost entries")
 
     return len(new_entries)

@@ -47,6 +47,7 @@ DATA_DIR = _BASE / "data"
 DB_PATH = DATA_DIR / "ytauto.db"
 
 _lock = threading.Lock()   # sqlite3 connections aren't thread-safe to share
+_schema_ready: set[str] = set()   # DB paths whose schema was ensured this process
 
 
 def _now() -> str:
@@ -77,6 +78,11 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        if str(DB_PATH) not in _schema_ready:
+            # Every process (master.py, dashboard, tests) gets the full schema
+            # on first use, even if it never called init_db().
+            conn.executescript(_SCHEMA)
+            _schema_ready.add(str(DB_PATH))
         try:
             yield conn
             conn.commit()
@@ -243,6 +249,41 @@ CREATE TABLE IF NOT EXISTS audience_insights (
     created_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audience_insights_slug ON audience_insights(slug);
+
+-- ── Former JSON files (Phase 2 of the audit) ────────────────────────────────
+-- cost_log.json, keywords_queue.json and used_keywords.json were rewritten in
+-- full by several processes at once (dashboard, master.py subprocess,
+-- threads) — entries were lost, and a corrupt file read back as [] wiped the
+-- whole cost history (resetting the monthly budget breaker to $0).
+CREATE TABLE IF NOT EXISTS cost_log (
+    id            TEXT PRIMARY KEY,
+    timestamp     TEXT NOT NULL,
+    slug          TEXT NOT NULL DEFAULT '',
+    keyword       TEXT NOT NULL DEFAULT '',
+    stage         TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd      REAL NOT NULL DEFAULT 0,
+    run_id        TEXT NOT NULL DEFAULT '',
+    estimated     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cost_log_ts ON cost_log(timestamp);
+
+CREATE TABLE IF NOT EXISTS keyword_queue (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    keyword    TEXT NOT NULL,
+    keyword_lc TEXT NOT NULL UNIQUE,
+    added_at   TEXT NOT NULL,
+    added_by   TEXT NOT NULL DEFAULT 'user',
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS used_keywords (
+    keyword_lc TEXT PRIMARY KEY,
+    used_on    TEXT NOT NULL
+);
 """
 
 
@@ -731,3 +772,16 @@ def get_full_context(slug: str, keyword: str) -> dict:
 # Initialise on import so every module that does `import db` gets a ready DB
 # without needing to remember to call init_db() explicitly.
 init_db()
+
+
+# ── Ideas lifecycle ────────────────────────────────────────────────────────────
+
+def mark_idea_produced(keyword: str) -> int:
+    """Flag every open idea for *keyword* as produced. Returns rows updated."""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE ideas SET status='produced', updated_at=? "
+            "WHERE lower(trim(keyword))=lower(trim(?)) AND status IN ('queued','review','candidate')",
+            (_now(), keyword),
+        )
+        return cur.rowcount
