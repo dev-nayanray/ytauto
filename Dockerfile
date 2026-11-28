@@ -54,6 +54,10 @@ RUN chmod +x /docker-entrypoint.sh
 
 EXPOSE 8000
 
+# Liveness probe — /healthz is the one unauthenticated route.
+HEALTHCHECK --interval=60s --timeout=5s --start-period=60s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/healthz || exit 1
+
 ENTRYPOINT ["/docker-entrypoint.sh"]
 CMD ["uvicorn", "dashboard:app", \
      "--host", "0.0.0.0", \

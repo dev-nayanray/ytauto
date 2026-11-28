@@ -1243,7 +1243,16 @@
               <div class="flex justify-between text-xs">
                 <span style="color:var(--text-3);">Queue</span>
                 <span class="font-semibold" style="color:var(--text-1);"
-                      x-text="(queue?.filter(k=>k.status==='pending')?.length||0)+' pending'"></span>
+                      x-text="(keywordQueue?.length||0)+' queued'"></span>
+              </div>
+              <div class="flex justify-between text-xs">
+                <span style="color:var(--text-3);">YouTube API quota</span>
+                <span class="font-semibold"
+                      :style="sysInfo?.youtube_quota?.exhausted ? 'color:#f87171;' : 'color:var(--text-2);'"
+                      x-text="sysInfo?.youtube_quota
+                               ? (sysInfo.youtube_quota.exhausted ? 'exhausted — resets midnight PT'
+                                  : '~' + sysInfo.youtube_quota.units_used_estimate + ' / 10,000 units')
+                               : '—'"></span>
               </div>
               <div class="flex justify-between text-xs">
                 <span style="color:var(--text-3);">Disk free</span>

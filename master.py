@@ -306,6 +306,14 @@ def main() -> None:
 
     logger.info(f"Master pipeline starting  count={count}  dry_run={dry_run}")
 
+    from config import validate_config
+    problems = validate_config(for_pipeline=True)
+    for level, msg in problems:
+        (logger.error if level == "error" else logger.warning)(f"Config: {msg}")
+    if any(level == "error" for level, _ in problems):
+        logger.critical("Fix the configuration errors above (.env / channel settings) — not starting.")
+        sys.exit(2)
+
     # One run at a time, no matter which scheduler started it.
     import runcontrol
     if not runcontrol.acquire_run_lock():
@@ -314,6 +322,20 @@ def main() -> None:
     import atexit
     atexit.register(runcontrol.release_run_lock)
     runcontrol.clear_stop()   # a stale STOP from an earlier run must not cancel this one
+
+    # Don't produce anything while the LLM engines can't work. The alert is
+    # sent by cost_tracker at most once per 12 h, not on every run.
+    from cost_tracker import anthropic_preflight
+    llm_ok, llm_reason = anthropic_preflight()
+    if not llm_ok:
+        logger.critical(f"Not producing videos: {llm_reason}")
+        if "not set" in llm_reason:
+            try:
+                import telegram_bot as _tg
+                _tg.send(f"🛑 <b>Pipeline not started</b>\n{_tg.esc(llm_reason)}")
+            except Exception:
+                pass
+        sys.exit(2)
 
     # ── Keyword selection: queue first, then research ─────────────────────────
     # v3: the Viral Score Engine (recommend.py) only ever runs as a side

@@ -12,6 +12,24 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+_CONFIG_PROBLEMS: list[tuple[str, str]] = []   # (level, message) found while parsing
+
+
+def _int_env(name: str, default: int, lo: int, hi: int) -> int:
+    """Integer env var with bounds — a typo no longer crashes every import with ValueError."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        _CONFIG_PROBLEMS.append(("error", f"{name}={raw!r} is not a whole number — using {default}"))
+        return default
+    if not lo <= val <= hi:
+        _CONFIG_PROBLEMS.append(("error", f"{name}={val} is outside {lo}–{hi} — using {default}"))
+        return default
+    return val
+
 
 # ── FFmpeg resolver ────────────────────────────────────────────────────────────
 def _find_exe(name: str) -> str:
@@ -122,7 +140,7 @@ CLIPS_PER_KEYWORD: int = 12
 # 20%-retention 10-minute video on every metric YouTube's algorithm rewards).
 # Override with TARGET_VIDEO_MINUTES in .env once real watch-time data
 # justifies going longer again.
-TARGET_VIDEO_MINUTES: int = int(os.environ.get("TARGET_VIDEO_MINUTES", "6"))
+TARGET_VIDEO_MINUTES: int = _int_env("TARGET_VIDEO_MINUTES", 6, 1, 60)
 WORDS_PER_MINUTE: int = 150
 TARGET_WORD_COUNT: int = WORDS_PER_MINUTE * TARGET_VIDEO_MINUTES  # ≈ 900 at the new default
 
@@ -132,7 +150,7 @@ TARGET_WORD_COUNT: int = WORDS_PER_MINUTE * TARGET_VIDEO_MINUTES  # ≈ 900 at t
 # quality classifiers are tuned to suppress on a new/small channel (v2
 # audit root cause #8). Override with MAX_UPLOADS_PER_DAY in .env once the
 # channel has enough history to justify a faster cadence.
-MAX_UPLOADS_PER_DAY: int = int(os.environ.get("MAX_UPLOADS_PER_DAY", "1"))
+MAX_UPLOADS_PER_DAY: int = _int_env("MAX_UPLOADS_PER_DAY", 1, 1, 20)
 YOUTUBE_CATEGORY_ID: str = "28"   # Science & Technology
 # "public" | "private" | "unlisted" | "scheduled" (default — private now,
 # automatically flips public at the computed publish_at time via YouTube's
@@ -150,8 +168,70 @@ TELEGRAM_CHAT_ID:   str = os.environ.get("TELEGRAM_CHAT_ID", "")
 # ── Google Sheets ──────────────────────────────────────────────────────────────
 GOOGLE_SHEET_ID: str = os.environ.get("GOOGLE_SHEET_ID", "")
 
+# ── Validation ─────────────────────────────────────────────────────────────────
+
+_VALID_PRIVACY = {"scheduled", "public", "private", "unlisted"}
+
+
+def validate_config(for_pipeline: bool = True) -> list[tuple[str, str]]:
+    """
+    Check the configuration once at startup. Returns [(level, message)],
+    level "error" (the pipeline can't work) or "warning" (a feature is off).
+    master.py refuses to start on errors; the dashboard shows all of them on
+    /api/health instead of failing halfway through a run.
+    """
+    import re as _re
+    problems = list(_CONFIG_PROBLEMS)
+    need = "error" if for_pipeline else "warning"
+    if not ANTHROPIC_API_KEY:
+        problems.append((need, "ANTHROPIC_API_KEY is not set — scripts, titles and SEO can't be generated"))
+    if not PEXELS_API_KEY:
+        problems.append((need, "PEXELS_API_KEY is not set — no stock footage can be downloaded"))
+    if YOUTUBE_PRIVACY not in _VALID_PRIVACY:
+        problems.append(("error", f"YOUTUBE_PRIVACY={YOUTUBE_PRIVACY!r} must be one of {sorted(_VALID_PRIVACY)}"))
+    if not _re.fullmatch(r"[+-]\d{1,3}%", TTS_RATE):
+        problems.append(("error", f"TTS_RATE={TTS_RATE!r} must look like +6% or -10%"))
+    if not _re.fullmatch(r"[+-]\d{1,3}Hz", TTS_PITCH):
+        problems.append(("error", f"TTS_PITCH={TTS_PITCH!r} must look like +0Hz"))
+    if not YOUTUBE_CLIENT_SECRETS.exists() and not YOUTUBE_TOKEN_FILE.exists():
+        problems.append(("warning", f"{YOUTUBE_CLIENT_SECRETS.name} and token.json are missing — uploads will fail"))
+    if not YOUTUBE_API_KEY:
+        problems.append(("warning", "YOUTUBE_API_KEY is not set — research/competitor scans use fallbacks"))
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        problems.append(("warning", "Telegram is not configured — no alerts will be sent"))
+    token = os.environ.get("DASHBOARD_TOKEN", "")
+    if token and len(token) < 16:
+        problems.append(("warning", "DASHBOARD_TOKEN is shorter than 16 characters — use a long random value"))
+    if shutil.which(FFMPEG_EXE) is None and not Path(FFMPEG_EXE).exists():
+        problems.append((need, "ffmpeg was not found on PATH — videos can't be assembled"))
+    try:
+        import channel_settings
+        budget = float(channel_settings.get("monthly_budget_usd", 50.0) or 0)
+        if budget <= 0:
+            problems.append(("error", "monthly_budget_usd must be greater than 0"))
+    except Exception:
+        pass
+    return problems
+
+
 # ── Logging ────────────────────────────────────────────────────────────────────
 LOG_FILE: Path = BASE_DIR / "log.txt"
+
+
+class _JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        import json as _json
+        out = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        if record.exc_info:
+            out["exc"] = self.formatException(record.exc_info)
+        elif record.exc_text:
+            out["exc"] = record.exc_text
+        return _json.dumps(out, ensure_ascii=False)
 
 
 def setup_logging() -> None:
@@ -171,6 +251,10 @@ def setup_logging() -> None:
         RotatingFileHandler(str(LOG_FILE), maxBytes=5_000_000, backupCount=3, encoding="utf-8"),
     ]
     redactor = RedactingFilter()
+    # LOG_FORMAT=json → one JSON object per line in log.txt (easy to grep /
+    # ship to a log service); the console stays human-readable.
+    if os.environ.get("LOG_FORMAT", "").lower() == "json":
+        handlers[1].setFormatter(_JsonFormatter())
     for h in handlers:
         h.addFilter(redactor)
     logging.basicConfig(

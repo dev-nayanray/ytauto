@@ -280,6 +280,14 @@ CREATE TABLE IF NOT EXISTS keyword_queue (
     last_error TEXT
 );
 
+-- App-managed state documents (goals, milestones, agent memory, caches,
+-- health flags). One JSON document per name; see state_store.py.
+CREATE TABLE IF NOT EXISTS kv_state (
+    name       TEXT PRIMARY KEY,
+    data       TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS used_keywords (
     keyword_lc TEXT PRIMARY KEY,
     used_on    TEXT NOT NULL
