@@ -444,6 +444,15 @@ faked (Anthropic, edge-tts, Whisper, Pexels, YouTube). It needs `ffmpeg` on
 PATH (skipped otherwise) and takes about a minute. Run it alone with
 `python -m pytest tests/test_e2e_pipeline.py -q`.
 
+`tests/test_e2e_flows.py` covers the other paths the same way: a weak video
+held by the Quality Gate and uploaded only after approval, a failed stage
+that re-queues the keyword and resumes from cache on the next run, the daily
+cap moving the next video to the next free day, and a vertical Short
+scheduled after its video.
+
+All end-to-end tests carry the `e2e` marker — for a quick run (a few
+seconds) skip them: `python -m pytest -m "not e2e" -q`.
+
 ## Folder structure
 
 ```
