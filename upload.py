@@ -368,20 +368,30 @@ def _get_or_create_playlist(youtube, title: str) -> Optional[str]:
 def assign_to_playlist(youtube, video_id: str, keyword: str) -> Optional[str]:
     """Adds *video_id* to the playlist matching its content pillar. Returns the playlist title, or None."""
     pillar = _classify_pillar(keyword)
-    playlist_id = _get_or_create_playlist(youtube, pillar)
-    if not playlist_id:
-        return None
-    try:
-        youtube.playlistItems().insert(
-            part="snippet",
-            body={"snippet": {"playlistId": playlist_id,
-                               "resourceId": {"kind": "youtube#video", "videoId": video_id}}},
-        ).execute()
-        logger.info(f"Added video {video_id} to playlist '{pillar}'")
-        return pillar
-    except Exception as exc:
-        logger.warning(f"Could not add video {video_id} to playlist '{pillar}': {exc}")
-        return None
+    for attempt in range(2):
+        playlist_id = _get_or_create_playlist(youtube, pillar)
+        if not playlist_id:
+            return None
+        try:
+            youtube.playlistItems().insert(
+                part="snippet",
+                body={"snippet": {"playlistId": playlist_id,
+                                   "resourceId": {"kind": "youtube#video", "videoId": video_id}}},
+            ).execute()
+            logger.info(f"Added video {video_id} to playlist '{pillar}'")
+            return pillar
+        except Exception as exc:
+            # A playlist deleted in Studio leaves a stale cached ID: drop it
+            # and create a fresh playlist once.
+            if attempt == 0 and ("playlistNotFound" in str(exc) or "404" in str(exc)):
+                cache = _load_playlist_cache()
+                cache.pop(pillar, None)
+                _save_playlist_cache(cache)
+                logger.info(f"Cached playlist for '{pillar}' no longer exists — recreating")
+                continue
+            logger.warning(f"Could not add video {video_id} to playlist '{pillar}': {exc}")
+            return None
+    return None
 
 
 # ── Engagement comment (pinning is Studio-UI-only — see module docstring) ───────
@@ -553,6 +563,56 @@ def upload_video(
         except Exception as exc:
             logger.warning(f"Engagement comment failed (non-fatal): {exc}")
     return video_id
+
+
+def post_publish_tasks(max_videos: int = 10) -> int:
+    """
+    Post the engagement comment on videos that have gone public since upload.
+
+    Scheduled uploads stay private until publish_at, and YouTube rejects
+    comments on private videos — so the comment that upload_video() used to
+    attempt immediately failed every time. This runs periodically (dashboard
+    milestone loop, end of each master.py run) and posts it once the video
+    is live. Each video gets at most 3 attempts. Returns comments posted.
+    """
+    if not OUTPUT_DIR.exists():
+        return 0
+    now = datetime.now(timezone.utc)
+    due: list[Path] = []
+    for d in OUTPUT_DIR.iterdir():
+        if not d.is_dir() or not (d / "uploaded.txt").exists():
+            continue
+        if (d / "engagement_comment.txt").exists():
+            continue
+        attempts_file = d / "engagement_comment_attempts.txt"
+        attempts = int(attempts_file.read_text() or 0) if attempts_file.exists() else 0
+        if attempts >= 3:
+            continue
+        try:
+            publish_at = datetime.fromisoformat((d / "publish_at.txt").read_text(encoding="utf-8").strip())
+        except Exception:
+            continue
+        if publish_at.astimezone(timezone.utc) <= now:
+            due.append(d)
+    if not due:
+        return 0
+
+    youtube = get_youtube_service()
+    posted = 0
+    for d in due[:max_videos]:
+        video_id = (d / "uploaded.txt").read_text(encoding="utf-8").strip()
+        try:
+            seo = json.loads((d / "seo.json").read_text(encoding="utf-8"))
+        except Exception:
+            seo = {}
+        if post_engagement_comment(youtube, video_id, seo):
+            (d / "engagement_comment.txt").write_text(video_id, encoding="utf-8")
+            posted += 1
+        else:
+            attempts_file = d / "engagement_comment_attempts.txt"
+            n = int(attempts_file.read_text() or 0) + 1 if attempts_file.exists() else 1
+            attempts_file.write_text(str(n), encoding="utf-8")
+    return posted
 
 
 _RETRIABLE_STATUS = {500, 502, 503, 504}

@@ -275,7 +275,8 @@ def _score_youtube_opportunity(keyword: str) -> float:
     - Result count (low = less competition)
     Returns 0-100 opportunity score.
     """
-    if not YOUTUBE_API_KEY:
+    import yt_quota
+    if not YOUTUBE_API_KEY or yt_quota.is_exhausted():
         return 50.0
     try:
         from googleapiclient.discovery import build
@@ -286,6 +287,7 @@ def _score_youtube_opportunity(keyword: str) -> float:
             publishedAfter=(datetime.datetime.utcnow() -
                             datetime.timedelta(days=180)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         ).execute()
+        yt_quota.record(101)
         items = resp.get("items", [])
         total_results = int(resp.get("pageInfo", {}).get("totalResults", 0))
         if not items:
@@ -307,6 +309,7 @@ def _score_youtube_opportunity(keyword: str) -> float:
         competition_score = max(0, 50 - total_results / 5000)  # caps at 250k results
         return round(demand_score + competition_score, 1)
     except Exception as exc:
+        yt_quota.note_error(exc)
         logger.debug(f"YT opportunity score failed for '{keyword}': {exc}")
         return 50.0
 
@@ -316,7 +319,8 @@ def _fetch_youtube_search_ideas(seeds: list[str]) -> list[tuple[str, float]]:
     For each seed, search recent YouTube videos and extract high-performing
     title patterns as keyword ideas. Recent high-view = proven trend.
     """
-    if not YOUTUBE_API_KEY:
+    import yt_quota
+    if not YOUTUBE_API_KEY or yt_quota.is_exhausted():
         return []
     results: list[tuple[str, float]] = []
     try:
@@ -324,12 +328,15 @@ def _fetch_youtube_search_ideas(seeds: list[str]) -> list[tuple[str, float]]:
         yt        = build("youtube", "v3", developerKey=YOUTUBE_API_KEY)
         cutoff    = (datetime.datetime.utcnow() - datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for seed in seeds[:8]:
+            if yt_quota.is_exhausted():
+                break
             try:
                 resp = yt.search().list(
                     q=seed, part="id,snippet", type="video",
                     order="viewCount", maxResults=8,
                     publishedAfter=cutoff,
                 ).execute()
+                yt_quota.record(101)
                 vid_ids = [i["id"]["videoId"] for i in resp.get("items", [])
                            if i["id"].get("videoId")]
                 if not vid_ids:
@@ -349,6 +356,7 @@ def _fetch_youtube_search_ideas(seeds: list[str]) -> list[tuple[str, float]]:
                         results.append((clean, round(score, 1)))
                 time.sleep(0.3)
             except Exception as exc:
+                yt_quota.note_error(exc)
                 logger.debug(f"YT search ideas for '{seed}': {exc}")
     except Exception as exc:
         logger.warning(f"YouTube search ideas failed: {exc}")
@@ -692,7 +700,8 @@ def get_trending_keywords(count: int = 5) -> list[str]:
 
 
 def _youtube_result_count(keyword: str) -> Optional[int]:
-    if not YOUTUBE_API_KEY:
+    import yt_quota
+    if not YOUTUBE_API_KEY or yt_quota.is_exhausted():
         return None
     try:
         from googleapiclient.discovery import build
@@ -700,7 +709,9 @@ def _youtube_result_count(keyword: str) -> Optional[int]:
         resp = yt.search().list(
             q=keyword, part="id", type="video", maxResults=1
         ).execute()
+        yt_quota.record(100)
         return int(resp.get("pageInfo", {}).get("totalResults", 0))
     except Exception as exc:
+        yt_quota.note_error(exc)
         logger.warning(f"YT result count failed for '{keyword}': {exc}")
         return None

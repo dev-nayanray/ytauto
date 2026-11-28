@@ -54,7 +54,7 @@ def _get(method: str, **kwargs) -> dict:
         r = requests.get(f"{_BASE}/{method}", timeout=35, **kwargs)
         return r.json() if r.ok else {}
     except Exception as exc:
-        logger.debug(f"Telegram GET {method}: {exc}")
+        logger.debug(f"Telegram GET {method}: {type(exc).__name__}")
         return {}
 
 
@@ -63,9 +63,15 @@ def _post(method: str, **kwargs) -> dict:
         return {}
     try:
         r = requests.post(f"{_BASE}/{method}", timeout=10, **kwargs)
+        if not r.ok and r.status_code == 400 and "parse entities" in r.text:
+            # Unescaped '<'/'&' in a keyword, title or error — resend as plain text.
+            from telegram_bot import _as_plain_text
+            retry = _as_plain_text(kwargs)
+            if retry is not None:
+                r = requests.post(f"{_BASE}/{method}", timeout=10, **retry)
         return r.json() if r.ok else {}
     except Exception as exc:
-        logger.debug(f"Telegram POST {method}: {exc}")
+        logger.debug(f"Telegram POST {method}: {type(exc).__name__}")
         return {}
 
 
