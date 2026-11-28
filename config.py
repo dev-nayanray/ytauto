@@ -131,14 +131,33 @@ LOG_FILE: Path = BASE_DIR / "log.txt"
 
 
 def setup_logging() -> None:
-    """Configure root logger to write to both console and log.txt."""
+    """Configure root logger to write to both console and log.txt.
+
+    Every handler gets a RedactingFilter so API keys / tokens embedded in
+    third-party error messages (e.g. googleapiclient's HttpError, which
+    includes the full request URL with ``key=``) are masked before they
+    reach the console or log.txt.
+    """
+    from security import RedactingFilter
+    from logging.handlers import RotatingFileHandler
+
+    handlers: list[logging.Handler] = [
+        logging.StreamHandler(),
+        # Rotate at 5 MB, keep 3 old files — log.txt previously grew unbounded.
+        RotatingFileHandler(str(LOG_FILE), maxBytes=5_000_000, backupCount=3, encoding="utf-8"),
+    ]
+    redactor = RedactingFilter()
+    for h in handlers:
+        h.addFilter(redactor)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        handlers=[
-            logging.StreamHandler(),
-            logging.FileHandler(str(LOG_FILE), encoding="utf-8"),
-        ],
+        handlers=handlers,
     )
+    # basicConfig is a no-op if the root logger was already configured
+    # (e.g. by uvicorn) — make sure the redactor still sits on every handler.
+    for h in logging.getLogger().handlers:
+        if not any(isinstance(f, RedactingFilter) for f in h.filters):
+            h.addFilter(redactor)
     # Suppress verbose googleapiclient cache warning (harmless, just noisy)
     logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)

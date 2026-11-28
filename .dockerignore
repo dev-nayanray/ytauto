@@ -36,3 +36,19 @@ Thumbs.db
 # ── Git ────────────────────────────────────────────────────────────────────────
 .git/
 .gitignore
+
+# ── Runtime state & logs (never bake into the image) ───────────────────────────
+log.txt
+log.txt.*
+data/
+agent_memory.json
+agent_settings.json
+anthropic_health.json
+channel_settings.json
+cost_log.json
+goals.json
+keywords_queue.json
+milestones.json
+playlist_cache.json
+schedule.json
+used_keywords.json

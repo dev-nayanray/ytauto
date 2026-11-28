@@ -285,6 +285,25 @@ The Competitors section starts empty on purpose — competitor tracking is a
 human-curated list (add a channel by `@handle`, URL, or channel ID), not an
 auto-discovered one, so nothing scans until you decide who to track.
 
+### Dashboard security
+
+Every route (API, `/output` files, the `/ws` websocket) goes through
+`security.DashboardAuthMiddleware`:
+
+- **`DASHBOARD_TOKEN` unset** (default) — only `127.0.0.1` / `::1` can
+  connect. Fine for running on your own PC.
+- **`DASHBOARD_TOKEN` set** — required on every request. Open
+  `http://<host>:8000/?token=<value>` once; an HTTP-only cookie keeps you
+  signed in for 30 days. Scripts can send `Authorization: Bearer <value>`.
+  **Always set this for Docker / VPS deployments** — the container binds
+  `0.0.0.0` and refuses all non-loopback traffic without it.
+
+Logs pass through `security.RedactingFilter`, which masks API keys and
+tokens (Google `key=`, `sk-ant-…`, Telegram bot tokens, OAuth tokens), and
+`log.txt` rotates at 5 MB. Runtime state (`data/`, `*.json` state files,
+logs) is git-ignored — starter copies of the settings files live in
+`examples/`.
+
 ---
 
 ## Telegram bot
