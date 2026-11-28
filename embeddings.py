@@ -46,33 +46,48 @@ def _get_model():
     return _model
 
 
+_unavailable: str | None = None   # set once the model can't be loaded at all
+
+
+def _note_failure(exc: Exception, what: str) -> None:
+    """Log a missing model / package ONCE per process (it used to warn on every call)."""
+    global _unavailable
+    if isinstance(exc, ImportError):
+        if _unavailable is None:
+            _unavailable = str(exc)
+            logger.warning(f"Semantic memory disabled — embedding model unavailable ({exc}). "
+                           f"Install sentence-transformers to enable it.")
+        return
+    logger.warning(f"{what} failed, returning zero vector(s): {exc}")
+
+
 def embed(text: str) -> np.ndarray:
     """
     Return a 384-dim float32 embedding for *text*. Never raises — returns a
     zero vector on failure (model unavailable, empty text) so callers can
     treat it as "no match" rather than crash the calling pipeline stage.
     """
-    if not text or not text.strip():
+    if not text or not text.strip() or _unavailable:
         return np.zeros(EMBEDDING_DIM, dtype=np.float32)
     try:
         model = _get_model()
         vec = model.encode(text, convert_to_numpy=True, show_progress_bar=False)
         return vec.astype(np.float32)
     except Exception as exc:
-        logger.warning(f"Embedding failed, returning zero vector: {exc}")
+        _note_failure(exc, "Embedding")
         return np.zeros(EMBEDDING_DIM, dtype=np.float32)
 
 
 def embed_batch(texts: list[str]) -> np.ndarray:
     """Batch version — much faster than calling embed() per item in a loop."""
-    if not texts:
-        return np.zeros((0, EMBEDDING_DIM), dtype=np.float32)
+    if not texts or _unavailable:
+        return np.zeros((len(texts or []), EMBEDDING_DIM), dtype=np.float32)
     try:
         model = _get_model()
         vecs = model.encode(texts, convert_to_numpy=True, show_progress_bar=False)
         return vecs.astype(np.float32)
     except Exception as exc:
-        logger.warning(f"Batch embedding failed, returning zero vectors: {exc}")
+        _note_failure(exc, "Batch embedding")
         return np.zeros((len(texts), EMBEDDING_DIM), dtype=np.float32)
 
 

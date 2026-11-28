@@ -75,8 +75,9 @@ def _run_keyword(
     from telegram_bot import (
         notify_stage, notify_video_complete, notify_error,
     )
-    from sheets import sync_video
-    from channel_optimizer import run_full_audit
+    # sheets / channel_optimizer / gdrive are optional integrations: imported
+    # inside their own try block below so a broken or missing Google client
+    # can never stop the video itself from being produced.
 
     slug = _slugify(keyword)
     out_dir = OUTPUT_DIR / slug
@@ -283,6 +284,8 @@ def _run_keyword(
         # ── 8. Google Drive full backup + Sheets sync + rank audit ─────────────
         try:
             from gdrive import backup_full_folder
+            from sheets import sync_video
+            from channel_optimizer import run_full_audit
             from telegram_bot import notify_drive_backup
             folder_url = backup_full_folder(out_dir, keyword)
             notify_drive_backup(keyword, folder_url)
@@ -349,8 +352,17 @@ def main() -> None:
         logger.warning(f"Another pipeline run is in progress (PID {runcontrol.lock_holder()}) — exiting.")
         sys.exit(0)
     import atexit
-    atexit.register(runcontrol.release_run_lock)
+    atexit.register(runcontrol.release_run_lock)   # safety net if the process is killed mid-way
     runcontrol.clear_stop()   # a stale STOP from an earlier run must not cancel this one
+    try:
+        _run_locked(count, dry_run)
+    finally:
+        runcontrol.release_run_lock()
+
+
+def _run_locked(count: int, dry_run: bool) -> None:
+    """Everything after the run lock is taken (preflight, keywords, videos)."""
+    import runcontrol
 
     # Don't produce anything while the LLM engines can't work. The alert is
     # sent by cost_tracker at most once per 12 h, not on every run.
