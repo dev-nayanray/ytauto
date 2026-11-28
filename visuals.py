@@ -80,24 +80,37 @@ def download_clips(keyword: str, clips_dir: Path) -> list[Path]:
     return downloaded[:CLIPS_PER_KEYWORD]
 
 
-def _search_pexels(query: str, per_page: int) -> list[dict]:
-    try:
-        resp = requests.get(
-            _SEARCH_URL,
-            headers={"Authorization": PEXELS_API_KEY},
-            params={
-                "query": query,
-                "per_page": per_page,
-                "orientation": "landscape",
-                "size": "medium",
-            },
-            timeout=30,
-        )
-        resp.raise_for_status()
-        return resp.json().get("videos", [])
-    except requests.RequestException as exc:
-        logger.error(f"Pexels search failed for '{query}': {exc}")
-        return []
+def _search_pexels(query: str, per_page: int, _retries: int = 3) -> list[dict]:
+    """Search Pexels; waits and retries on HTTP 429 (200 requests/hour free tier).
+
+    A scene-synced video makes one or two searches per segment (up to ~80),
+    so hitting the rate limit mid-video used to leave whole stretches of the
+    plan without footage.
+    """
+    for attempt in range(_retries + 1):
+        try:
+            resp = requests.get(
+                _SEARCH_URL,
+                headers={"Authorization": PEXELS_API_KEY},
+                params={
+                    "query": query,
+                    "per_page": per_page,
+                    "orientation": "landscape",
+                    "size": "medium",
+                },
+                timeout=30,
+            )
+            if resp.status_code == 429 and attempt < _retries:
+                wait = min(60, int(resp.headers.get("Retry-After", 0) or 0) or 10 * (attempt + 1))
+                logger.warning(f"Pexels rate limit hit — waiting {wait}s before retrying '{query}'")
+                time.sleep(wait)
+                continue
+            resp.raise_for_status()
+            return resp.json().get("videos", [])
+        except requests.RequestException as exc:
+            logger.error(f"Pexels search failed for '{query}': {exc}")
+            return []
+    return []
 
 
 def _best_url(video: dict) -> Optional[str]:

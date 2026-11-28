@@ -111,10 +111,18 @@ def check_uniqueness(script_text: str, exclude_slug: str,
 
 
 def _get_chosen_variant_score(slug: str, kind: str) -> Optional[float]:
-    variants = db.get_variants(slug, kind)
-    chosen = next((v for v in variants if v.get("chosen")), None)
+    """
+    Score of the chosen variant — None when it was never really scored
+    (the engines store a neutral 50 marked {"unscored": true} when the LLM
+    call failed; counting that as a real score let unscored videos pass the
+    MIN_SCORED_SIGNALS check).
+    """
+    variants = [v for v in db.get_variants(slug, kind)
+                if not (v.get("sub_scores") or {}).get("unscored")]
+    all_variants = db.get_variants(slug, kind)
+    chosen = next((v for v in all_variants if v.get("chosen")), None)
     if chosen:
-        return chosen.get("score")
+        return None if (chosen.get("sub_scores") or {}).get("unscored") else chosen.get("score")
     if variants:
         return max(v.get("score", 0) for v in variants)
     return None
