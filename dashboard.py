@@ -7,6 +7,8 @@ Open: http://127.0.0.1:8000
 import asyncio
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 import sys
 from pathlib import Path
@@ -1046,7 +1048,7 @@ async def get_schedule() -> JSONResponse:
 @app.post("/api/schedule")
 async def save_schedule(request: Request) -> JSONResponse:
     data = await request.json()
-    _SCHEDULE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    _atomic_write_text(_SCHEDULE_FILE, json.dumps(data, indent=2))
     return JSONResponse({"status": "saved"})
 
 
@@ -1606,7 +1608,7 @@ def _check_milestones_sync() -> None:
                         except Exception:
                             pass
 
-        _MILESTONE_FILE.write_text(json.dumps(history, indent=2), encoding="utf-8")
+        _atomic_write_text(_MILESTONE_FILE, json.dumps(history, indent=2))
     except Exception as exc:
         logger.debug(f"Milestone check failed: {exc}")
 
@@ -1885,9 +1887,7 @@ def _agent_settings_load() -> dict:
 
 
 def _agent_settings_save(s: dict) -> None:
-    _AGENT_SETTINGS_FILE.write_text(
-        json.dumps(s, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    _atomic_write_text(_AGENT_SETTINGS_FILE, json.dumps(s, indent=2, ensure_ascii=False))
 
 
 async def _agent_auto_learn_loop() -> None:
@@ -2269,7 +2269,9 @@ def _build_review_detail(slug: str) -> dict | None:
     import quality_gate as _qg
 
     held_path = video_dir / "held_for_review.json"
-    keyword = slug.replace("_", " ")
+    # The real keyword (punctuation intact) is stored by the gate/pipeline;
+    # rebuilding it from the slug lost characters and broke the idea lookup.
+    keyword = ((_db.get_video(slug) or {}).get("keyword") or slug.replace("_", " "))
     seo = {}
     seo_path = video_dir / "seo.json"
     if seo_path.exists():
@@ -2304,7 +2306,7 @@ def _build_review_detail(slug: str) -> dict | None:
     else:
         return None
 
-    idea = next((i for i in _db.get_ideas(limit=300)
+    idea = next((i for i in _db.get_ideas(limit=1000)
                  if i.keyword.strip().lower() == keyword.strip().lower()), None)
     title_variants = _db.get_variants(slug, "title")
     thumb_variants = _db.get_variants(slug, "thumbnail")
@@ -2420,7 +2422,7 @@ async def review_reject(slug: str) -> JSONResponse:
         data = json.loads(held_path.read_text(encoding="utf-8"))
         held_path.unlink()
     data["rejected"] = True
-    (video_dir / "rejected.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text((video_dir / "rejected.json"), json.dumps(data, indent=2, ensure_ascii=False))
     try:
         import telegram_bot as _tg
         _tg.send(f"🚫 <b>Rejected from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
@@ -2504,7 +2506,7 @@ def _channel_seo_load() -> dict:
 
 
 def _channel_seo_save(data: dict) -> None:
-    _CHANNEL_SEO_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(_CHANNEL_SEO_FILE, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 @app.get("/api/channel-seo")

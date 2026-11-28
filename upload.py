@@ -35,6 +35,8 @@ real API resources and are implemented below.
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import random
 import re
 import threading
@@ -337,7 +339,7 @@ def _load_playlist_cache() -> dict:
 
 
 def _save_playlist_cache(cache: dict) -> None:
-    _PLAYLIST_CACHE_FILE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    _atomic_write_text(_PLAYLIST_CACHE_FILE, json.dumps(cache, indent=2))
 
 
 def _get_or_create_playlist(youtube, title: str) -> Optional[str]:

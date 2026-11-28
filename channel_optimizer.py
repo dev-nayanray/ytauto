@@ -9,6 +9,8 @@ For each uploaded video:
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -58,7 +60,7 @@ def record_rank(output_dir: Path, keyword: str, rank: int | None) -> None:
         "keyword": keyword,
         "rank":    rank,
     })
-    hist_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
+    _atomic_write_text(hist_path, json.dumps(history, indent=2))
 
 
 def generate_optimization_tips(output_dir: Path) -> list[str]:

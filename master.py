@@ -18,6 +18,8 @@ remaining keywords continue.
 """
 import argparse
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 import sys
 from pathlib import Path
@@ -36,11 +38,9 @@ _QUEUE_REFILL_THRESHOLD = 5
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _slugify(text: str) -> str:
-    """Convert a keyword to a filesystem-safe directory name."""
-    text = re.sub(r"[^\w\s-]", "", text.lower())
-    text = re.sub(r"[\s]+", "_", text.strip())
-    return text[:60]
-
+    """Shared slug rule — see config.slugify."""
+    from config import slugify
+    return slugify(text)
 
 # ── Single-keyword pipeline ────────────────────────────────────────────────────
 
@@ -49,10 +49,11 @@ def _run_keyword(
     video_index: int,
     dry_run: bool,
     publish_times: list,
-) -> bool:
+) -> bool | None:
     """
     Run every pipeline stage for *keyword*.
-    Returns True on success, False if the keyword must be skipped.
+    Returns True on success (incl. held for review), False on failure, None
+    when skipped without trying (monthly budget exceeded).
     """
     # Lazy imports so logging is already configured when modules load
     from script import generate_script
@@ -105,7 +106,7 @@ def _run_keyword(
                 )
             except Exception:
                 pass
-            return False
+            return None   # skipped, not failed — the keyword stays queued untouched
     except Exception as exc:
         logger.debug(f"Budget check unavailable, continuing: {exc}")
 
@@ -189,10 +190,10 @@ def _run_keyword(
             if not gate.passed:
                 held_path = out_dir / "held_for_review.json"
                 import json as _json
-                held_path.write_text(_json.dumps({
+                _atomic_write_text(held_path, _json.dumps({
                     "quality_score": gate.quality_score, "scores": gate.scores,
                     "reasons": gate.reasons,
-                }, indent=2, ensure_ascii=False), encoding="utf-8")
+                }, indent=2, ensure_ascii=False))
                 try:
                     import telegram_bot as _tg
                     _tg.send(
@@ -244,6 +245,12 @@ def _run_keyword(
                 return True
             notify_video_complete(keyword, seo.get("title", keyword), video_id,
                                   thumbnail_path=thumb_path)
+            try:
+                import db as _db
+                _db.mark_idea_produced(keyword)
+                _db.upsert_video(slug, keyword=keyword, video_id=video_id)
+            except Exception as exc:
+                logger.debug(f"Could not mark idea produced: {exc}")
 
         # ── 8. Google Drive full backup + Sheets sync + rank audit ─────────────
         try:
@@ -311,19 +318,31 @@ def main() -> None:
     # (below _QUEUE_REFILL_THRESHOLD, not just empty), so the queue gets
     # topped up with freshly-scored ideas well before fully draining —
     # keeping the intelligence layer continuously fed instead of dormant.
+    # Keywords are only *peeked* here — they leave the queue when their video
+    # is produced (complete_keyword) and are re-queued with an attempt count
+    # when a run fails (record_failure). Previously they were popped before
+    # the pipeline ran, so any failure lost the topic for good.
     try:
-        from keywords_queue import load_queue, pop_keywords
+        from keywords_queue import add_keywords, load_queue, peek_keywords
 
         queued = load_queue()
         if len(queued) >= count and len(queued) >= _QUEUE_REFILL_THRESHOLD:
-            keywords = pop_keywords(count)
-            logger.info(f"Using {count} keyword(s) from queue ({len(queued)} left, above refill threshold): {keywords}")
+            keywords = peek_keywords(count)
+            logger.info(f"Using {count} keyword(s) from queue ({len(queued)} queued, above refill threshold): {keywords}")
         else:
-            from_queue = pop_keywords(min(len(queued), count))
+            from_queue = peek_keywords(min(len(queued), count))
             needed     = count - len(from_queue)
             from research import get_trending_keywords
-            researched = get_trending_keywords(count=max(5, needed * 2))
+            researched = [k for k in get_trending_keywords(count=max(5, needed * 2))
+                          if k.lower() not in {q.lower() for q in from_queue}]
             keywords   = from_queue + researched[:needed]
+            # Research scores (and marks as used) up to 10 topics but only
+            # `needed` are produced now — queue the rest instead of discarding
+            # topics whose scoring was already paid for.
+            extras = researched[needed:]
+            if extras:
+                n_added = add_keywords(extras, added_by="research")
+                logger.info(f"Queued {n_added} extra researched keyword(s) for later runs: {extras}")
             if from_queue:
                 logger.info(f"Queue supplied: {from_queue}; Viral Score Engine supplied: {researched[:needed]}")
             else:
@@ -349,11 +368,18 @@ def main() -> None:
         pass
 
     # ── Per-keyword pipeline ───────────────────────────────────────────────────
+    from keywords_queue import complete_keyword, record_failure
     successes = 0
     for i, kw in enumerate(keywords[:count]):
         ok = _run_keyword(kw, i, dry_run, publish_times)
+        if ok is None:
+            continue
         if ok:
             successes += 1
+            complete_keyword(kw)
+        else:
+            still_queued = record_failure(kw, "pipeline failed — see log.txt")
+            logger.warning(f"'{kw}' failed; {'re-queued for a later run' if still_queued else 'dropped after repeated failures'}")
 
     logger.info(f"\nPipeline complete: {successes}/{count} video(s) succeeded.")
     if successes < count:

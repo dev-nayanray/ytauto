@@ -29,6 +29,15 @@ db.DATA_DIR = _TEST_DB_DIR
 db.DB_PATH = _TEST_DB_DIR / "ytauto_test.db"
 db.init_db()
 
+# Legacy JSON files are migrated into SQLite on first use — point those
+# paths at the temp dir so a test run never renames/migrates the real ones.
+import cost_tracker as _ct
+import keywords_queue as _kq
+import research as _research
+_ct.COST_LOG_FILE = _TEST_DB_DIR / "cost_log.json"
+_kq.QUEUE_FILE = _TEST_DB_DIR / "keywords_queue.json"
+_research._USED_KW_FILE = _TEST_DB_DIR / "used_keywords.json"
+
 
 @pytest.fixture(autouse=True)
 def isolate_from_real_anthropic_health():

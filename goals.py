@@ -7,6 +7,8 @@ it returns newly-completed goals so callers can fire notifications.
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -50,7 +52,7 @@ def _load() -> list[dict]:
 
 
 def _save(goals: list[dict]) -> None:
-    GOALS_FILE.write_text(json.dumps(goals, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(GOALS_FILE, json.dumps(goals, indent=2, ensure_ascii=False))
 
 
 # ── CRUD ─────────────────────────────────────────────────────────────────────
