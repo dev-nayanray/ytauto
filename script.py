@@ -245,6 +245,16 @@ def _outline_to_block(outline: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _output_tokens_for(words: int) -> int:
+    """Room for a full script: ~1.6 tokens/word plus [VISUAL:] cues, capped at 16k."""
+    return max(4096, min(16_000, int(words * 2.2) + 1500))
+
+
+def _was_truncated(message) -> bool:
+    """True when the model stopped because it ran out of output tokens."""
+    return getattr(message, "stop_reason", None) == "max_tokens"
+
+
 def _generate_draft(keyword: str, hook_section: str, outline_block: str, slug: str) -> str:
     """Stage 2 — the original one-shot generation, now informed by the outline."""
     prompt = _USER_TEMPLATE.format(
@@ -260,10 +270,13 @@ def _generate_draft(keyword: str, hook_section: str, outline_block: str, slug: s
         pass
     client = _client()
     message = client.messages.create(
-        model=CLAUDE_MODEL, max_tokens=4096,
+        model=CLAUDE_MODEL, max_tokens=_output_tokens_for(TARGET_WORD_COUNT),
         system=_SYSTEM, messages=[{"role": "user", "content": prompt}],
     )
     _log_cost("script", CLAUDE_MODEL, message.usage, slug=slug, keyword=keyword)
+    if _was_truncated(message):
+        # A cut-off draft has no ending / CTA — never voice and publish it.
+        raise RuntimeError("Script draft was cut off at the output-token limit")
     return message.content[0].text
 
 
@@ -304,10 +317,13 @@ SCRIPT:
     try:
         client = _client()
         message = client.messages.create(
-            model=CLAUDE_MODEL, max_tokens=4096,
+            model=CLAUDE_MODEL, max_tokens=_output_tokens_for(len(draft.split())),
             messages=[{"role": "user", "content": prompt}],
         )
         _log_cost("script_retention_pass", CLAUDE_MODEL, message.usage, slug=slug, keyword=keyword)
+        if _was_truncated(message):
+            logger.warning(f"Retention pass output was cut off for '{keyword}' — keeping the draft.")
+            return draft
         revised = message.content[0].text.strip()
         revised_words, draft_words = len(revised.split()), len(draft.split())
         # Guard against the pass expanding the script instead of tightening it
@@ -357,10 +373,13 @@ SCRIPT:
     try:
         client = _client()
         message = client.messages.create(
-            model=_HAIKU_MODEL, max_tokens=4096,
+            model=_HAIKU_MODEL, max_tokens=_output_tokens_for(len(script_text.split())),
             messages=[{"role": "user", "content": prompt}],
         )
         _log_cost("script_voice_pass", _HAIKU_MODEL, message.usage, slug=slug)
+        if _was_truncated(message):
+            logger.warning("Voice pass output was cut off — keeping the prior text.")
+            return script_text
         revised = message.content[0].text.strip()
         return revised if len(revised.split()) > len(script_text.split()) * 0.6 else script_text
     except Exception as exc:

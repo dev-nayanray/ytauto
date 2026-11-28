@@ -120,6 +120,16 @@ def update_goal(goal_id: str, **kwargs) -> dict | None:
 
 # ── Progress check ────────────────────────────────────────────────────────────
 
+def _period_end(g: dict) -> str:
+    """Last day a goal is judged on: its deadline, or (for monthly/limit goals) month end."""
+    if g.get("deadline"):
+        return g["deadline"]
+    created = (g.get("created_at") or datetime.utcnow().isoformat())[:10]
+    import calendar
+    y, m = int(created[:4]), int(created[5:7])
+    return f"{y:04d}-{m:02d}-{calendar.monthrange(y, m)[1]:02d}"
+
+
 def check_all_goals(stats: dict) -> list[dict]:
     """
     Update every active goal's current value from *stats* dict.
@@ -128,53 +138,50 @@ def check_all_goals(stats: dict) -> list[dict]:
         upload_count, subscribers, total_views, watch_hours,
         ypp_pct, monthly_uploads, monthly_views, monthly_api_cost,
         total_likes, total_comments
+
+    Runs as one atomic read-modify-write (state_store.update) so a goal the
+    user creates/edits in the dashboard at the same moment isn't overwritten.
+
+    "Limit" goals (invert=True, e.g. API cost under $X) used to complete on
+    the very first check of the month (spend starts at $0) and could never
+    fail. They now FAIL as soon as the limit is exceeded and COMPLETE only
+    once their period (deadline, or the end of the month) is over.
     """
-    goals    = _load()
+    import state_store
+
     newly_completed: list[dict] = []
-    changed  = False
-    now_iso  = datetime.utcnow().isoformat()
+    today = datetime.utcnow().date().isoformat()
+    now_iso = datetime.utcnow().isoformat()
 
-    for g in goals:
-        if g["status"] != STATUS_ACTIVE:
-            # Check deadline failures
-            if g.get("deadline") and g["status"] == STATUS_ACTIVE:
-                if datetime.utcnow().date().isoformat() > g["deadline"]:
-                    g["status"] = STATUS_FAILED
-                    changed = True
-            continue
-
-        stat_key = GOAL_TYPES.get(g["type"], {}).get("stat_key")
-        if not stat_key or stat_key not in stats:
-            continue
-
-        current = float(stats[stat_key] or 0)
-        g["current"] = current
-
-        # Check completion
-        invert = g.get("invert", False)  # cost_limit: complete when current < target
-        if invert:
-            completed = (current <= g["target"])
-        else:
-            completed = (current >= g["target"])
-
-        if completed and g["status"] == STATUS_ACTIVE:
-            g["status"]       = STATUS_COMPLETED
-            g["completed_at"] = now_iso
-            newly_completed.append(dict(g))
-            logger.info(f"Goal completed: {g['title']} ({current} / {g['target']})")
-
-        # Check deadline failure
-        if g.get("deadline") and datetime.utcnow().date().isoformat() > g["deadline"]:
-            if g["status"] == STATUS_ACTIVE:
+    def _apply(goals: list[dict]) -> list[dict]:
+        newly_completed.clear()
+        for g in goals:
+            if g.get("status") != STATUS_ACTIVE:
+                continue
+            stat_key = GOAL_TYPES.get(g.get("type"), {}).get("stat_key")
+            if stat_key and stat_key in stats:
+                current = float(stats[stat_key] or 0)
+                g["current"] = current
+                if g.get("invert", False):
+                    if current > g["target"]:
+                        g["status"] = STATUS_FAILED
+                        logger.info(f"Goal failed: {g['title']} ({current} > {g['target']})")
+                        continue
+                    completed = today > _period_end(g)
+                else:
+                    completed = current >= g["target"]
+                if completed:
+                    g["status"] = STATUS_COMPLETED
+                    g["completed_at"] = now_iso
+                    newly_completed.append(dict(g))
+                    logger.info(f"Goal completed: {g['title']} ({current} / {g['target']})")
+                    continue
+            if g.get("deadline") and today > g["deadline"]:
                 g["status"] = STATUS_FAILED
-                changed = True
+        return goals
 
-        changed = True
-
-    if changed:
-        _save(goals)
-
-    return newly_completed
+    state_store.update("goals", _apply, default=[], legacy=GOALS_FILE)
+    return list(newly_completed)
 
 
 def get_summary() -> dict:
