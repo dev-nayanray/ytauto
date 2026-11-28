@@ -42,6 +42,15 @@ def _slugify(text: str) -> str:
     from config import slugify
     return slugify(text)
 
+def _set_state(slug: str, state: str, **kw) -> None:
+    """Best-effort per-video state update (db.VIDEO_STATES) — never breaks a run."""
+    try:
+        import db
+        db.set_video_state(slug, state, **kw)
+    except Exception as exc:
+        logger.debug(f"state update {slug}->{state} failed: {exc}")
+
+
 # ── Single-keyword pipeline ────────────────────────────────────────────────────
 
 def _run_keyword(
@@ -110,6 +119,8 @@ def _run_keyword(
     except Exception as exc:
         logger.debug(f"Budget check unavailable, continuing: {exc}")
 
+    _set_state(slug, "planned", keyword=keyword)
+    stage = "script"
     try:
         # research stage already done in main() — notify start of this keyword
         notify_stage(keyword, "research", 1)
@@ -117,12 +128,16 @@ def _run_keyword(
         # ── 1. Script ──────────────────────────────────────────────────────────
         script_path = out_dir / "script.txt"
         generate_script(keyword, script_path)
+        _set_state(slug, "scripted")
         notify_stage(keyword, "script", 2)
+        stage = "voice"
 
         # ── 2. Voice ───────────────────────────────────────────────────────────
         voice_path = out_dir / "voice.mp3"
         generate_voice(script_path, voice_path)
+        _set_state(slug, "voiced")
         notify_stage(keyword, "voice", 3)
+        stage = "visuals/assemble"
 
         # ── 3+4. Visuals + Assemble — Dynamic Visual Engine ────────────────────
         # v3: builds a per-segment plan from the script's own [VISUAL:] cues
@@ -165,15 +180,22 @@ def _run_keyword(
             assemble_video(clips, voice_path, video_path, work_dir)
             notify_stage(keyword, "assemble", 5)
 
+        _set_state(slug, "assembled")
+        stage = "seo"
+
         # ── 5. SEO metadata ────────────────────────────────────────────────────
         seo_path = out_dir / "seo.json"
         seo = generate_seo(keyword, script_path, seo_path)
+        _set_state(slug, "seo_done")
         notify_stage(keyword, "seo", 6)
+        stage = "thumbnail"
 
         # ── 6. Thumbnail ───────────────────────────────────────────────────────
         thumb_path = out_dir / "thumbnail.jpg"
         create_thumbnail(video_path, seo["title"], thumb_path)
+        _set_state(slug, "thumbnailed")
         notify_stage(keyword, "thumbnail", 7)
+        stage = "quality gate"
 
         # ── 6.5. Quality Gate — blocking ────────────────────────────────────────
         # v3: a video NEVER auto-publishes below threshold on topic score,
@@ -205,8 +227,11 @@ def _run_keyword(
                     )
                 except Exception:
                     pass
+                _set_state(slug, "held")
                 logger.warning(f"'{keyword}' held for review — not uploading. See {held_path}")
                 return True
+            _set_state(slug, "gate_passed")
+        stage = "upload"
 
         # ── 7. Upload (skipped in dry-run) ─────────────────────────────────────
         video_id = None
@@ -232,6 +257,7 @@ def _run_keyword(
                     output_dir=out_dir,
                 )
             except PublishBlocked as blocked:
+                _set_state(slug, "held")
                 logger.warning(f"Upload held for '{keyword}': {blocked}")
                 try:
                     import telegram_bot as _tg
@@ -248,7 +274,9 @@ def _run_keyword(
             try:
                 import db as _db
                 _db.mark_idea_produced(keyword)
-                _db.upsert_video(slug, keyword=keyword, video_id=video_id)
+                _set_state(slug, "scheduled", keyword=keyword, video_id=video_id,
+                           publish_at=(out_dir / "publish_at.txt").read_text(encoding="utf-8").strip()
+                           if (out_dir / "publish_at.txt").exists() else None)
             except Exception as exc:
                 logger.debug(f"Could not mark idea produced: {exc}")
 
@@ -268,9 +296,10 @@ def _run_keyword(
 
     except Exception as exc:
         logger.error(
-            f"Pipeline failed for '{keyword}': {exc}",
+            f"Pipeline failed for '{keyword}' at stage {stage}: {exc}",
             exc_info=True,
         )
+        _set_state(slug, "failed", error=f"{stage}: {exc}")
         notify_error(keyword, "pipeline", str(exc))
         return False
 
@@ -306,6 +335,14 @@ def main() -> None:
 
     logger.info(f"Master pipeline starting  count={count}  dry_run={dry_run}")
 
+    from config import validate_config
+    problems = validate_config(for_pipeline=True)
+    for level, msg in problems:
+        (logger.error if level == "error" else logger.warning)(f"Config: {msg}")
+    if any(level == "error" for level, _ in problems):
+        logger.critical("Fix the configuration errors above (.env / channel settings) — not starting.")
+        sys.exit(2)
+
     # One run at a time, no matter which scheduler started it.
     import runcontrol
     if not runcontrol.acquire_run_lock():
@@ -314,6 +351,20 @@ def main() -> None:
     import atexit
     atexit.register(runcontrol.release_run_lock)
     runcontrol.clear_stop()   # a stale STOP from an earlier run must not cancel this one
+
+    # Don't produce anything while the LLM engines can't work. The alert is
+    # sent by cost_tracker at most once per 12 h, not on every run.
+    from cost_tracker import anthropic_preflight
+    llm_ok, llm_reason = anthropic_preflight()
+    if not llm_ok:
+        logger.critical(f"Not producing videos: {llm_reason}")
+        if "not set" in llm_reason:
+            try:
+                import telegram_bot as _tg
+                _tg.send(f"🛑 <b>Pipeline not started</b>\n{_tg.esc(llm_reason)}")
+            except Exception:
+                pass
+        sys.exit(2)
 
     # ── Keyword selection: queue first, then research ─────────────────────────
     # v3: the Viral Score Engine (recommend.py) only ever runs as a side

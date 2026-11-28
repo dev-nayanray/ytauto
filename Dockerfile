@@ -36,8 +36,14 @@ RUN pip install \
         --index-url https://download.pytorch.org/whl/cpu
 
 # ── Python: application dependencies ───────────────────────────────────────────
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+COPY requirements.txt requirements.loc[k] ./
+# requirements.lock (from tools/freeze_requirements.py) pins exact versions
+# when present, so every build matches a known-working install.
+RUN if [ -f requirements.lock ]; then \
+        pip install -r requirements.txt -c requirements.lock; \
+    else \
+        pip install -r requirements.txt; \
+    fi
 
 # ── Application code ────────────────────────────────────────────────────────────
 # .dockerignore excludes: output/, .env, token.json, client_secrets.json, *.mp4/mp3
@@ -53,6 +59,10 @@ COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh
 
 EXPOSE 8000
+
+# Liveness probe — /healthz is the one unauthenticated route.
+HEALTHCHECK --interval=60s --timeout=5s --start-period=60s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/healthz || exit 1
 
 ENTRYPOINT ["/docker-entrypoint.sh"]
 CMD ["uvicorn", "dashboard:app", \

@@ -304,6 +304,40 @@ tokens (Google `key=`, `sk-ant-…`, Telegram bot tokens, OAuth tokens), and
 logs) is git-ignored — starter copies of the settings files live in
 `examples/`.
 
+### Health, state and safety checks
+
+- `GET /api/health` — config problems, database, Anthropic credit state,
+  YouTube quota estimate, disk, budget, pipeline status (`ok` / `degraded` /
+  `error`). `GET /healthz` is an unauthenticated liveness probe (Docker
+  `HEALTHCHECK` uses it).
+- `GET /api/videos/states` — where every video is: `planned → scripted →
+  voiced → assembled → seo_done → thumbnailed → gate_passed | held →
+  approved | rejected → scheduled → published`, or `failed` with the stage
+  and error.
+- `master.py` refuses to start when the config has errors
+  (`config.validate_config()`) or the Anthropic API is unusable — nothing
+  gets produced on fallback content.
+- `content_policy.py` keeps investment advice, guaranteed-income claims,
+  medical claims, gambling, piracy, deception, adult and election topics
+  out of research and holds such videos in the review queue. Add your own
+  phrases with `content_policy_extra_blocklist` in channel settings.
+- Caption look: Settings → *Caption style* (`classic`, `bold_yellow`,
+  `boxed`, `minimal`).
+- `LOG_FORMAT=json` writes one JSON object per line to `log.txt`.
+
+### Reproducible installs
+
+`requirements.txt` uses minimum versions. Once a setup works, pin it so
+Docker/VPS builds get the exact same versions:
+
+```bash
+python tools/freeze_requirements.py      # writes requirements.lock (only what ytauto needs)
+git add requirements.lock && git commit -m "Pin dependency versions"
+pip install -r requirements.txt -c requirements.lock   # later local installs
+```
+
+The Dockerfile uses `requirements.lock` automatically when it exists.
+
 ---
 
 ## Telegram bot
@@ -405,6 +439,15 @@ your real data.
 ytauto/
 ├── master.py              orchestrator — research → … → upload, per keyword
 ├── dashboard.py            FastAPI web UI + Telegram bot host
+├── web/                    dashboard API routes, one module per area
+│   ├── core.py             shared state, websocket broadcast, task tracker
+│   ├── youtube.py          OAuth, channel info, analytics
+│   ├── videos.py           per-video actions, settings
+│   ├── pipeline.py         run/stop, scheduler, logs, health, keyword queue
+│   ├── review.py           Quality Gate review queue
+│   ├── growth.py           milestones, costs, goals, agent, competitors
+│   └── channel_seo.py      channel SEO tools
+├── tools/check_names.py    static "undefined global name" check (used by tests)
 ├── db.py                  shared SQLite layer
 ├── config.py              typed config from .env
 ├── channel_settings.py    runtime-editable settings (JSON-backed)

@@ -16,6 +16,11 @@ jobs:
           cache-dependency-path: requirements-ci.txt
       - name: Install test dependencies (no torch / whisper / sentence-transformers)
         run: pip install -r requirements-ci.txt
+      - name: Lint (syntax errors, undefined names)
+        # Non-blocking until the first clean run on GitHub confirms the
+        # existing code passes; then remove continue-on-error.
+        continue-on-error: true
+        run: pip install ruff && ruff check .
       - name: Run tests
         env:
           ANTHROPIC_API_KEY: test-dummy-key

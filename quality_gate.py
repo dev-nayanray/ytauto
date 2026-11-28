@@ -272,6 +272,21 @@ def run_gate(slug: str, keyword: str, script_path: Path,
                                 (1 - uniqueness_overlap) * 100) if v is not None]
         quality_score = round(sum(numeric) / len(numeric), 1) if numeric else 0.0
 
+        # Content policy: off-niche / sensitive topics never auto-publish.
+        try:
+            import content_policy
+            title_text = ""
+            seo_path = script_path.parent / "seo.json"
+            if seo_path.exists():
+                import json as _json
+                title_text = _json.loads(seo_path.read_text(encoding="utf-8")).get("title", "")
+            policy = content_policy.check_text(f"{keyword}\n{title_text}\n{script_text[:3000]}")
+            checks["content_policy"] = policy.ok
+            if not policy.ok:
+                reasons.extend(policy.reasons)
+        except Exception as exc:
+            logger.debug(f"content policy check skipped: {exc}")
+
         scored_signals = sum(1 for v in (topic_score, title_score, thumbnail_score, hook_score)
                              if v is not None)
         scores["scored_signals"] = scored_signals

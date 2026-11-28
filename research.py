@@ -630,10 +630,16 @@ def get_trending_keywords(count: int = 5) -> list[str]:
         boosted[kw_norm] = max(boosted.get(kw_norm, 0), score)
 
     # ── Pre-filter before spending scoring calls on candidates we can't use ───
-    pre_filtered = {
-        kw: score for kw, score in boosted.items()
-        if not _already_assembled(kw) and not _recently_used(kw, days=30)
-    }
+    import content_policy
+    pre_filtered = {}
+    for kw, score in boosted.items():
+        if _already_assembled(kw) or _recently_used(kw, days=30):
+            continue
+        policy = content_policy.check_topic(kw)
+        if not policy.ok:
+            logger.info(f"  x '{kw}' dropped by content policy: {', '.join(c for c, _ in policy.issues)}")
+            continue
+        pre_filtered[kw] = score
     ranked = sorted(pre_filtered.items(), key=lambda x: -x[1])[:_MAX_CANDIDATES]
     logger.info(f"Research: {len(ranked)} total candidates after raw-signal ranking")
 

@@ -45,6 +45,10 @@ DEFAULTS: dict[str, Any] = {
     # needs a human call).
     "competitor_channel_ids":       [],
     "competitor_scan_interval_hours": 12,
+    # Content policy — extra phrases that always send a topic/video to review
+    "content_policy_extra_blocklist": [],
+    # Burned-in caption look: classic | bold_yellow | boxed | minimal
+    "caption_style":                "classic",
 }
 
 
@@ -61,8 +65,14 @@ def load() -> dict:
 
 
 def save(settings: dict) -> None:
-    """Merge with defaults and persist."""
-    merged = {**DEFAULTS, **{k: v for k, v in settings.items() if k in DEFAULTS}}
+    """Merge *settings* onto the CURRENT settings (not the defaults) and persist.
+
+    Callers send partial updates — the Settings page doesn't include the
+    budget or the competitor list, the budget endpoint sends only the
+    budget. Merging onto DEFAULTS used to silently reset every key the
+    caller didn't send (budget back to $50, tracked competitors wiped).
+    """
+    merged = {**load(), **{k: v for k, v in settings.items() if k in DEFAULTS}}
     _atomic_write_text(SETTINGS_FILE, json.dumps(merged, indent=2))
     logger.info("Channel settings saved.")
 

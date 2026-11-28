@@ -330,16 +330,13 @@ def _classify_pillar(keyword: str) -> str:
 
 
 def _load_playlist_cache() -> dict:
-    if _PLAYLIST_CACHE_FILE.exists():
-        try:
-            return json.loads(_PLAYLIST_CACHE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-    return {}
+    import state_store
+    return state_store.load("playlist_cache", {}, legacy=_PLAYLIST_CACHE_FILE)
 
 
 def _save_playlist_cache(cache: dict) -> None:
-    _atomic_write_text(_PLAYLIST_CACHE_FILE, json.dumps(cache, indent=2))
+    import state_store
+    state_store.save("playlist_cache", cache)
 
 
 def _get_or_create_playlist(youtube, title: str) -> Optional[str]:
@@ -582,18 +579,26 @@ def post_publish_tasks(max_videos: int = 10) -> int:
     for d in OUTPUT_DIR.iterdir():
         if not d.is_dir() or not (d / "uploaded.txt").exists():
             continue
+        try:
+            publish_at = datetime.fromisoformat((d / "publish_at.txt").read_text(encoding="utf-8").strip())
+        except Exception:
+            continue
+        if publish_at.astimezone(timezone.utc) > now:
+            continue
+        # Live now: advance the state machine (scheduled -> published).
+        try:
+            import db as _db
+            if (_db.get_video(d.name) or {}).get("state") == "scheduled":
+                _db.set_video_state(d.name, "published")
+        except Exception:
+            pass
         if (d / "engagement_comment.txt").exists():
             continue
         attempts_file = d / "engagement_comment_attempts.txt"
         attempts = int(attempts_file.read_text() or 0) if attempts_file.exists() else 0
         if attempts >= 3:
             continue
-        try:
-            publish_at = datetime.fromisoformat((d / "publish_at.txt").read_text(encoding="utf-8").strip())
-        except Exception:
-            continue
-        if publish_at.astimezone(timezone.utc) <= now:
-            due.append(d)
+        due.append(d)
     if not due:
         return 0
 
