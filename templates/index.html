@@ -4696,6 +4696,15 @@
               </select>
             </div>
             <div>
+              <label class="block text-xs font-medium mb-2" style="color: var(--text-3);">Caption style (burned into the video)</label>
+              <select x-model="csCaptionStyle" class="input-field" style="width: auto;">
+                <option value="classic">Classic — white, outlined</option>
+                <option value="bold_yellow">Bold yellow — large, high contrast</option>
+                <option value="boxed">Boxed — white on dark box</option>
+                <option value="minimal">Minimal — small, subtle</option>
+              </select>
+            </div>
+            <div>
               <label class="block text-xs font-medium mb-2" style="color: var(--text-3);">Publish delay (hours after upload)</label>
               <input type="number" x-model.number="csPublishDelay" min="0" max="72"
                      class="input-field" style="width: 100px;">
@@ -4834,6 +4843,7 @@ function dash() {
     csSeedInput:         '',
     csDefaultCount:      1,
     csVoiceStyle:        'professional',
+    csCaptionStyle:      'classic',
     csPublishDelay:      2,
     csAutoShort:         false,
     csAutoReply:         true,
@@ -5817,6 +5827,7 @@ function dash() {
         this.csSeeds             = [...(d.seed_topics       || [])];
         this.csDefaultCount      = d.default_count         ?? 1;
         this.csVoiceStyle        = d.voice_style           || 'professional';
+        this.csCaptionStyle      = d.caption_style         || 'classic';
         this.csPublishDelay      = d.publish_delay_hours   ?? 2;
         this.csAutoShort         = d.auto_short_on_upload  ?? false;
         this.csAutoReply         = d.auto_reply_enabled    ?? true;
@@ -5840,6 +5851,7 @@ function dash() {
             seed_topics:              this.csSeeds,
             default_count:            this.csDefaultCount,
             voice_style:              this.csVoiceStyle,
+            caption_style:            this.csCaptionStyle,
             publish_delay_hours:      this.csPublishDelay,
             auto_short_on_upload:     this.csAutoShort,
             auto_reply_enabled:       this.csAutoReply,

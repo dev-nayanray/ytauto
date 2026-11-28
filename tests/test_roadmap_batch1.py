@@ -183,3 +183,25 @@ def test_scheduled_video_becomes_published(tmp_path, monkeypatch):
     db.set_video_state("pytest_pub", "scheduled")
     upload.post_publish_tasks()
     assert db.get_video("pytest_pub")["state"] == "published"
+
+
+# ── settings merge bug + caption presets ────────────────────────────────────────
+
+def test_partial_settings_save_keeps_other_keys(tmp_path, monkeypatch):
+    import channel_settings as cs
+    monkeypatch.setattr(cs, "SETTINGS_FILE", tmp_path / "channel_settings.json")
+    cs.save({"monthly_budget_usd": 120.0, "competitor_channel_ids": ["UCabc"]})
+    cs.save({"voice_style": "casual"})                  # what the Settings page sends
+    s = cs.load()
+    assert s["monthly_budget_usd"] == 120.0
+    assert s["competitor_channel_ids"] == ["UCabc"]
+    assert s["voice_style"] == "casual"
+
+
+def test_caption_style_preset_from_settings(monkeypatch):
+    import assemble
+    import channel_settings as cs
+    monkeypatch.setattr(cs, "get", lambda k, d=None: "bold_yellow" if k == "caption_style" else d)
+    assert assemble.caption_style() == assemble.CAPTION_PRESETS["bold_yellow"]
+    monkeypatch.setattr(cs, "get", lambda k, d=None: "nonsense")
+    assert assemble.caption_style() == assemble.CAPTION_PRESETS["classic"]

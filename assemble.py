@@ -28,6 +28,31 @@ _CAPTION_STYLE = (
     "Alignment=2"   # centred at bottom
 )
 
+# Burned-in caption presets (ASS force_style; colours are &HAABBGGRR).
+# Pick one with channel_settings "caption_style".
+CAPTION_PRESETS: dict[str, str] = {
+    "classic": _CAPTION_STYLE,
+    # Large yellow words with a heavy outline — the common high-retention
+    # faceless-channel look, readable on phones.
+    "bold_yellow": "FontSize=26,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,"
+                   "Bold=1,Outline=3,Shadow=0,Alignment=2,MarginV=60",
+    # White text on a semi-opaque box — best over busy stock footage.
+    "boxed": "FontSize=22,PrimaryColour=&H00FFFFFF,BackColour=&H99000000,"
+             "BorderStyle=3,Outline=6,Shadow=0,Bold=1,Alignment=2,MarginV=50",
+    # Small, unobtrusive.
+    "minimal": "FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+               "Bold=0,Outline=1,Shadow=0,Alignment=2,MarginV=30",
+}
+
+
+def caption_style() -> str:
+    try:
+        import channel_settings
+        name = str(channel_settings.get("caption_style", "classic") or "classic")
+    except Exception:
+        name = "classic"
+    return CAPTION_PRESETS.get(name, _CAPTION_STYLE)
+
 
 # ── Public entry point ─────────────────────────────────────────────────────────
 
@@ -255,7 +280,7 @@ def _render(
     _ffmpeg(
         "-f", "concat", "-safe", "0", "-i", str(concat_list),
         "-i", str(audio_path),
-        "-vf", f"subtitles='{escaped}':force_style='{_CAPTION_STYLE}'",
+        "-vf", f"subtitles='{escaped}':force_style='{caption_style()}'",
         "-c:v", "libx264", "-preset", "medium", "-crf", "18",
         "-c:a", "aac", "-b:a", "256k",
         "-t", f"{duration:.3f}",
