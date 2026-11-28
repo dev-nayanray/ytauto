@@ -15,9 +15,19 @@ from unittest import mock
 
 import pytest
 
+import tempfile
+
 import db
 
 TEST_PREFIX = "pytest_"
+
+# Run the whole suite against a throwaway database, never the real
+# data/ytauto.db the dashboard and pipeline read from (previously every
+# test run wrote into — and modified — the production DB file).
+_TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="ytauto_test_db_"))
+db.DATA_DIR = _TEST_DB_DIR
+db.DB_PATH = _TEST_DB_DIR / "ytauto_test.db"
+db.init_db()
 
 
 @pytest.fixture(autouse=True)

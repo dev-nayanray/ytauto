@@ -69,6 +69,12 @@ async def lifespan(app_: FastAPI):  # type: ignore[override]
         t.cancel()
 
 app = FastAPI(title="ytauto Dashboard", lifespan=lifespan)
+
+# Every route, the /output static files and the /ws websocket require auth —
+# see security.py (DASHBOARD_TOKEN, or loopback-only when it isn't set).
+from security import DashboardAuthMiddleware
+app.add_middleware(DashboardAuthMiddleware)
+
 app.mount("/output", StaticFiles(directory=str(OUTPUT_DIR)), name="output")
 _tmpl = Jinja2Templates(directory=str(BASE / "templates"))
 
@@ -1145,8 +1151,10 @@ async def get_logs() -> JSONResponse:
     if not log_file.exists():
         return JSONResponse({"lines": []})
     try:
+        from security import redact
         lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
-        return JSONResponse({"lines": lines[-300:]})
+        # Older log lines may predate the RedactingFilter — mask on the way out too.
+        return JSONResponse({"lines": [redact(l) for l in lines[-300:]]})
     except Exception as exc:
         return JSONResponse({"lines": [], "error": str(exc)})
 
@@ -1158,7 +1166,11 @@ async def download_logs():
     log_file = BASE / "log.txt"
     if not log_file.exists():
         return JSONResponse({"error": "No log file"}, status_code=404)
-    return FileResponse(str(log_file), filename="ytauto.log", media_type="text/plain")
+    from fastapi.responses import Response
+    from security import redact
+    text = redact(log_file.read_text(encoding="utf-8", errors="replace"))
+    return Response(text, media_type="text/plain",
+                    headers={"Content-Disposition": 'attachment; filename="ytauto.log"'})
 
 
 @app.get("/api/system/info")
