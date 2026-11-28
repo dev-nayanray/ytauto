@@ -46,7 +46,27 @@ _CORE_METRICS = (
 )
 
 
+_SERVICE_CACHE: dict = {"svc": None, "at": 0.0}
+_SERVICE_TTL_S = 30 * 60
+
+
 def _service():
+    """Authenticated youtubeAnalytics v2 service (cached ~30 min), or None if not signed in.
+
+    Each video triggers 5 report queries; building the client and
+    refreshing the OAuth token for every single query made the learn cycle
+    slow and hammered the token endpoint.
+    """
+    import time
+    if _SERVICE_CACHE["svc"] is not None and time.time() - _SERVICE_CACHE["at"] < _SERVICE_TTL_S:
+        return _SERVICE_CACHE["svc"]
+    svc = _build_service()
+    if svc is not None:
+        _SERVICE_CACHE.update(svc=svc, at=time.time())
+    return svc
+
+
+def _build_service():
     """Return an authenticated youtubeAnalytics v2 service, or None if not signed in yet."""
     try:
         from upload import SCOPES
@@ -63,6 +83,10 @@ def _service():
         creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
         if creds.expired and creds.refresh_token:
             creds.refresh(Request())
+            try:   # keep the refreshed token so other processes don't refresh again
+                YOUTUBE_TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
+            except Exception:
+                pass
         return build("youtubeAnalytics", "v2", credentials=creds)
     except Exception as exc:
         logger.debug(f"youtubeAnalytics auth failed: {exc}")
@@ -78,11 +102,17 @@ def _first_row(resp: dict) -> dict:
 
 
 def _safe_start_date(published_at: str) -> str:
-    """Analytics API requires startDate <= endDate; fall back to 2 years back if unparsable."""
+    """
+    Analytics API requires startDate <= endDate. A scheduled video's
+    publish date is in the future (startDate > today → every query failed),
+    so clamp to today; fall back to 2 years back if unparsable.
+    """
+    fallback = (date.today() - timedelta(days=730)).isoformat()
     try:
-        return published_at[:10] or (date.today() - timedelta(days=730)).isoformat()
+        start = date.fromisoformat((published_at or "")[:10])
     except Exception:
-        return (date.today() - timedelta(days=730)).isoformat()
+        return fallback
+    return min(start, date.today()).isoformat()
 
 
 # ── Individual metric groups (each fails independently) ────────────────────────

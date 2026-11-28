@@ -158,11 +158,19 @@ Exactly 3 hashtags. Capitalise each word. Format: #AITools #HowTo #MachineLearni
 """
 
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    message = client.messages.create(
-        model=CLAUDE_MODEL,
-        max_tokens=1_024,
-        messages=[{"role": "user", "content": prompt}],
-    )
+    try:
+        message = client.messages.create(
+            model=CLAUDE_MODEL,
+            max_tokens=1_024,
+            messages=[{"role": "user", "content": prompt}],
+        )
+    except Exception as exc:
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
+        raise
 
     try:
         from cost_tracker import log_usage
