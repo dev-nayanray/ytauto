@@ -24,8 +24,11 @@ def check_video_rank(video_id: str, keyword: str) -> int | None:
     Search YouTube for *keyword* and return the 1-based position of *video_id*
     in results (up to 50). Returns None if not found or API unavailable.
     """
+    import yt_quota
     if not YOUTUBE_API_KEY:
         logger.warning("YOUTUBE_API_KEY not set — rank check skipped")
+        return None
+    if yt_quota.is_exhausted():
         return None
     try:
         from googleapiclient.discovery import build
@@ -34,6 +37,7 @@ def check_video_rank(video_id: str, keyword: str) -> int | None:
             q=keyword, part="id", type="video",
             maxResults=50, relevanceLanguage="en",
         ).execute()
+        yt_quota.record(100)
         items = resp.get("items", [])
         for pos, item in enumerate(items, start=1):
             if item.get("id", {}).get("videoId") == video_id:
@@ -42,8 +46,20 @@ def check_video_rank(video_id: str, keyword: str) -> int | None:
         logger.info(f"Rank check: '{keyword}' → not in top {len(items)}")
         return None
     except Exception as exc:
+        yt_quota.note_error(exc)
         logger.warning(f"Rank check failed: {exc}")
         return None
+
+
+def _is_public_yet(output_dir: Path) -> bool:
+    """A scheduled upload is private until publish_at — it can't rank before that."""
+    pa = output_dir / "publish_at.txt"
+    if not pa.exists():
+        return True
+    try:
+        return datetime.fromisoformat(pa.read_text(encoding="utf-8").strip()) <= datetime.now(timezone.utc)
+    except Exception:
+        return True
 
 
 def record_rank(output_dir: Path, keyword: str, rank: int | None) -> None:
@@ -194,7 +210,10 @@ def run_full_audit(output_dir: Path, keyword: str, video_id: str | None = None) 
     Run rank check + generate tips for a video. Returns a dict with results.
     """
     rank = None
-    if video_id:
+    # Skip the rank search (100 quota units) while the video is still
+    # private/scheduled — it used to record a meaningless "not ranked" for
+    # every fresh upload.
+    if video_id and _is_public_yet(output_dir):
         rank = check_video_rank(video_id, keyword)
         record_rank(output_dir, keyword, rank)
 
