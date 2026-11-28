@@ -36,8 +36,14 @@ RUN pip install \
         --index-url https://download.pytorch.org/whl/cpu
 
 # ── Python: application dependencies ───────────────────────────────────────────
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+COPY requirements.txt requirements.loc[k] ./
+# requirements.lock (from tools/freeze_requirements.py) pins exact versions
+# when present, so every build matches a known-working install.
+RUN if [ -f requirements.lock ]; then \
+        pip install -r requirements.txt -c requirements.lock; \
+    else \
+        pip install -r requirements.txt; \
+    fi
 
 # ── Application code ────────────────────────────────────────────────────────────
 # .dockerignore excludes: output/, .env, token.json, client_secrets.json, *.mp4/mp3

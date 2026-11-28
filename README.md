@@ -327,13 +327,16 @@ logs) is git-ignored — starter copies of the settings files live in
 
 ### Reproducible installs
 
-`requirements.txt` uses minimum versions. Once a setup works, freeze it so
+`requirements.txt` uses minimum versions. Once a setup works, pin it so
 Docker/VPS builds get the exact same versions:
 
 ```bash
-pip freeze > requirements.lock
-pip install -r requirements.txt -c requirements.lock   # later installs
+python tools/freeze_requirements.py      # writes requirements.lock (only what ytauto needs)
+git add requirements.lock && git commit -m "Pin dependency versions"
+pip install -r requirements.txt -c requirements.lock   # later local installs
 ```
+
+The Dockerfile uses `requirements.lock` automatically when it exists.
 
 ---
 
@@ -436,6 +439,15 @@ your real data.
 ytauto/
 ├── master.py              orchestrator — research → … → upload, per keyword
 ├── dashboard.py            FastAPI web UI + Telegram bot host
+├── web/                    dashboard API routes, one module per area
+│   ├── core.py             shared state, websocket broadcast, task tracker
+│   ├── youtube.py          OAuth, channel info, analytics
+│   ├── videos.py           per-video actions, settings
+│   ├── pipeline.py         run/stop, scheduler, logs, health, keyword queue
+│   ├── review.py           Quality Gate review queue
+│   ├── growth.py           milestones, costs, goals, agent, competitors
+│   └── channel_seo.py      channel SEO tools
+├── tools/check_names.py    static "undefined global name" check (used by tests)
 ├── db.py                  shared SQLite layer
 ├── config.py              typed config from .env
 ├── channel_settings.py    runtime-editable settings (JSON-backed)
