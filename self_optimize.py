@@ -74,10 +74,15 @@ def refresh_learnings() -> int:
         analysis = analyze_variant_performance(kind)
         if not analysis:
             continue
-        all_views = [v["avg_views"] for v in analysis.values() if v["avg_views"] is not None]
-        channel_avg = sum(all_views) / len(all_views) if all_views else None
+        # Weighted by video count — the old unweighted mean of category means
+        # let a 1-video category count as much as a 20-video one.
+        weighted = [(v["avg_views"], v["n"]) for v in analysis.values() if v["avg_views"] is not None]
+        total_n = sum(n for _, n in weighted)
+        channel_avg = sum(a * n for a, n in weighted) / total_n if total_n else None
         if not channel_avg:
             continue
+        recent = {(l["evidence"] or {}).get("category"): l
+                  for l in reversed(db.get_learnings(scope=f"{kind}_pattern", limit=200))}
 
         for category, stats in analysis.items():
             if stats["n"] < MIN_SAMPLE_FOR_LEARNING or not stats["avg_views"]:
@@ -92,6 +97,10 @@ def refresh_learnings() -> int:
             else:
                 continue   # roughly average — not worth recording as a learning
             confidence = "high" if stats["n"] >= 8 else "medium"
+            prev = recent.get(category)
+            if prev and (prev["evidence"] or {}).get("n") == stats["n"] \
+                    and (prev["evidence"] or {}).get("avg_views") == stats["avg_views"]:
+                continue   # nothing new since the last cycle — don't write a duplicate
             try:
                 db.insert_learning(
                     f"{kind}_pattern", finding, confidence=confidence,
@@ -114,6 +123,13 @@ def get_prompt_evolution_context(kind: str, top_n: int = 3) -> str:
     """
     learnings = db.get_learnings(scope=f"{kind}_pattern", limit=20)
     confident = [l for l in learnings if l["confidence"] in ("medium", "high")]
+    # Newest finding per category only — repeated cycles used to fill all
+    # top_n slots with the same finding.
+    latest: dict = {}
+    for l in confident:   # newest first
+        cat = (l.get("evidence") or {}).get("category") or l["finding"]
+        latest.setdefault(cat, l)
+    confident = list(latest.values())
     if not confident:
         return ""
     confident.sort(key=lambda l: (l["confidence"] == "high", l["created_at"]), reverse=True)

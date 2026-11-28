@@ -4183,6 +4183,10 @@
                 <span x-show="seoApplyResult?.ok">✅ Channel SEO is now LIVE on YouTube! Description + keywords updated.</span>
                 <span x-show="!seoApplyResult?.ok" x-text="'❌ '+seoApplyResult?.error"></span>
               </div>
+              <button x-show="seoData?.history?.length" @click="revertChannelSeo()" :disabled="seoApplying || !tokenOk"
+                      class="mt-2 text-xs btn-ghost h-7 px-3 rounded-lg">
+                ↩️ Undo last apply (restore the previous description + keywords)
+              </button>
             </div>
           </div>
         </div><!-- /before-after -->
@@ -5700,7 +5704,25 @@ function dash() {
         if (d.ok) {
           this.seoData = { ...this.seoData, applied: true,
                            applied_at: new Date().toISOString() };
-          // Refresh the "current" panel so before/after diverges properly
+          // Reload saved state (includes the undo history) + the "current" panel
+          await this.loadChannelSeo();
+          await this.fetchCurrentSeo();
+        }
+      } catch(e) { this.seoApplyResult = { ok: false, error: String(e) }; }
+      this.seoApplying = false;
+    },
+
+    async revertChannelSeo() {
+      if (!window.confirm('Restore the channel description and keywords from before the last apply?')) return;
+      this.seoApplying    = true;
+      this.seoApplyResult = null;
+      try {
+        const r = await fetch('/api/channel-seo/revert', { method: 'POST' });
+        const d = await r.json();
+        this.seoApplyResult = d.ok ? { ok: true } : d;
+        if (d.ok) {
+          const h = [...(this.seoData?.history || [])]; h.pop();
+          this.seoData = { ...this.seoData, history: h, applied: h.length > 0 };
           await this.fetchCurrentSeo();
         }
       } catch(e) { this.seoApplyResult = { ok: false, error: String(e) }; }
