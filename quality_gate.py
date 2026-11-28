@@ -47,6 +47,11 @@ MIN_RETENTION_PREDICTION = 40.0
 MAX_SCRIPT_UNIQUENESS_OVERLAP = 0.70
 MIN_VISUAL_COVERAGE_RATIO = 0.5
 MIN_QUALITY_SCORE = 60.0
+# How many of the four LLM-scored signals (topic, title, thumbnail, hook)
+# must actually have a score for a video to auto-publish. Previously every
+# missing score counted as a pass, so when the Anthropic account was out of
+# credit NOTHING was scored and every video auto-published unchecked.
+MIN_SCORED_SIGNALS = 3
 
 _SHINGLE_SIZE = 5   # 5-word shingles for uniqueness comparison
 _RECENT_SCRIPTS_TO_COMPARE = 30
@@ -198,10 +203,10 @@ def estimate_views_and_subscribers(quality_score: float, topic_score: Optional[f
 def run_gate(slug: str, keyword: str, script_path: Path,
              visual_coverage_ratio: Optional[float] = None) -> GateResult:
     """
-    Run every check and log the result. A check that can't be computed
-    (missing data, e.g. no Title AI ran because ANTHROPIC_API_KEY was unset)
-    is treated as a neutral pass rather than an automatic failure — the gate
-    should catch *known-bad* videos, not block on missing optional data.
+    Run every check and log the result. A single check that can't be
+    computed (missing data) is neutral, but at least MIN_SCORED_SIGNALS of
+    the four LLM-scored signals must exist — a video nobody could score is
+    routed to human review instead of auto-publishing.
     """
     checks: dict[str, bool] = {}
     scores: dict[str, Optional[float]] = {}
@@ -266,6 +271,16 @@ def run_gate(slug: str, keyword: str, script_path: Path,
                                 ctr_pred, retention_pred,
                                 (1 - uniqueness_overlap) * 100) if v is not None]
         quality_score = round(sum(numeric) / len(numeric), 1) if numeric else 0.0
+
+        scored_signals = sum(1 for v in (topic_score, title_score, thumbnail_score, hook_score)
+                             if v is not None)
+        scores["scored_signals"] = scored_signals
+        checks["enough_signals_scored"] = scored_signals >= MIN_SCORED_SIGNALS
+        if not checks["enough_signals_scored"]:
+            reasons.append(
+                f"only {scored_signals} of 4 quality signals were scored (need {MIN_SCORED_SIGNALS}) — "
+                f"the LLM engines were probably unavailable; review manually"
+            )
 
         passed = all(checks.values()) and quality_score >= MIN_QUALITY_SCORE
         if quality_score < MIN_QUALITY_SCORE:

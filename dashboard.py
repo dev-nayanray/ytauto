@@ -299,10 +299,22 @@ def _run_blocking_oauth() -> None:
     YOUTUBE_TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
 
 
+def _safe_video_dir(slug: str) -> Path | None:
+    """Resolve OUTPUT_DIR/<slug>, refusing anything that escapes OUTPUT_DIR."""
+    if not slug or "/" in slug or "\\" in slug or slug in (".", ".."):
+        return None
+    d = (OUTPUT_DIR / slug).resolve()
+    try:
+        d.relative_to(OUTPUT_DIR.resolve())
+    except ValueError:
+        return None
+    return d
+
+
 @app.post("/api/upload/{slug}")
-async def manual_upload(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
-    if not video_dir.exists():
+async def manual_upload(slug: str, approved: bool = False) -> JSONResponse:
+    video_dir = _safe_video_dir(slug)
+    if video_dir is None or not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     video_path = video_dir / "video.mp4"
     seo_path   = video_dir / "seo.json"
@@ -313,11 +325,18 @@ async def manual_upload(slug: str) -> JSONResponse:
     if (video_dir / "uploaded.txt").exists():
         vid = (video_dir / "uploaded.txt").read_text(encoding="utf-8").strip()
         return JSONResponse({"status": "already_uploaded", "video_id": vid})
-    asyncio.create_task(_manual_upload_task(slug, video_dir))
+    if f"upload:{slug}" in _active_tasks:
+        return JSONResponse({"error": "upload already in progress"}, status_code=409)
+    from upload import publish_guard
+    ok, reason = publish_guard(video_dir, approved=approved)
+    if not ok:
+        return JSONResponse({"error": reason}, status_code=409)
+    asyncio.create_task(_manual_upload_task(slug, video_dir, approved=approved))
     return JSONResponse({"status": "upload_started", "slug": slug})
 
 
-async def _manual_upload_task(slug: str, video_dir: Path) -> None:
+async def _manual_upload_task(slug: str, video_dir: Path, approved: bool = False) -> bool:
+    """Upload one video. Returns True on success. Records failures for the review queue."""
     await _task_start(f"upload:{slug}", "upload", slug, f"Uploading: {slug.replace('_',' ')}")
     try:
         label = slug.replace("_", " ")
@@ -329,8 +348,13 @@ async def _manual_upload_task(slug: str, video_dir: Path) -> None:
         publish_at = datetime.now(timezone.utc) + timedelta(hours=2)
         video_id = await asyncio.to_thread(
             _blocking_upload, video_dir / "video.mp4",
-            video_dir / "thumbnail.jpg", seo, publish_at, video_dir,
+            video_dir / "thumbnail.jpg", seo, publish_at, video_dir, approved,
         )
+        (video_dir / "last_upload_error.txt").unlink(missing_ok=True)
+        # Only now that the upload really succeeded is the approval final.
+        held = video_dir / "held_for_review.json"
+        if approved and held.exists():
+            held.rename(video_dir / "approved_for_review.json")
         await _broadcast({
             "type":     "upload_complete",
             "slug":     slug,
@@ -339,19 +363,25 @@ async def _manual_upload_task(slug: str, video_dir: Path) -> None:
         })
         await _broadcast({"type": "log", "level": "INFO",
                           "text": f"Upload complete — video ID: {video_id}"})
+        return True
     except Exception as exc:
+        try:
+            (video_dir / "last_upload_error.txt").write_text(str(exc), encoding="utf-8")
+        except Exception:
+            pass
         await _broadcast({"type": "log", "level": "ERROR",
                           "text": f"Manual upload failed for {slug}: {exc}"})
+        return False
     finally:
         await _task_end(f"upload:{slug}")
 
 
 def _blocking_upload(
     video_path: Path, thumb_path: Path,
-    seo: dict, publish_at: Any, output_dir: Path,
+    seo: dict, publish_at: Any, output_dir: Path, approved: bool = False,
 ) -> str:
     from upload import upload_video
-    return upload_video(video_path, thumb_path, seo, publish_at, output_dir)
+    return upload_video(video_path, thumb_path, seo, publish_at, output_dir, approved=approved)
 
 
 @app.get("/api/youtube/analytics")
@@ -762,7 +792,7 @@ def _parse_iso_duration(dur: str) -> int:
 
 @app.post("/api/drive-backup/{slug}")
 async def drive_backup_one(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     if not (video_dir / "video.mp4").exists():
@@ -815,7 +845,7 @@ async def _drive_backup_all_task(slugs: list[str]) -> None:
 
 @app.post("/api/auto-reply/{slug}")
 async def auto_reply(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     uploaded = video_dir / "uploaded.txt"
@@ -846,7 +876,7 @@ def _blocking_auto_reply(video_id: str, video_dir: Path) -> int:
 
 @app.post("/api/upload-short/{slug}")
 async def upload_short_endpoint(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     short_path = video_dir / "short" / "video.mp4"
     if not short_path.exists():
         return JSONResponse({"error": "Short video not found — generate it first"}, status_code=404)
@@ -881,7 +911,7 @@ async def _upload_short_task(slug: str, video_dir: Path) -> None:
 
 @app.post("/api/make-short/{slug}")
 async def make_short(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "Video not found"}, status_code=404)
     asyncio.create_task(_short_task(slug, video_dir))
@@ -929,7 +959,7 @@ async def sheets_url() -> JSONResponse:
 
 @app.post("/api/sheets/sync/{slug}")
 async def sheets_sync(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
     asyncio.create_task(_sheets_sync_task(slug, video_dir))
@@ -991,7 +1021,7 @@ async def optimizer_ranks() -> JSONResponse:
 
 @app.get("/api/optimizer/{slug}")
 async def optimizer_audit(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
     try:
@@ -1262,17 +1292,45 @@ async def _scheduler_loop() -> None:
 
 # ── Bulk operations ────────────────────────────────────────────────────────────
 
+def _bulk_upload_candidates() -> list[str]:
+    """
+    Videos that are allowed to go out without another human decision:
+    assembled, SEO done, not uploaded, not rejected, not held for review,
+    and either passed the Quality Gate or were explicitly approved.
+    Dry-run / never-gated videos are NOT included — they belong in the
+    review queue.
+    """
+    import db as _db
+    out: list[str] = []
+    for v in _scan_videos():
+        slug = v["slug"]
+        d = OUTPUT_DIR / slug
+        if not (d / "video.mp4").exists() or not (d / "seo.json").exists():
+            continue
+        if (d / "uploaded.txt").exists() or (d / "rejected.json").exists() \
+                or (d / "held_for_review.json").exists():
+            continue
+        approved = (d / "approved_for_review.json").exists()
+        gate_ok = bool((_db.get_video(slug) or {}).get("gate_passed"))
+        if approved or gate_ok:
+            out.append(slug)
+    return out
+
+
 @app.post("/api/bulk/upload-all")
 async def bulk_upload_all() -> JSONResponse:
-    """Queue upload for every assembled-but-not-uploaded video."""
-    pending = [v for v in _scan_videos()
-               if v.get("stages", {}).get("assemble") and not v.get("video_id") and not v.get("stages", {}).get("upload")]
+    """Upload every gate-passed/approved video, one at a time; the publish guard spreads them across days."""
+    pending = _bulk_upload_candidates()
     if not pending:
         return JSONResponse({"status": "nothing_to_upload", "count": 0})
-    for v in pending:
-        asyncio.create_task(_manual_upload_task(v["slug"], OUTPUT_DIR / v["slug"]))
-    return JSONResponse({"status": "started", "count": len(pending),
-                         "slugs": [v["slug"] for v in pending]})
+
+    async def _run_sequentially() -> None:
+        for slug in pending:
+            await _manual_upload_task(slug, OUTPUT_DIR / slug,
+                                      approved=(OUTPUT_DIR / slug / "approved_for_review.json").exists())
+
+    asyncio.create_task(_run_sequentially())
+    return JSONResponse({"status": "started", "count": len(pending), "slugs": pending})
 
 
 @app.post("/api/bulk/short-all")
@@ -1302,7 +1360,7 @@ async def bulk_reply_all() -> JSONResponse:
 @app.get("/api/video/{slug}/detail")
 async def video_detail(slug: str) -> JSONResponse:
     """Return full metadata for a single video: SEO, script preview, stats."""
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
 
@@ -1449,7 +1507,7 @@ async def get_active_tasks() -> JSONResponse:
 
 @app.post("/api/regen/thumbnail/{slug}")
 async def regen_thumbnail(slug: str) -> JSONResponse:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.exists():
         return JSONResponse({"error": "not found"}, status_code=404)
     if not (video_dir / "seo.json").exists():
@@ -2190,20 +2248,21 @@ def _review_queue_slugs() -> list[str]:
         if (d / "held_for_review.json").exists():
             slugs.append(d.name)
             continue
-        if (d / "uploaded.txt").exists() or (d / "rejected.json").exists() \
-                or (d / "approved_for_review.json").exists():
+        if (d / "uploaded.txt").exists() or (d / "rejected.json").exists():
             continue   # already has a final disposition — nothing to review
+        # approved_for_review.json without uploaded.txt = approved but the
+        # upload never completed (older versions renamed before uploading):
+        # keep it visible so it can be retried.
         if (d / "video.mp4").exists():
             slugs.append(d.name)   # stuck: real progress, no final disposition
     return slugs
 
 
 def _build_review_detail(slug: str) -> dict | None:
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.is_dir():
         return None
-    if (video_dir / "uploaded.txt").exists() or (video_dir / "rejected.json").exists() \
-            or (video_dir / "approved_for_review.json").exists():
+    if (video_dir / "uploaded.txt").exists() or (video_dir / "rejected.json").exists():
         return None   # already resolved — not part of the queue
 
     import db as _db
@@ -2219,8 +2278,13 @@ def _build_review_detail(slug: str) -> dict | None:
         except Exception:
             pass
 
+    approved_path = video_dir / "approved_for_review.json"
     if held_path.exists():
         held = json.loads(held_path.read_text(encoding="utf-8"))
+    elif approved_path.exists():
+        held = json.loads(approved_path.read_text(encoding="utf-8"))
+        held["reasons"] = [*held.get("reasons", []),
+                           "Approved earlier, but the upload never completed — approve again to retry."]
     elif (video_dir / "video.mp4").exists():
         # Stuck, not gate-held: never reached a final disposition. Could be
         # a dry run (gate is intentionally skipped for those) or a real run
@@ -2248,6 +2312,11 @@ def _build_review_detail(slug: str) -> dict | None:
     chosen_title = next((v for v in title_variants if v.get("chosen")), None)
     chosen_thumb = next((v for v in thumb_variants if v.get("chosen")), None)
     chosen_hook = next((v for v in hook_variants if v.get("chosen")), None)
+
+    last_err = video_dir / "last_upload_error.txt"
+    if last_err.exists():
+        held = {**held, "reasons": [*held.get("reasons", []),
+                f"Last upload attempt failed: {last_err.read_text(encoding='utf-8')[:300]}"]}
 
     quality_score = held.get("quality_score")
     topic_score = idea.viral_score if idea else None
@@ -2307,14 +2376,14 @@ async def review_detail(slug: str) -> JSONResponse:
 @app.post("/api/review/{slug}/approve")
 async def review_approve(slug: str) -> JSONResponse:
     """
-    Human override: upload anyway. Reuses the existing manual-upload path.
-    Works for both Quality-Gate holds AND stuck/incomplete videos (see
-    _review_queue_slugs) — held_for_review.json is no longer a hard
-    requirement, since a crashed-before-the-gate video has no such file
-    but can still be perfectly uploadable if video.mp4 and seo.json exist.
+    Human override: upload anyway. Works for Quality-Gate holds and for
+    stuck/never-gated videos. held_for_review.json is only renamed to
+    approved_for_review.json AFTER the upload succeeds, so a failed upload
+    keeps the video in the review queue (with the error shown) instead of
+    making it vanish unpublished.
     """
-    video_dir = OUTPUT_DIR / slug
-    if not video_dir.is_dir():
+    video_dir = _safe_video_dir(slug)
+    if video_dir is None or not video_dir.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
     if not (video_dir / "video.mp4").exists():
         return JSONResponse({"error": "no assembled video for this keyword yet"}, status_code=400)
@@ -2324,13 +2393,11 @@ async def review_approve(slug: str) -> JSONResponse:
                      "re-run the pipeline for this keyword to resume it before it can be uploaded",
         }, status_code=400)
 
-    held_path = video_dir / "held_for_review.json"
-    if held_path.exists():
-        held_path.rename(video_dir / "approved_for_review.json")
-    resp = await manual_upload(slug)
+    resp = await manual_upload(slug, approved=True)
     try:
         import telegram_bot as _tg
-        _tg.send(f"✅ <b>Approved from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
+        await asyncio.to_thread(
+            _tg.send, f"✅ <b>Approved from review queue</b>\n🔑 {_tg.esc(slug.replace('_',' ')[:60])}")
     except Exception:
         pass
     return resp
@@ -2343,7 +2410,7 @@ async def review_reject(slug: str) -> JSONResponse:
     automatically. Works with or without a held_for_review.json — a stuck/
     incomplete video can be rejected (discarded from the queue) too.
     """
-    video_dir = OUTPUT_DIR / slug
+    video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
     if not video_dir.is_dir():
         return JSONResponse({"error": "not found"}, status_code=404)
 
@@ -2875,7 +2942,7 @@ async def _start_telegram_listener() -> None:
             # Find matching output dir: try exact slug first, then fuzzy
             slug = re.sub(r"[^\w\s-]", "", keyword_or_slug.lower())
             slug = re.sub(r"\s+", "_", slug.strip())[:60]
-            video_dir = OUTPUT_DIR / slug
+            video_dir = _safe_video_dir(slug) or (OUTPUT_DIR / "__invalid_slug__")
             if not video_dir.exists():
                 # Fuzzy: find first folder whose name contains all words
                 words = slug.split("_")[:3]

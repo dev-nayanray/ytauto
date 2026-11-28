@@ -42,29 +42,6 @@ def _slugify(text: str) -> str:
     return text[:60]
 
 
-def _uploads_today() -> int:
-    """
-    Count videos actually uploaded today (UTC), by uploaded.txt's file mtime.
-    This is the real enforcement point for MAX_UPLOADS_PER_DAY across every
-    invocation of master.py — see the comment at its call site for why a
-    per-process count alone wasn't enough.
-    """
-    from datetime import datetime, timezone
-    if not OUTPUT_DIR.exists():
-        return 0
-    today = datetime.now(timezone.utc).date()
-    count = 0
-    for d in OUTPUT_DIR.iterdir():
-        if not d.is_dir():
-            continue
-        sentinel = d / "uploaded.txt"
-        if sentinel.exists():
-            mtime = datetime.fromtimestamp(sentinel.stat().st_mtime, tz=timezone.utc).date()
-            if mtime == today:
-                count += 1
-    return count
-
-
 # ── Single-keyword pipeline ────────────────────────────────────────────────────
 
 def _run_keyword(
@@ -207,7 +184,7 @@ def _run_keyword(
         # gets fully produced, just not published, and the dashboard /
         # Telegram bot (Human Approval Dashboard) can approve it manually.
         if not dry_run:
-            from quality_gate import run_gate
+            from quality_gate import run_gate, MIN_QUALITY_SCORE as _qg_min
             gate = run_gate(slug, keyword, script_path, visual_coverage_ratio=visual_coverage_ratio)
             if not gate.passed:
                 held_path = out_dir / "held_for_review.json"
@@ -220,9 +197,9 @@ def _run_keyword(
                     import telegram_bot as _tg
                     _tg.send(
                         f"⏸ <b>Held for review</b> — quality gate did not pass\n\n"
-                        f"🔑 {keyword[:60]}\n"
-                        f"📊 Quality score: <b>{gate.quality_score}</b> (min {60})\n"
-                        f"❗ {'; '.join(gate.reasons) or 'see dashboard for details'}\n\n"
+                        f"🔑 {_tg.esc(keyword[:60])}\n"
+                        f"📊 Quality score: <b>{gate.quality_score}</b> (min {_qg_min})\n"
+                        f"❗ {_tg.esc('; '.join(gate.reasons) or 'see dashboard for details')}\n\n"
                         f"Approve from the dashboard to publish anyway, or let it stay unpublished."
                     )
                 except Exception:
@@ -235,43 +212,36 @@ def _run_keyword(
         if dry_run:
             logger.info("[DRY-RUN] Skipping YouTube upload.")
         else:
-            # Real daily cap, enforced across ALL invocations of master.py —
-            # not just within one run's loop. MAX_UPLOADS_PER_DAY previously
-            # only capped `count` inside a single process (main()'s
-            # `min(args.count, MAX_UPLOADS_PER_DAY, 5)`); nothing stopped
-            # separate manual/scheduled runs on the same calendar day from
-            # each uploading 1 more. A real channel on this system hit 17
-            # separate uploads in a single day this way — exactly the
-            # same-day-mass-upload pattern that reads as spam to YouTube's
-            # new-channel classifiers.
-            uploaded_today = _uploads_today()
-            if uploaded_today >= MAX_UPLOADS_PER_DAY:
-                logger.warning(
-                    f"Daily upload cap reached ({uploaded_today}/{MAX_UPLOADS_PER_DAY} today) — "
-                    f"holding '{keyword}' instead of uploading. The video is fully produced; "
-                    f"it will upload on a future run once the cap resets tomorrow."
+            # The daily cap, review/rejection checks and publish-day
+            # scheduling are all enforced inside upload_video() (the single
+            # publish guard shared with the dashboard and Telegram). In
+            # "scheduled" mode a full day pushes the video to the next free
+            # day instead of refusing; in immediate modes it raises
+            # PublishBlocked and the video stays produced but unpublished.
+            if video_index >= len(publish_times):
+                logger.warning("Publish schedule exhausted — skipping upload.")
+                return True
+            from upload import PublishBlocked
+            try:
+                video_id = upload_video(
+                    video_path=video_path,
+                    thumbnail_path=thumb_path,
+                    seo={**seo, "keyword": keyword},
+                    publish_at=publish_times[video_index],
+                    output_dir=out_dir,
                 )
+            except PublishBlocked as blocked:
+                logger.warning(f"Upload held for '{keyword}': {blocked}")
                 try:
                     import telegram_bot as _tg
                     _tg.send(
-                        f"🛑 <b>Daily upload cap reached</b> ({uploaded_today}/{MAX_UPLOADS_PER_DAY})\n"
-                        f"🔑 {keyword[:60]}\n"
-                        f"Video is fully produced but not uploaded today — it will go out "
-                        f"on a future run once the cap resets."
+                        f"🛑 <b>Upload held</b>\n🔑 {_tg.esc(keyword[:60])}\n"
+                        f"{_tg.esc(str(blocked))}\n"
+                        f"The video is fully produced — approve/upload it from the dashboard later."
                     )
                 except Exception:
                     pass
                 return True
-            if video_index >= len(publish_times):
-                logger.warning("Publish schedule exhausted — skipping upload.")
-                return True
-            video_id = upload_video(
-                video_path=video_path,
-                thumbnail_path=thumb_path,
-                seo=seo,
-                publish_at=publish_times[video_index],
-                output_dir=out_dir,
-            )
             notify_video_complete(keyword, seo.get("title", keyword), video_id,
                                   thumbnail_path=thumb_path)
 
@@ -324,7 +294,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    count = min(args.count, MAX_UPLOADS_PER_DAY, 5)
+    count = max(1, min(args.count, MAX_UPLOADS_PER_DAY, 5))
     dry_run: bool = args.dry_run
 
     logger.info(f"Master pipeline starting  count={count}  dry_run={dry_run}")
