@@ -306,6 +306,15 @@ def main() -> None:
 
     logger.info(f"Master pipeline starting  count={count}  dry_run={dry_run}")
 
+    # One run at a time, no matter which scheduler started it.
+    import runcontrol
+    if not runcontrol.acquire_run_lock():
+        logger.warning(f"Another pipeline run is in progress (PID {runcontrol.lock_holder()}) — exiting.")
+        sys.exit(0)
+    import atexit
+    atexit.register(runcontrol.release_run_lock)
+    runcontrol.clear_stop()   # a stale STOP from an earlier run must not cancel this one
+
     # ── Keyword selection: queue first, then research ─────────────────────────
     # v3: the Viral Score Engine (recommend.py) only ever runs as a side
     # effect of research.py being invoked — and research.py was previously
@@ -371,6 +380,10 @@ def main() -> None:
     from keywords_queue import complete_keyword, record_failure
     successes = 0
     for i, kw in enumerate(keywords[:count]):
+        if runcontrol.stop_requested():
+            logger.warning(f"Stop requested — not starting the remaining {count - i} video(s).")
+            runcontrol.clear_stop()
+            break
         ok = _run_keyword(kw, i, dry_run, publish_times)
         if ok is None:
             continue

@@ -1057,6 +1057,12 @@ async def start_run(count: int = 1, dry_run: bool = False) -> JSONResponse:
     global _running
     if _running:
         return JSONResponse({"error": "Pipeline already running"}, status_code=409)
+    import runcontrol
+    holder = runcontrol.lock_holder()
+    if holder:
+        return JSONResponse({"error": f"Pipeline already running in another process (PID {holder})"},
+                            status_code=409)
+    count = max(1, min(int(count), 5))
     _running = True
     asyncio.create_task(_pipeline_task(count, dry_run))
     return JSONResponse({"status": "started", "count": count, "dry_run": dry_run})
@@ -1134,9 +1140,9 @@ async def _pipeline_task(count: int, dry_run: bool) -> None:
             kw_match = re.search(r"VIDEO \d+:\s+(.+)$", text)
             if kw_match:
                 _current_keyword = kw_match.group(1).strip()
-            # Stop-requested: terminate subprocess after current video finishes
-            if _stop_requested and "Pipeline complete:" in text:
-                proc.terminate()
+            # Stop is handled by master.py itself: it checks the STOP flag
+            # file (written by /api/pipeline/stop) before each video and
+            # exits cleanly after the one in progress.
 
         await proc.wait()
         _current_keyword = ""
@@ -1236,6 +1242,8 @@ async def pipeline_stop() -> JSONResponse:
     if not _running:
         return JSONResponse({"status": "not_running"})
     _stop_requested = True
+    import runcontrol
+    runcontrol.request_stop()
     await _broadcast({"type": "log", "level": "WARNING",
                       "text": "⛔ Stop requested — will halt after current video."})
     return JSONResponse({"status": "stop_requested"})
@@ -1243,18 +1251,30 @@ async def pipeline_stop() -> JSONResponse:
 
 # ── Built-in scheduler ────────────────────────────────────────────────────────
 
+_SCHEDULER_STATE = BASE / "data" / "scheduler_state.json"
+_SCHEDULER_CATCHUP_MINUTES = 120
+
+
 async def _scheduler_loop() -> None:
     """
-    Background loop: reads schedule.json every 60s and fires the pipeline
-    when the configured time matches and enabled=True.
+    Background loop: reads schedule.json every 30 s and fires the pipeline
+    once per day at/after the configured time.
+
+    The old loop fired only when the clock read exactly HH:MM during a 60 s
+    sleep cycle, so drift or a busy event loop could skip the minute, and a
+    run already in progress at that minute skipped the whole day. Now it
+    fires at any point in a catch-up window after HH:MM (waiting for a busy
+    pipeline to finish), and the last fired date is stored on disk so a
+    dashboard restart can't fire twice the same day. master.py's run lock
+    prevents overlap with scheduler.py / run.bat.
     """
     global _running
     import datetime as _dt
-    _last_fired: str = ""   # "YYYY-MM-DD HH:MM" of the last trigger
+    from jsonio import read_json, atomic_write_json
 
     while True:
         try:
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)
             sf = BASE / "schedule.json"
             if not sf.exists():
                 continue
@@ -1262,29 +1282,33 @@ async def _scheduler_loop() -> None:
                 cfg = json.loads(sf.read_text(encoding="utf-8"))
             except Exception:
                 continue
-
             if not cfg.get("enabled", False):
                 continue
 
             sched_time = cfg.get("time", "09:00")  # "HH:MM"
-            now        = _dt.datetime.now().strftime("%H:%M")
-            today_key  = _dt.datetime.now().strftime("%Y-%m-%d ") + sched_time
+            try:
+                hh, mm = (int(x) for x in sched_time.split(":"))
+            except Exception:
+                continue
+            now = _dt.datetime.now()
+            due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            today = now.strftime("%Y-%m-%d")
+            state = read_json(_SCHEDULER_STATE, default={}) or {}
+            if state.get("last_fired_date") == today:
+                continue
+            if not (due <= now <= due + _dt.timedelta(minutes=_SCHEDULER_CATCHUP_MINUTES)):
+                continue
+            if _running:
+                continue   # try again on the next tick — still inside the window
 
-            if now == sched_time and today_key != _last_fired and not _running:
-                _last_fired = today_key
-                count = int(cfg.get("count", 1))
-                logger.info(f"Scheduler: firing pipeline count={count} at {sched_time}")
-                await _broadcast({"type": "log", "level": "INFO",
-                                  "text": f"⏰ Scheduler: auto-starting pipeline ({count} video(s))"})
-                _running = True
-                asyncio.create_task(_pipeline_task(count, False))
-
-                # Send Telegram notification
-                try:
-                    from telegram_bot import notify_pipeline_start
-                    await asyncio.to_thread(notify_pipeline_start, count)
-                except Exception:
-                    pass
+            atomic_write_json(_SCHEDULER_STATE, {"last_fired_date": today, "fired_at": now.isoformat()})
+            count = int(cfg.get("count", 1))
+            logger.info(f"Scheduler: firing pipeline count={count} (scheduled {sched_time})")
+            await _broadcast({"type": "log", "level": "INFO",
+                              "text": f"⏰ Scheduler: auto-starting pipeline ({count} video(s))"})
+            _running = True
+            # master.py sends the Telegram "pipeline started" message itself.
+            asyncio.create_task(_pipeline_task(count, False))
 
         except asyncio.CancelledError:
             break
@@ -2964,6 +2988,8 @@ async def _start_telegram_listener() -> None:
         def _trigger_stop() -> None:
             global _stop_requested
             _stop_requested = True
+            import runcontrol
+            runcontrol.request_stop()
 
         def _get_analytics() -> dict:
             return _cached_analytics
