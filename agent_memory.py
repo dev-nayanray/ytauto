@@ -23,18 +23,18 @@ MEMORY_FILE = _BASE / "agent_memory.json"
 
 # ── Persistence ───────────────────────────────────────────────────────────────
 
+_EMPTY_MEMORY = {"videos": {}, "topic_scores": {}, "insights": {}, "updated_at": ""}
+
+
 def _load() -> dict:
-    if not MEMORY_FILE.exists():
-        return {"videos": {}, "topic_scores": {}, "insights": {}, "updated_at": ""}
-    try:
-        return json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {"videos": {}, "topic_scores": {}, "insights": {}, "updated_at": ""}
+    import state_store
+    return state_store.load("agent_memory", _EMPTY_MEMORY, legacy=MEMORY_FILE)
 
 
 def _save(mem: dict) -> None:
+    import state_store
     mem["updated_at"] = datetime.utcnow().isoformat()
-    _atomic_write_text(MEMORY_FILE, json.dumps(mem, indent=2, ensure_ascii=False))
+    state_store.save("agent_memory", mem)
 
 
 # ── Recording ─────────────────────────────────────────────────────────────────

@@ -330,16 +330,13 @@ def _classify_pillar(keyword: str) -> str:
 
 
 def _load_playlist_cache() -> dict:
-    if _PLAYLIST_CACHE_FILE.exists():
-        try:
-            return json.loads(_PLAYLIST_CACHE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-    return {}
+    import state_store
+    return state_store.load("playlist_cache", {}, legacy=_PLAYLIST_CACHE_FILE)
 
 
 def _save_playlist_cache(cache: dict) -> None:
-    _atomic_write_text(_PLAYLIST_CACHE_FILE, json.dumps(cache, indent=2))
+    import state_store
+    state_store.save("playlist_cache", cache)
 
 
 def _get_or_create_playlist(youtube, title: str) -> Optional[str]:

@@ -150,16 +150,13 @@ _CREDIT_ERROR_MARKERS = ("credit balance is too low", "insufficient_quota", "bil
 
 
 def _load_health() -> dict:
-    if _HEALTH_FILE.exists():
-        try:
-            return json.loads(_HEALTH_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-    return {}
+    import state_store
+    return state_store.load("anthropic_health", {}, legacy=_HEALTH_FILE)
 
 
 def _save_health(state: dict) -> None:
-    _atomic_write_text(_HEALTH_FILE, json.dumps(state, indent=2))
+    import state_store
+    state_store.save("anthropic_health", state)
 
 
 def record_anthropic_failure(error: object) -> None:
@@ -227,6 +224,40 @@ def is_anthropic_known_exhausted() -> bool:
     skip straight to their fallback instead of attempting calls known to fail.
     """
     return _load_health().get("credit_exhausted", False)
+
+
+def anthropic_preflight() -> tuple[bool, str]:
+    """
+    Decide whether the pipeline may start producing videos at all.
+
+    Every video depends on the LLM engines (script, titles, hooks,
+    thumbnails, scoring). Producing while the API is unusable used to mean
+    paying for TTS/render work on fallback content that then got held or —
+    before the gate fix — auto-published unscored. Returns (ok, reason).
+
+    When the account is flagged as exhausted, a 1-token probe call checks
+    whether it has recovered (otherwise the flag could never clear, because
+    nothing else would call the API).
+    """
+    from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
+    if not ANTHROPIC_API_KEY:
+        return False, "ANTHROPIC_API_KEY is not set"
+    if not is_anthropic_known_exhausted():
+        return True, ""
+    try:
+        import anthropic
+        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        resp = client.messages.create(model=CLAUDE_MODEL, max_tokens=1,
+                                      messages=[{"role": "user", "content": "ping"}])
+        log_usage("preflight", CLAUDE_MODEL, resp.usage.input_tokens, resp.usage.output_tokens)
+        record_anthropic_success()
+        return True, ""
+    except Exception as exc:
+        record_anthropic_failure(exc)
+        if is_anthropic_known_exhausted():
+            return False, f"Anthropic API unusable (credit/billing): {str(exc)[:200]}"
+        # A non-billing error (network blip, rate limit) — let the run try.
+        return True, ""
 
 
 def get_all() -> list[dict]:

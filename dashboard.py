@@ -1211,6 +1211,52 @@ async def download_logs():
                     headers={"Content-Disposition": 'attachment; filename="ytauto.log"'})
 
 
+@app.get("/healthz")
+async def healthz() -> JSONResponse:
+    """Unauthenticated liveness probe (no details)."""
+    return JSONResponse({"status": "ok"})
+
+
+@app.get("/api/health")
+async def health() -> JSONResponse:
+    """
+    Readiness/health summary: configuration problems, database, Anthropic
+    account state, YouTube quota, disk space and pipeline status.
+    status = "ok" | "degraded" (warnings / external service down) | "error".
+    """
+    import shutil as _sh
+    from config import validate_config
+    import cost_tracker as _ct
+    import runcontrol
+    import yt_quota
+
+    problems = validate_config(for_pipeline=True)
+    checks: dict[str, Any] = {
+        "config": [{"level": l, "message": m} for l, m in problems],
+    }
+    try:
+        import db as _db
+        with _db.get_conn() as conn:
+            conn.execute("SELECT 1").fetchone()
+        checks["database"] = "ok"
+    except Exception as exc:
+        checks["database"] = f"error: {exc}"
+    checks["anthropic_credit_exhausted"] = _ct.is_anthropic_known_exhausted()
+    checks["youtube_quota"] = yt_quota.summary()
+    checks["disk_free_gb"] = round(_sh.disk_usage(str(BASE)).free / 1e9, 1)
+    checks["pipeline_running"] = _running or bool(runcontrol.lock_holder())
+    checks["budget"] = _ct.check_budget()
+
+    status = "ok"
+    if any(l == "warning" for l, _ in problems) or checks["anthropic_credit_exhausted"] \
+            or checks["youtube_quota"]["exhausted"] or checks["disk_free_gb"] < 5 \
+            or not checks["budget"]["within_budget"]:
+        status = "degraded"
+    if any(l == "error" for l, _ in problems) or checks["database"] != "ok":
+        status = "error"
+    return JSONResponse({"status": status, "checks": checks})
+
+
 @app.get("/api/youtube/quota")
 async def youtube_quota() -> JSONResponse:
     """Rough Data API units used today (Pacific day) and whether the quota is exhausted."""
@@ -1240,6 +1286,7 @@ async def system_info() -> JSONResponse:
         "token_ok":       YOUTUBE_TOKEN_FILE.exists(),
         "secrets_ok":     _secrets_type() == "installed",
         "pipeline_running": _running,
+        "youtube_quota":  __import__("yt_quota").summary(),
     })
 
 
@@ -1610,12 +1657,8 @@ def _check_milestones_sync() -> None:
     if not YOUTUBE_API_KEY:
         return
 
-    history: dict[str, list[int]] = {}
-    if _MILESTONE_FILE.exists():
-        try:
-            history = json.loads(_MILESTONE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+    import state_store
+    history: dict[str, list[int]] = state_store.load("milestones", {}, legacy=_MILESTONE_FILE)
 
     vids = _scan_videos()
     uploaded = [(v["slug"], v["video_id"]) for v in vids if v.get("video_id")]
@@ -1646,7 +1689,7 @@ def _check_milestones_sync() -> None:
                         except Exception:
                             pass
 
-        _atomic_write_text(_MILESTONE_FILE, json.dumps(history, indent=2))
+        state_store.save("milestones", history)
     except Exception as exc:
         logger.debug(f"Milestone check failed: {exc}")
 
@@ -1660,12 +1703,8 @@ async def trigger_milestone_check() -> JSONResponse:
 
 @app.get("/api/milestones")
 async def get_milestones() -> JSONResponse:
-    history: dict = {}
-    if _MILESTONE_FILE.exists():
-        try:
-            history = json.loads(_MILESTONE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+    import state_store
+    history = state_store.load("milestones", {}, legacy=_MILESTONE_FILE)
     return JSONResponse({"milestones": history})
 
 
@@ -2536,16 +2575,13 @@ _CHANNEL_SEO_FILE = BASE / "channel_seo.json"
 
 
 def _channel_seo_load() -> dict:
-    if _CHANNEL_SEO_FILE.exists():
-        try:
-            return json.loads(_CHANNEL_SEO_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    import state_store
+    return state_store.load("channel_seo", {}, legacy=_CHANNEL_SEO_FILE)
 
 
 def _channel_seo_save(data: dict) -> None:
-    _atomic_write_text(_CHANNEL_SEO_FILE, json.dumps(data, indent=2, ensure_ascii=False))
+    import state_store
+    state_store.save("channel_seo", data)
 
 
 @app.get("/api/channel-seo")

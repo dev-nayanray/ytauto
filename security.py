@@ -65,6 +65,9 @@ class RedactingFilter(logging.Filter):
 # ── Dashboard auth ─────────────────────────────────────────────────────────────
 
 AUTH_COOKIE = "ytauto_auth"
+# Liveness probe only — returns {"status": "ok"} and nothing else, so a
+# Docker/VPS health check works without the token.
+_PUBLIC_PATHS = {"/healthz"}
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
@@ -96,6 +99,8 @@ class DashboardAuthMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        if scope["type"] == "http" and scope.get("path") in _PUBLIC_PATHS:
             return await self.app(scope, receive, send)
 
         from starlette.requests import HTTPConnection

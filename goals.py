@@ -43,16 +43,13 @@ STATUS_PAUSED    = "paused"
 # ── Persistence ───────────────────────────────────────────────────────────────
 
 def _load() -> list[dict]:
-    if not GOALS_FILE.exists():
-        return []
-    try:
-        return json.loads(GOALS_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    import state_store
+    return state_store.load("goals", [], legacy=GOALS_FILE)
 
 
 def _save(goals: list[dict]) -> None:
-    _atomic_write_text(GOALS_FILE, json.dumps(goals, indent=2, ensure_ascii=False))
+    import state_store
+    state_store.save("goals", goals)
 
 
 # ── CRUD ─────────────────────────────────────────────────────────────────────

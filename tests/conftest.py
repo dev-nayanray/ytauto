@@ -61,6 +61,13 @@ import research as _research
 _ct.COST_LOG_FILE = _TEST_DB_DIR / "cost_log.json"
 _kq.QUEUE_FILE = _TEST_DB_DIR / "keywords_queue.json"
 _research._USED_KW_FILE = _TEST_DB_DIR / "used_keywords.json"
+_ct._HEALTH_FILE = _TEST_DB_DIR / "anthropic_health.json"
+import agent_memory as _am
+import goals as _goals
+import upload as _upload
+_am.MEMORY_FILE = _TEST_DB_DIR / "agent_memory.json"
+_goals.GOALS_FILE = _TEST_DB_DIR / "goals.json"
+_upload._PLAYLIST_CACHE_FILE = _TEST_DB_DIR / "playlist_cache.json"
 
 
 @pytest.fixture(autouse=True)
