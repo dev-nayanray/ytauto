@@ -191,7 +191,7 @@ def record_anthropic_failure(error: object) -> None:
             import telegram_bot as _tg
             _tg.send(
                 "🛑 <b>Anthropic API is not usable right now</b>\n"
-                f"{str(error)[:200]}\n\n"
+                f"{_tg.esc(str(error)[:200])}\n\n"
                 "Every AI engine (script, titles, hooks, thumbnails, competitor "
                 "analysis) will keep failing and falling back to defaults until "
                 "this is fixed. Check console.anthropic.com → Plans & Billing.\n\n"

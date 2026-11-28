@@ -101,7 +101,7 @@ def _run_keyword(
                     f"🛑 <b>Monthly budget exceeded</b>\n"
                     f"Spent ${budget_status['spent']:.2f} of ${budget_status['budget']:.2f} "
                     f"({budget_status['pct_used']:.0f}%)\n\n"
-                    f"Skipped: <i>{keyword[:60]}</i>\n"
+                    f"Skipped: <i>{_tg.esc(keyword[:60])}</i>\n"
                     f"Raise the budget in the dashboard's Settings to continue."
                 )
             except Exception:
@@ -393,6 +393,13 @@ def main() -> None:
         else:
             still_queued = record_failure(kw, "pipeline failed — see log.txt")
             logger.warning(f"'{kw}' failed; {'re-queued for a later run' if still_queued else 'dropped after repeated failures'}")
+
+    if not dry_run:
+        try:
+            from upload import post_publish_tasks
+            post_publish_tasks()
+        except Exception as exc:
+            logger.debug(f"Post-publish tasks skipped: {exc}")
 
     logger.info(f"\nPipeline complete: {successes}/{count} video(s) succeeded.")
     if successes < count:

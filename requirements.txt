@@ -11,6 +11,7 @@ edge-tts>=6.1.9
 Pillow>=10.3.0
 python-dotenv>=1.0.1
 requests>=2.31.0
+numpy>=1.26          # imported directly by embeddings.py
 
 # ── Keyword research ───────────────────────────────────────────────────────────
 pytrends>=4.9.2
@@ -29,6 +30,7 @@ openai-whisper>=20231117
 
 # ── Tests ──────────────────────────────────────────────────────────────────────
 pytest>=8.0.0
+httpx>=0.27.0        # starlette TestClient (dashboard auth tests)
 
 # ── AI Memory / semantic search (Phase 2) ──────────────────────────────────────
 # Local embeddings — no new API key needed, reuses the torch install already

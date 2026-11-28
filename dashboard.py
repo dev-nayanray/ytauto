@@ -1211,6 +1211,13 @@ async def download_logs():
                     headers={"Content-Disposition": 'attachment; filename="ytauto.log"'})
 
 
+@app.get("/api/youtube/quota")
+async def youtube_quota() -> JSONResponse:
+    """Rough Data API units used today (Pacific day) and whether the quota is exhausted."""
+    import yt_quota
+    return JSONResponse(yt_quota.summary())
+
+
 @app.get("/api/system/info")
 async def system_info() -> JSONResponse:
     """Return system health info."""
@@ -1585,6 +1592,13 @@ async def _milestone_checker_loop() -> None:
         try:
             await asyncio.sleep(4 * 3600)
             await asyncio.to_thread(_check_milestones_sync)
+            try:
+                from upload import post_publish_tasks
+                n = await asyncio.to_thread(post_publish_tasks)
+                if n:
+                    logger.info(f"Post-publish: engagement comment posted on {n} newly public video(s)")
+            except Exception as exc:
+                logger.debug(f"Post-publish tasks error: {exc}")
         except asyncio.CancelledError:
             break
         except Exception as exc:
@@ -2204,13 +2218,13 @@ async def _competitor_scan_task() -> None:
             for v in result["top_videos"]:
                 a = v.get("analysis", {})
                 if a.get("is_genuinely_viral") and a.get("should_replicate") and a.get("saturation_risk") != "high":
-                    _tg.send(
+                    await asyncio.to_thread(_tg.send,
                         f"🕵️ <b>Competitor video breaking out</b>\n\n"
-                        f"<b>{v['channel_title']}</b>: {v['title'][:80]}\n"
+                        f"<b>{_tg.esc(v['channel_title'])}</b>: {_tg.esc(v['title'][:80])}\n"
                         f"👁 {v['views']:,} views ({v['views_per_hour']:.0f}/hr)\n\n"
-                        f"<b>Why:</b> {a.get('why_growing', '')}\n"
-                        f"<b>Replicate:</b> {a.get('replicate_reasoning', '')}\n"
-                        f"<b>Saturation:</b> {a.get('saturation_risk', 'unknown')}"
+                        f"<b>Why:</b> {_tg.esc(a.get('why_growing', ''))}\n"
+                        f"<b>Replicate:</b> {_tg.esc(a.get('replicate_reasoning', ''))}\n"
+                        f"<b>Saturation:</b> {_tg.esc(a.get('saturation_risk', 'unknown'))}"
                     )
         except Exception:
             pass
@@ -2449,7 +2463,8 @@ async def review_reject(slug: str) -> JSONResponse:
     _atomic_write_text((video_dir / "rejected.json"), json.dumps(data, indent=2, ensure_ascii=False))
     try:
         import telegram_bot as _tg
-        _tg.send(f"🚫 <b>Rejected from review queue</b>\n🔑 {slug.replace('_',' ')[:60]}")
+        await asyncio.to_thread(
+            _tg.send, f"🚫 <b>Rejected from review queue</b>\n🔑 {_tg.esc(slug.replace('_',' ')[:60])}")
     except Exception:
         pass
     return JSONResponse({"status": "rejected", "slug": slug})
