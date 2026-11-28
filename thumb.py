@@ -79,7 +79,7 @@ def create_thumbnail(video_path: Path, title: str, output_path: Path) -> None:
     try:
         _extract_frame(video_path, frame_path)
         img = _build_thumbnail(frame_path, title)
-        img.save(str(output_path), "JPEG", quality=95, optimize=True)
+        save_thumbnail_jpeg(img, output_path)
         logger.info(f"Thumbnail saved (fallback single-style) → {output_path}")
     finally:
         frame_path.unlink(missing_ok=True)
@@ -108,8 +108,34 @@ def _extract_frame(video_path: Path, dest: Path) -> None:
 
 
 def _style_index(title: str) -> int:
-    """Return a style index 0-3 based on a hash of the title."""
-    return hash(title) % 4
+    """Return a style index 0-3 based on a stable hash of the title.
+
+    (Python's built-in hash() of a str is randomized per process, so the
+    "same title → same style" promise didn't hold across runs.)
+    """
+    import zlib
+    return zlib.crc32(title.encode("utf-8")) % 4
+
+
+YOUTUBE_THUMB_MAX_BYTES = 2_000_000   # YouTube rejects custom thumbnails over 2 MB
+
+
+def save_thumbnail_jpeg(img: Image.Image, path: Path) -> None:
+    """Save as JPEG, lowering quality until it fits YouTube's 2 MB limit."""
+    import io
+    rgb = img.convert("RGB")
+    while True:
+        for quality in (95, 90, 85, 80, 72, 65):
+            buf = io.BytesIO()
+            rgb.save(buf, "JPEG", quality=quality, optimize=True)
+            if buf.tell() <= YOUTUBE_THUMB_MAX_BYTES:
+                path.write_bytes(buf.getvalue())
+                return
+        if rgb.width <= 640:          # YouTube's minimum recommended width
+            path.write_bytes(buf.getvalue())
+            return
+        # Still too big even at low quality (extremely noisy image): scale down.
+        rgb = rgb.resize((int(rgb.width * 0.85), int(rgb.height * 0.85)), Image.LANCZOS)
 
 
 def _build_thumbnail(frame_path: Path, title: str) -> Image.Image:
@@ -523,6 +549,20 @@ def _extract_frame_at(video_path: Path, dest: Path, seek_seconds: float) -> bool
         return False
 
 
+def concept_combos(frame_paths: list, styles: list, n: int) -> list[tuple]:
+    """
+    Up to *n* (frame_index, frame, style_name, style_fn) combinations that
+    spread across BOTH frames and styles. The old frame-major order with
+    [:n] meant 10 concepts used only the first 2 frames (5 styles each).
+    Diagonal order: every consecutive block uses each frame once with a
+    different style.
+    """
+    F, S = len(frame_paths), len(styles)
+    pairs = [(fi, si) for fi in range(F) for si in range(S)]
+    pairs.sort(key=lambda p: ((p[1] - p[0]) % S, p[0]))
+    return [(fi, frame_paths[fi], styles[si][0], styles[si][1]) for fi, si in pairs[:n]]
+
+
 def generate_concepts(video_path: Path, title: str, work_dir: Path,
                        n: int = N_CONCEPTS_DEFAULT) -> list[dict]:
     """
@@ -545,17 +585,14 @@ def generate_concepts(video_path: Path, title: str, work_dir: Path,
     if not frame_paths:
         return []
 
-    combos = [(f, style_name, style_fn)
-              for f in frame_paths for style_name, style_fn in _ALL_STYLES][:n]
-
     concepts: list[dict] = []
-    for i, (frame_path, style_name, style_fn) in enumerate(combos):
+    for i, (fi, frame_path, style_name, style_fn) in enumerate(concept_combos(frame_paths, _ALL_STYLES, n)):
         try:
             base = Image.open(frame_path).convert("RGB").resize((THUMB_W, THUMB_H), Image.LANCZOS)
             rendered = style_fn(base, title)
             concept_path = work_dir / f"concept_{i:02d}.jpg"
             rendered.save(str(concept_path), "JPEG", quality=92)
-            concepts.append({"path": concept_path, "style": style_name, "frame_index": i})
+            concepts.append({"path": concept_path, "style": style_name, "frame_index": fi})
         except Exception as exc:
             logger.warning(f"Concept render failed ({style_name}, frame {i}): {exc}")
     logger.info(f"Thumbnail AI: rendered {len(concepts)} concepts")
@@ -629,6 +666,12 @@ def _score_concept_llm(image_path: Path, title: str, slug: str = "") -> dict:
     if not ANTHROPIC_API_KEY:
         return {}
     try:
+        from cost_tracker import is_anthropic_known_exhausted
+        if is_anthropic_known_exhausted():
+            return {}   # don't fire 10 vision calls that are known to fail
+    except Exception:
+        pass
+    try:
         import anthropic
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         data = base64.b64encode(image_path.read_bytes()).decode("ascii")
@@ -669,6 +712,11 @@ Return ONLY JSON, no markdown:
         m = re.search(r"\{.*\}", raw, re.DOTALL)
         return _json.loads(m.group()) if m else {}
     except Exception as exc:
+        try:
+            from cost_tracker import record_anthropic_failure
+            record_anthropic_failure(exc)
+        except Exception:
+            pass
         logger.warning(f"Thumbnail vision scoring failed for {image_path}: {exc}")
         return {}
 
@@ -737,7 +785,7 @@ def run_thumbnail_engine(video_path: Path, title: str, slug: str,
         pass
 
     best = concepts[chosen_idx]
-    Image.open(best["path"]).convert("RGB").save(str(output_path), "JPEG", quality=95, optimize=True)
+    save_thumbnail_jpeg(Image.open(best["path"]), output_path)
     logger.info(
         "Thumbnail AI: selected '%s' (frame %d) — score %.1f — %d concepts scored",
         best["style"], best["frame_index"], best["score"], len(concepts),

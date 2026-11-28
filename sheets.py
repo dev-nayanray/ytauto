@@ -48,9 +48,22 @@ def _sheets_service():
     return build("sheets", "v4", credentials=_get_creds())
 
 
+def _stored_sheet_id() -> str:
+    try:
+        import state_store
+        return (state_store.load("google_sheet", {}) or {}).get("id", "")
+    except Exception:
+        return ""
+
+
 def _ensure_spreadsheet(svc) -> str:
-    """Return sheet ID from env, or create a new spreadsheet and save ID."""
-    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "").strip()
+    """Return sheet ID from env / the database, or create a new spreadsheet and save its ID.
+
+    The created ID used to be saved only into .env — where .env is absent
+    or read-only (Docker, a VPS with env vars) every run created yet
+    another new spreadsheet. It is now also stored in the database.
+    """
+    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "").strip() or _stored_sheet_id()
     if sheet_id:
         return sheet_id
 
@@ -89,6 +102,11 @@ def _ensure_spreadsheet(svc) -> str:
             with open(env_path, "a", encoding="utf-8") as f:
                 f.write(f"\nGOOGLE_SHEET_ID={sheet_id}\n")
     os.environ["GOOGLE_SHEET_ID"] = sheet_id
+    try:
+        import state_store
+        state_store.save("google_sheet", {"id": sheet_id})
+    except Exception as exc:
+        logger.warning(f"Could not store the new spreadsheet ID: {exc}")
     return sheet_id
 
 
@@ -168,6 +186,19 @@ def sync_video(keyword: str, output_dir: Path,
         rank_str, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
     ]
 
+    # Pipeline state (held / rejected / scheduled / published / failed) is
+    # more useful than the file-based "assembled"/"uploaded" guess.
+    try:
+        import db as _db
+        st = (_db.get_video(output_dir.name) or {}).get("state")
+        if st:
+            row[2] = st
+    except Exception:
+        pass
+    # USER_ENTERED parses cells like a person typing — a title or keyword
+    # starting with = + - @ became a formula (spreadsheet formula injection).
+    row = [safe_cell(v) for v in row]
+
     try:
         existing_row = _find_row(svc, sheet_id, keyword)
         if existing_row:
@@ -195,8 +226,24 @@ def sync_video(keyword: str, output_dir: Path,
     return url
 
 
+def safe_cell(value: str) -> str:
+    """Make text cells literal: prefix ' to values Sheets would treat as a formula."""
+    v = "" if value is None else str(value)
+    if v and v[0] in "=+-@\t\r" and not _is_number(v):
+        return "'" + v
+    return v
+
+
+def _is_number(v: str) -> bool:
+    try:
+        float(v)
+        return True
+    except ValueError:
+        return False
+
+
 def get_sheet_url() -> str:
-    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "").strip()
+    sheet_id = os.environ.get("GOOGLE_SHEET_ID", "").strip() or _stored_sheet_id()
     if sheet_id:
         return f"https://docs.google.com/spreadsheets/d/{sheet_id}"
     return ""

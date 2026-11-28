@@ -162,7 +162,8 @@ async def _start_telegram_listener() -> None:
             }
 
         async def _trigger_run(count: int, dry_run: bool) -> None:
-            if _core._running:
+            import runcontrol
+            if _core._running or runcontrol.lock_holder():
                 return
             _core._running = True
             asyncio.create_task(_pipeline._pipeline_task(count, dry_run))

@@ -82,12 +82,24 @@ Rules:
 
 Write the script now:"""
 
+    from cost_tracker import is_anthropic_known_exhausted, log_usage, record_anthropic_failure
+    if is_anthropic_known_exhausted():
+        raise RuntimeError("Anthropic API known unusable (credit/billing) — not generating a Short script")
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-    msg = client.messages.create(
-        model=CLAUDE_MODEL,
-        max_tokens=300,
-        messages=[{"role": "user", "content": prompt}],
-    )
+    try:
+        msg = client.messages.create(
+            model=CLAUDE_MODEL,
+            max_tokens=300,
+            messages=[{"role": "user", "content": prompt}],
+        )
+    except Exception as exc:
+        record_anthropic_failure(exc)
+        raise
+    try:
+        log_usage("short_script", CLAUDE_MODEL, msg.usage.input_tokens, msg.usage.output_tokens,
+                  slug=output_path.parent.parent.name, keyword=keyword)
+    except Exception:
+        pass
     text = msg.content[0].text.strip()
     output_path.write_text(text, encoding="utf-8")
     return text
@@ -96,37 +108,48 @@ Write the script now:"""
 def _generate_voice(script: str, output_path: Path) -> None:
     if output_path.exists():
         return
-    import tempfile
     from voice import generate_voice
-    tmp = Path(tempfile.mktemp(suffix=".txt"))
-    tmp.write_text(script, encoding="utf-8")
-    try:
-        generate_voice(tmp, output_path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    # voice.generate_voice reads a script file; short/script.txt already holds
+    # exactly this text (written by _generate_short_script) — no temp file needed.
+    script_path = output_path.parent / "script.txt"
+    if not script_path.exists():
+        script_path.write_text(script, encoding="utf-8")
+    generate_voice(script_path, output_path)
+
+
+def pick_portrait_file(video_files: list[dict]) -> dict | None:
+    """
+    Best rendition for a 1080x1920 Short: the largest portrait file that is
+    no wider than SHORT_W (sharp, without downloading a 4K file). The old
+    code sorted ascending and took the FIRST file <= 720 px wide — i.e. the
+    lowest resolution available (often 240p), upscaled to 1080x1920.
+    """
+    files = [f for f in video_files if f.get("link") and f.get("width") and f.get("height")]
+    portrait = [f for f in files if f["height"] >= f["width"]] or files
+    fitting = [f for f in portrait if f["width"] <= SHORT_W]
+    pool = fitting or portrait
+    return max(pool, key=lambda f: f["width"] * f["height"]) if pool else None
 
 
 def _download_portrait_clips(keyword: str, clips_dir: Path) -> None:
     """Download 4 portrait-oriented clips from Pexels."""
     import requests
+    from visuals import _stream_download
     headers = {"Authorization": PEXELS_API_KEY}
     params  = {"query": keyword, "per_page": 4, "orientation": "portrait", "size": "medium"}
     try:
         resp = requests.get("https://api.pexels.com/videos/search", headers=headers, params=params, timeout=15)
+        resp.raise_for_status()
         videos = resp.json().get("videos", [])
         for i, vid in enumerate(videos[:4]):
-            files = sorted(vid.get("video_files", []), key=lambda f: f.get("width", 0))
-            portrait = next((f for f in files if f.get("width", 0) <= 720), files[0] if files else None)
+            portrait = pick_portrait_file(vid.get("video_files", []))
             if not portrait:
                 continue
             clip_path = clips_dir / f"clip_{i:02d}.mp4"
             if clip_path.exists():
                 continue
-            r = requests.get(portrait["link"], stream=True, timeout=60)
-            with open(clip_path, "wb") as fh:
-                for chunk in r.iter_content(65536):
-                    fh.write(chunk)
-            logger.info(f"Short clip {i}: {clip_path.name}")
+            _stream_download(portrait["link"], clip_path)   # .part + rename
+            logger.info(f"Short clip {i}: {clip_path.name} ({portrait['width']}x{portrait['height']})")
     except Exception as exc:
         logger.warning(f"Portrait clip download failed: {exc}")
 
@@ -144,7 +167,10 @@ def _assemble_short(voice_path: Path, clips_dir: Path, out_path: Path) -> None:
          str(voice_path)],
         capture_output=True, text=True,
     )
-    duration = min(float(probe.stdout.strip() or "58"), SHORT_MAX_SECONDS)
+    voice_dur = float(probe.stdout.strip() or "58")
+    if voice_dur > SHORT_MAX_SECONDS:
+        logger.warning(f"Short narration is {voice_dur:.0f}s — cut at {SHORT_MAX_SECONDS}s to stay a Short")
+    duration = min(voice_dur, SHORT_MAX_SECONDS)
 
     # Build concat filter — loop clips to fill duration
     filter_parts = []
@@ -163,52 +189,66 @@ def _assemble_short(voice_path: Path, clips_dir: Path, out_path: Path) -> None:
     for clip in clips:
         input_args += ["-stream_loop", "-1", "-t", str(clip_dur), "-i", str(clip)]
 
-    subprocess.run(
-        [FFMPEG_EXE, "-y"]
-        + input_args
-        + ["-i", str(voice_path),
-           "-filter_complex", filtergraph,
-           "-map", "[vout]", "-map", f"{len(clips)}:a",
-           "-c:v", "libx264", "-preset", "fast", "-crf", "22",
-           "-c:a", "aac", "-b:a", "192k",
-           "-t", str(duration),
-           "-movflags", "+faststart",
-           str(out_path)],
-        check=True,
-        capture_output=True,
+    from assemble import _ffmpeg   # writes .part and renames on success; readable errors
+    _ffmpeg(
+        *input_args,
+        "-i", str(voice_path),
+        "-filter_complex", filtergraph,
+        "-map", "[vout]", "-map", f"{len(clips)}:a",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "22",
+        "-c:a", "aac", "-b:a", "192k",
+        "-t", str(duration),
+        "-movflags", "+faststart",
+        str(out_path),
     )
 
 
 def upload_short(short_video_path: Path, keyword: str, output_dir: Path) -> str:
-    """Upload the Short to YouTube. Returns video ID."""
-    from upload import get_youtube_service
+    """
+    Upload the Short to YouTube. Returns video ID.
+
+    Goes through the same publish guard as long-form uploads: a Short is
+    never uploaded for a video that was rejected or is still held for
+    review, it follows YOUTUBE_PRIVACY ("scheduled" = goes public together
+    with / after its long-form video instead of instantly), its metadata is
+    sanitized, and the resumable upload retries transient errors.
+    """
+    from datetime import datetime, timedelta, timezone
     from googleapiclient.http import MediaFileUpload
+    from upload import (PublishBlocked, _build_status, _execute_resumable, get_youtube_service,
+                        publish_guard, sanitize_metadata)
 
     sentinel = output_dir / "short" / "uploaded.txt"
     if sentinel.exists():
         return sentinel.read_text(encoding="utf-8").strip()
 
-    yt = get_youtube_service()
-    title = f"{keyword[:60]} #Shorts"
-    body = {
-        "snippet": {
-            "title":      title,
-            "description": f"Quick tip about {keyword}\n\n#Shorts #AI #Tech",
-            "tags":        ["shorts", "ai", "tech", keyword[:30]],
-            "categoryId":  "28",
-        },
-        "status": {
-            "privacyStatus":            "public",
-            "selfDeclaredMadeForKids":  False,
-        },
-    }
-    media   = MediaFileUpload(str(short_video_path), mimetype="video/mp4", resumable=True, chunksize=256*1024)
-    request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    allowed, reason = publish_guard(output_dir, approved=(output_dir / "approved_for_review.json").exists())
+    if not allowed:
+        raise PublishBlocked(f"Short not uploaded: {reason}")
 
-    response = None
-    while response is None:
-        _, response = request.next_chunk()
-    video_id = response["id"]
+    # Publish alongside the main video when it is scheduled, otherwise ~2 h out.
+    publish_at = datetime.now(timezone.utc) + timedelta(hours=2)
+    main_pa = output_dir / "publish_at.txt"
+    if main_pa.exists():
+        try:
+            publish_at = max(publish_at, datetime.fromisoformat(main_pa.read_text(encoding="utf-8").strip())
+                             + timedelta(hours=1))
+        except Exception:
+            pass
+
+    title, description, tags = sanitize_metadata(
+        f"{keyword[:80]} #Shorts", f"Quick tip about {keyword}\n\n#Shorts #AI #Tech",
+        ["shorts", "ai", "tech", keyword[:30]],
+    )
+    yt = get_youtube_service()
+    body = {
+        "snippet": {"title": title, "description": description, "tags": tags, "categoryId": "28"},
+        "status": _build_status(publish_at),
+    }
+    media   = MediaFileUpload(str(short_video_path), mimetype="video/mp4", resumable=True,
+                              chunksize=8 * 1024 * 1024)
+    request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    video_id = _execute_resumable(request)
 
     sentinel.write_text(video_id, encoding="utf-8")
     logger.info(f"Short uploaded → https://youtube.com/shorts/{video_id}")
