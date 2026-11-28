@@ -7,6 +7,8 @@ Tracks replied comments in output_dir/replied_comments.json to avoid duplicates.
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 from pathlib import Path
 
 import anthropic
@@ -103,7 +105,7 @@ def reply_to_comments(video_id: str, output_dir: Path, max_replies: int = 5) -> 
         except Exception as exc:
             logger.warning(f"Failed to post reply: {exc}")
 
-    replied_file.write_text(json.dumps(list(replied), indent=2), encoding="utf-8")
+    _atomic_write_text(replied_file, json.dumps(list(replied), indent=2))
     logger.info(f"Auto-reply: {posted} new replies posted for video {video_id}")
     return posted
 

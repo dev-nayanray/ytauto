@@ -41,29 +41,54 @@ _YEAR     = str(datetime.datetime.now().year)
 _USED_KW_FILE = _BASE / "used_keywords.json"
 
 
+_used_migrated = False
+
+
+def _migrate_used_once() -> None:
+    """Import the legacy used_keywords.json into the SQLite used_keywords table once."""
+    global _used_migrated
+    if _used_migrated:
+        return
+    _used_migrated = True
+    if not _USED_KW_FILE.exists():
+        return
+    try:
+        data = json.loads(_USED_KW_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.error(f"used_keywords.json unreadable ({exc}) — not migrated")
+        return
+    import db
+    with db.get_conn() as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO used_keywords (keyword_lc, used_on) VALUES (?,?)",
+            [(k.lower().strip(), v) for k, v in data.items()],
+        )
+    _USED_KW_FILE.rename(_USED_KW_FILE.with_suffix(".json.migrated"))
+
+
 def _load_used() -> dict[str, str]:
     """Returns {keyword_lower: iso_date_used}."""
-    if not _USED_KW_FILE.exists():
-        return {}
+    import db
+    _migrate_used_once()
     try:
-        return json.loads(_USED_KW_FILE.read_text(encoding="utf-8"))
-    except Exception:
+        with db.get_conn() as conn:
+            return {r["keyword_lc"]: r["used_on"] for r in conn.execute("SELECT * FROM used_keywords")}
+    except Exception as exc:
+        logger.warning(f"used_keywords read failed: {exc}")
         return {}
-
-
-def _save_used(used: dict) -> None:
-    _USED_KW_FILE.write_text(json.dumps(used, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def _mark_used(keywords: list[str]) -> None:
-    used = _load_used()
+    import db
+    _migrate_used_once()
     today = datetime.date.today().isoformat()
-    for kw in keywords:
-        used[kw.lower().strip()] = today
-    # Prune entries older than 60 days
     cutoff = (datetime.date.today() - datetime.timedelta(days=60)).isoformat()
-    used = {k: v for k, v in used.items() if v >= cutoff}
-    _save_used(used)
+    with db.get_conn() as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO used_keywords (keyword_lc, used_on) VALUES (?,?)",
+            [(kw.lower().strip(), today) for kw in keywords],
+        )
+        conn.execute("DELETE FROM used_keywords WHERE used_on < ?", (cutoff,))
 
 
 def _recently_used(keyword: str, days: int = 30) -> bool:
@@ -114,10 +139,9 @@ def _is_on_niche(text: str) -> bool:
 
 # ── Slug / assembled check ────────────────────────────────────────────────────
 def _slugify(text: str) -> str:
-    text = re.sub(r"[^\w\s-]", "", text.lower())
-    text = re.sub(r"\s+", "_", text.strip())
-    return text[:60]
-
+    """Shared slug rule — see config.slugify."""
+    from config import slugify
+    return slugify(text)
 
 def _already_assembled(keyword: str) -> bool:
     return (OUTPUT_DIR / _slugify(keyword) / "video.mp4").exists()

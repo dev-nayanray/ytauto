@@ -7,6 +7,8 @@ structure and enforces YouTube character limits before persisting to seo.json.
 import datetime
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -183,7 +185,7 @@ Exactly 3 hashtags. Capitalise each word. Format: #AITools #HowTo #MachineLearni
     data = _enforce_limits(data)
     data = _inject_timestamps(data, script_path)  # add this line
 
-    output_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(output_path, json.dumps(data, indent=2, ensure_ascii=False))
     logger.info(f"SEO metadata saved → {output_path}")
     return data
 

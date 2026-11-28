@@ -9,6 +9,7 @@ Windows note: FFmpeg's subtitles filter requires a specially escaped path.
 The helper _srt_filter_path() handles the C:/… drive-letter escaping.
 """
 import json
+import os
 import logging
 import subprocess
 from pathlib import Path
@@ -199,12 +200,29 @@ def _render(
 
 
 def _ffmpeg(*args: str) -> None:
-    """Run FFmpeg with the given arguments; raises RuntimeError on failure."""
-    cmd = [FFMPEG_EXE, "-y"] + list(args)
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        tail = result.stderr[-3_000:]
-        raise RuntimeError(f"FFmpeg failed (exit {result.returncode}):\n{tail}")
+    """
+    Run FFmpeg with the given arguments; raises RuntimeError on failure.
+
+    The last argument is the output file. FFmpeg writes to
+    ``<name>.part<ext>`` and the file is renamed into place only after a
+    clean exit — every stage skips work when its output already exists, so a
+    crash mid-encode must never leave a truncated file at the real path
+    (it would be treated as finished and uploaded).
+    """
+    args_l = list(args)
+    final = Path(args_l[-1])
+    part = final.with_name(f"{final.stem}.part{final.suffix}")
+    args_l[-1] = str(part)
+    cmd = [FFMPEG_EXE, "-y"] + args_l
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            tail = result.stderr[-3_000:]
+            raise RuntimeError(f"FFmpeg failed (exit {result.returncode}):\n{tail}")
+        os.replace(part, final)
+    finally:
+        if part.exists():
+            part.unlink(missing_ok=True)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
