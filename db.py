@@ -69,6 +69,21 @@ def _loads(text: Optional[str], default: Any = None) -> Any:
 
 # ── Connection management ──────────────────────────────────────────────────────
 
+# Columns added after a table already existed in users' databases
+# (CREATE TABLE IF NOT EXISTS never alters an existing table).
+_ADDED_COLUMNS = {
+    "videos": [("state", "TEXT"), ("state_updated_at", "TEXT"), ("last_error", "TEXT")],
+}
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    for table, cols in _ADDED_COLUMNS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, typ in cols:
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+
+
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
     """Yield a connection with row access by column name. Commits on exit."""
@@ -82,6 +97,7 @@ def get_conn() -> Iterator[sqlite3.Connection]:
             # Every process (master.py, dashboard, tests) gets the full schema
             # on first use, even if it never called init_db().
             conn.executescript(_SCHEMA)
+            _add_missing_columns(conn)
             _schema_ready.add(str(DB_PATH))
         try:
             yield conn
@@ -149,6 +165,9 @@ CREATE TABLE IF NOT EXISTS videos (
     predicted_retention     REAL,
     predicted_views         REAL,
     gate_passed             INTEGER,
+    state                   TEXT,   -- see VIDEO_STATES
+    state_updated_at        TEXT,
+    last_error              TEXT,
     created_at              TEXT NOT NULL,
     updated_at              TEXT NOT NULL,
     FOREIGN KEY(idea_id) REFERENCES ideas(id)
@@ -453,7 +472,7 @@ def upsert_video(slug: str, **fields: Any) -> None:
         "avg_percentage_viewed", "watch_time_minutes", "subscribers_gained",
         "returning_viewers_pct", "retention_curve", "traffic_sources",
         "quality_score", "predicted_ctr", "predicted_retention",
-        "predicted_views", "gate_passed",
+        "predicted_views", "gate_passed", "state", "state_updated_at", "last_error",
     }
     data = {k: v for k, v in fields.items() if k in allowed}
     for json_field in ("retention_curve", "traffic_sources"):
@@ -793,3 +812,37 @@ def mark_idea_produced(keyword: str) -> int:
             (_now(), keyword),
         )
         return cur.rowcount
+
+
+# ── Per-video pipeline state machine ───────────────────────────────────────────
+#
+#   planned → scripted → voiced → assembled → seo_done → thumbnailed
+#     → gate_passed → scheduled → published
+#     → held  → approved → scheduled → published
+#     → held  → rejected
+#   any stage → failed   (last_error says where/why; a re-run resumes)
+#
+# Files on disk stay the source of truth for *what exists* (every stage is
+# still idempotent); the state is the single answer to "where is this video
+# and why", which the dashboard and the review queue read.
+
+VIDEO_STATES = (
+    "planned", "scripted", "voiced", "assembled", "seo_done", "thumbnailed",
+    "gate_passed", "held", "approved", "rejected", "scheduled", "published", "failed",
+)
+
+
+def set_video_state(slug: str, state: str, error: str | None = None, **fields: Any) -> None:
+    if state not in VIDEO_STATES:
+        raise ValueError(f"unknown video state {state!r}")
+    upsert_video(slug, state=state, state_updated_at=_now(),
+                 last_error=(error or "")[:1000] if state == "failed" else None, **fields)
+
+
+def get_video_states() -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT slug, keyword, state, state_updated_at, last_error, video_id, publish_at, quality_score "
+            "FROM videos WHERE state IS NOT NULL ORDER BY state_updated_at DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]

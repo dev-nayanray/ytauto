@@ -140,3 +140,46 @@ def test_load_returns_independent_default():
     a = state_store.load("pytest_missing", {"x": []})
     a["x"].append(1)
     assert state_store.load("pytest_missing", {"x": []}) == {"x": []}
+
+
+# ── #3 per-video state machine ──────────────────────────────────────────────────
+
+def test_video_state_transitions_and_failure_reason():
+    import db
+    db.set_video_state("pytest_sm", "planned", keyword="kw")
+    db.set_video_state("pytest_sm", "failed", error="voice: edge-tts timeout")
+    v = db.get_video("pytest_sm")
+    assert v["state"] == "failed" and "edge-tts" in v["last_error"]
+    db.set_video_state("pytest_sm", "scheduled", video_id="abc")
+    v = db.get_video("pytest_sm")
+    assert v["state"] == "scheduled" and v["last_error"] is None
+    with pytest.raises(ValueError):
+        db.set_video_state("pytest_sm", "teleported")
+
+
+def test_old_database_gets_new_columns(tmp_path, monkeypatch):
+    import sqlite3
+    import db
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE videos (slug TEXT PRIMARY KEY, keyword TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+    conn.commit(); conn.close()
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "DATA_DIR", tmp_path)
+    db.set_video_state("pytest_old", "planned")
+    assert db.get_video("pytest_old")["state"] == "planned"
+
+
+def test_scheduled_video_becomes_published(tmp_path, monkeypatch):
+    import db
+    import upload
+    from datetime import datetime, timedelta, timezone
+    monkeypatch.setattr(upload, "OUTPUT_DIR", tmp_path)
+    d = tmp_path / "pytest_pub"
+    d.mkdir()
+    (d / "uploaded.txt").write_text("vid")
+    (d / "publish_at.txt").write_text((datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat())
+    (d / "engagement_comment.txt").write_text("vid")       # comment already done
+    db.set_video_state("pytest_pub", "scheduled")
+    upload.post_publish_tasks()
+    assert db.get_video("pytest_pub")["state"] == "published"
