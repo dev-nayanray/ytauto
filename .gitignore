@@ -28,3 +28,24 @@ env/
 .vscode/
 .idea/
 *.swp
+
+# ── Runtime state & logs (machine-specific, may contain secrets) ───────────────
+log.txt
+log.txt.*
+*.log
+data/
+scheduler.log
+agent_memory.json
+agent_settings.json
+anthropic_health.json
+channel_settings.json
+cost_log.json
+goals.json
+keywords_queue.json
+milestones.json
+playlist_cache.json
+schedule.json
+used_keywords.json
+config/channel-identity.json
+STOP
+*.part

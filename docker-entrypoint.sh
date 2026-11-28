@@ -48,5 +48,10 @@ if [ -n "$missing" ]; then
     echo "[entrypoint] Dashboard will start but pipeline may fail."
 fi
 
+if [ -z "$DASHBOARD_TOKEN" ]; then
+    echo "[entrypoint] WARNING: DASHBOARD_TOKEN is not set — the dashboard will refuse"
+    echo "[entrypoint]          every non-loopback request (403). Set it to sign in remotely."
+fi
+
 echo "[entrypoint] Handing off to: $*"
 exec "$@"
