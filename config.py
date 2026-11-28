@@ -50,6 +50,30 @@ BASE_DIR: Path = Path(__file__).parent
 OUTPUT_DIR: Path = BASE_DIR / "output"
 OUTPUT_DIR.mkdir(exist_ok=True)
 
+# ── Slugs (output folder names) ─────────────────────────────────────────────────
+def slugify(text: str) -> str:
+    """
+    Filesystem-safe folder name for a keyword.
+
+    Up to 60 chars the slug is unchanged from earlier versions (existing
+    output folders keep matching). Longer keywords used to be cut at 60
+    chars, so two different keywords sharing a 60-char prefix collided and
+    reused each other's cached script/video — they now get a short hash of
+    the full keyword appended, unless a legacy folder already exists.
+    """
+    import hashlib
+    import re as _re
+    base = _re.sub(r"[^\w\s-]", "", text.lower())
+    base = _re.sub(r"[\s]+", "_", base.strip())
+    if len(base) <= 60:
+        return base
+    legacy = base[:60]
+    if (OUTPUT_DIR / legacy).exists():
+        return legacy
+    digest = hashlib.sha1(text.strip().lower().encode("utf-8")).hexdigest()[:8]
+    return f"{base[:51]}_{digest}"
+
+
 # ── API credentials ────────────────────────────────────────────────────────────
 ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
 PEXELS_API_KEY: str = os.environ.get("PEXELS_API_KEY", "")

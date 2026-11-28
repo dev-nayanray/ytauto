@@ -7,6 +7,8 @@ structure and enforces YouTube character limits before persisting to seo.json.
 import datetime
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 import re
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -183,56 +185,124 @@ Exactly 3 hashtags. Capitalise each word. Format: #AITools #HowTo #MachineLearni
     data = _enforce_limits(data)
     data = _inject_timestamps(data, script_path)  # add this line
 
-    output_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(output_path, json.dumps(data, indent=2, ensure_ascii=False))
     logger.info(f"SEO metadata saved → {output_path}")
     return data
 
 
+MIN_CHAPTER_GAP_S = 10        # YouTube drops ALL chapters if any is shorter
+MIN_CHAPTERS = 3              # ...or if there are fewer than 3
+_STOPWORDS = set("the a an and or of to in on for with is are this that you your it its how what why "
+                 "be can will from by at as".split())
+
+
+def _fmt_ts(seconds: float) -> str:
+    seconds = int(max(0, seconds))
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _audio_duration(script_path: Path, word_count: int) -> float:
+    """Real voice-over length (ffprobe on voice.mp3), else a TTS-rate-aware estimate."""
+    voice = script_path.parent / "voice.mp3"
+    if voice.exists():
+        try:
+            from assemble import _probe_duration
+            return float(_probe_duration(voice))
+        except Exception:
+            pass
+    try:
+        from config import TTS_RATE, WORDS_PER_MINUTE
+        rate = 1 + int(str(TTS_RATE).strip().rstrip("%") or 0) / 100
+    except Exception:
+        WORDS_PER_MINUTE, rate = 150, 1.0
+    return word_count / (WORDS_PER_MINUTE * rate) * 60
+
+
+def _tokens(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STOPWORDS and len(w) > 2}
+
+
+def build_chapters(script_text: str, outline: dict | None, duration_s: float) -> list[tuple[float, str]]:
+    """
+    Chapters as (start_seconds, title). Section titles come from the script
+    outline; each is placed at the paragraph that best matches its
+    title/key point (in order), and times are scaled to the real audio
+    length. Chapters closer than MIN_CHAPTER_GAP_S are merged.
+    """
+    clean = re.sub(r"\[VISUAL:[^\]]*\]", "", script_text)
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", clean) if p.strip()]
+    if not paragraphs or duration_s <= 0:
+        return []
+    word_offsets, total = [], 0
+    for p in paragraphs:
+        word_offsets.append(total)
+        total += len(p.split())
+    total = max(total, 1)
+    to_time = lambda words: words / total * duration_s  # noqa: E731
+
+    chapters: list[tuple[float, str]] = [(0.0, "Intro")]
+    sections = (outline or {}).get("sections") or []
+    if sections:
+        start_idx = 1
+        for sec in sections:
+            title = (sec.get("title") or "").strip()
+            if not title:
+                continue
+            want = _tokens(title + " " + (sec.get("key_point") or ""))
+            best_i, best_score = None, 0.0
+            for i in range(start_idx, len(paragraphs)):
+                score = len(want & _tokens(paragraphs[i])) / (len(want) or 1)
+                if score > best_score:
+                    best_i, best_score = i, score
+            if best_i is None:
+                continue
+            chapters.append((to_time(word_offsets[best_i]), title[:60]))
+            start_idx = best_i + 1
+    else:
+        # No outline: a chapter roughly every 90 s, named after its opening words.
+        next_t = 90.0
+        for i in range(1, len(paragraphs)):
+            t = to_time(word_offsets[i])
+            if t >= next_t:
+                words = re.findall(r"[\w'’-]+", paragraphs[i])[:6]
+                chapters.append((t, " ".join(words).rstrip(".,") or f"Part {len(chapters)}"))
+                next_t = t + 90.0
+    recap_t = duration_s - 30
+    if recap_t > chapters[-1][0] + MIN_CHAPTER_GAP_S:
+        chapters.append((recap_t, "Recap & Key Takeaways"))
+
+    # Enforce YouTube's rules: increasing, >= 10 s apart, last one >= 10 s long.
+    merged: list[tuple[float, str]] = []
+    for t, name in chapters:
+        if merged and t - merged[-1][0] < MIN_CHAPTER_GAP_S:
+            continue
+        merged.append((t, name))
+    while len(merged) > 1 and duration_s - merged[-1][0] < MIN_CHAPTER_GAP_S:
+        merged.pop()
+    return merged if len(merged) >= MIN_CHAPTERS else []
+
+
 def _inject_timestamps(data: SeoData, script_path: Path) -> SeoData:
-    """Replace [TIMESTAMPS] placeholder with real chapter markers derived from script word count."""
+    """Replace [TIMESTAMPS] with chapters YouTube will actually accept (or remove it)."""
     if "[TIMESTAMPS]" not in data.get("description", ""):
         return data
-    if not script_path.exists():
-        data["description"] = data["description"].replace("[TIMESTAMPS]", "")
-        return data
-
-    text = script_path.read_text(encoding="utf-8")
-    # Strip [VISUAL:...] cues from word count
-    clean = re.sub(r'\[VISUAL:[^\]]*\]', '', text)
-    words = clean.split()
-
-    # Build chapters every ~200 words
-    WORDS_PER_MINUTE = 150
-    chapters = []
-    chapter_size = 200
-    cumulative_seconds = 0
-
-    # Intro is always 0:00
-    chapters.append(("0:00", "Intro"))
-
-    i = 0
-    chapter_num = 1
-    chapter_names = ["What You'll Learn", "Getting Started", "Deep Dive", "Key Tips", "Advanced Strategies", "Common Mistakes", "Best Practices", "Final Thoughts"]
-
-    while i + chapter_size < len(words):
-        i += chapter_size
-        cumulative_seconds = int((i / WORDS_PER_MINUTE) * 60)
-        mins = cumulative_seconds // 60
-        secs = cumulative_seconds % 60
-        name = chapter_names[min(chapter_num - 1, len(chapter_names) - 1)]
-        chapters.append((f"{mins}:{secs:02d}", name))
-        chapter_num += 1
-        if chapter_num > len(chapter_names):
-            break
-
-    # Add outro
-    total_secs = int((len(words) / WORDS_PER_MINUTE) * 60) - 15
-    if total_secs > 0:
-        m, s = divmod(max(0, total_secs), 60)
-        chapters.append((f"{m}:{s:02d}", "Recap & Key Takeaways"))
-
-    timestamp_block = "\n📌 Chapters:\n" + "\n".join(f"{ts} {name}" for ts, name in chapters)
-    data["description"] = data["description"].replace("[TIMESTAMPS]", timestamp_block)
+    block = ""
+    if script_path.exists():
+        text = script_path.read_text(encoding="utf-8")
+        outline = None
+        outline_path = script_path.parent / "outline.json"
+        if outline_path.exists():
+            try:
+                outline = json.loads(outline_path.read_text(encoding="utf-8"))
+            except Exception:
+                outline = None
+        words = len(re.sub(r"\[VISUAL:[^\]]*\]", "", text).split())
+        chapters = build_chapters(text, outline, _audio_duration(script_path, words))
+        if chapters:
+            block = "\n📌 Chapters:\n" + "\n".join(f"{_fmt_ts(t)} {name}" for t, name in chapters)
+    data["description"] = data["description"].replace("[TIMESTAMPS]", block)
     return data
 
 

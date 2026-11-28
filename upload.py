@@ -5,10 +5,18 @@ First run: the browser opens for the Google OAuth consent screen.
 Subsequent runs: token.json is refreshed silently.
 
 Upload behaviour:
-  • Privacy defaults to "public" so videos get impressions immediately.
-    Override with YOUTUBE_PRIVACY=private in .env to schedule manually.
-  • The upload uses the resumable protocol (safe for large files / slow links).
-  • Skips upload if output_dir/uploaded.txt already exists (idempotent).
+  • Privacy defaults to "scheduled": uploaded private, YouTube flips it public
+    at publish_at. "public" / "private" / "unlisted" are sent literally.
+  • Every upload path (master.py, dashboard manual/approve/bulk, Telegram)
+    goes through upload_video(), which enforces the publish guard:
+      - rejected videos never upload;
+      - videos held by the Quality Gate upload only with approved=True;
+      - MAX_UPLOADS_PER_DAY is applied to *publish days*: in "scheduled"
+        mode the video is pushed to the next free day instead of refused;
+        in immediate modes the upload is refused once today's cap is used.
+  • The upload uses the resumable protocol with retry/backoff on transient
+    errors; uploaded.txt is written immediately after videos.insert succeeds
+    so a crash in a later step can never cause a duplicate upload.
 
 NOTE: If you add new scopes to SCOPES, delete token.json and re-run OAuth so the
 token is re-issued with the updated scope set.
@@ -27,18 +35,24 @@ real API resources and are implemented below.
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
+import random
+import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
+# Google client libraries are imported inside the functions that need them,
+# so the publish guard / metadata helpers can be imported (and unit-tested)
+# without the Google stack installed.
 
 from config import (
     BASE_DIR,
+    MAX_UPLOADS_PER_DAY,
+    OUTPUT_DIR,
     YOUTUBE_CATEGORY_ID,
     YOUTUBE_CLIENT_SECRETS,
     YOUTUBE_TOKEN_FILE,
@@ -77,7 +91,12 @@ def _check_secrets_type() -> None:
 
 def get_youtube_service():
     """Return an authenticated YouTube API service object."""
-    creds: Credentials | None = None
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    from googleapiclient.discovery import build
+
+    creds = None
 
     if YOUTUBE_TOKEN_FILE.exists():
         creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
@@ -103,6 +122,114 @@ def get_youtube_service():
         logger.info(f"Credentials saved → {YOUTUBE_TOKEN_FILE}")
 
     return build("youtube", "v3", credentials=creds)
+
+
+# ── Publish guard (single enforcement point for every upload path) ─────────────
+
+class PublishBlocked(Exception):
+    """Raised by upload_video() when a video must not be uploaded right now."""
+
+
+_slot_lock = threading.Lock()
+
+
+def publish_guard(output_dir: Path, approved: bool = False) -> tuple[bool, str]:
+    """(allowed, reason) — the review/rejection part of the publish guard."""
+    if (output_dir / "rejected.json").exists():
+        return False, "video was rejected in the review queue"
+    if (output_dir / "held_for_review.json").exists() and not approved:
+        return False, "video is held for review by the Quality Gate — approve it first"
+    return True, ""
+
+
+def _publish_dates() -> dict:
+    """UTC date -> number of videos already scheduled/published that day."""
+    counts: dict = {}
+    if not OUTPUT_DIR.exists():
+        return counts
+    for d in OUTPUT_DIR.iterdir():
+        pa = d / "publish_at.txt"
+        if not (d.is_dir() and pa.exists()):
+            continue
+        try:
+            day = datetime.fromisoformat(pa.read_text(encoding="utf-8").strip()).astimezone(timezone.utc).date()
+        except Exception:
+            continue
+        counts[day] = counts.get(day, 0) + 1
+    return counts
+
+
+def uploads_today() -> int:
+    """Videos actually uploaded today (UTC), by uploaded.txt mtime."""
+    if not OUTPUT_DIR.exists():
+        return 0
+    today = datetime.now(timezone.utc).date()
+    n = 0
+    for d in OUTPUT_DIR.iterdir():
+        s = d / "uploaded.txt"
+        if d.is_dir() and s.exists():
+            if datetime.fromtimestamp(s.stat().st_mtime, tz=timezone.utc).date() == today:
+                n += 1
+    return n
+
+
+def next_publish_slot(preferred: datetime, max_days_ahead: int = 60) -> Optional[datetime]:
+    """
+    In "scheduled" mode: the first time >= *preferred* (same time of day,
+    moved forward a day at a time) whose UTC day still has fewer than
+    MAX_UPLOADS_PER_DAY videos. In immediate modes: *preferred* if today's
+    upload cap isn't used yet, else None.
+    """
+    preferred = preferred.astimezone(timezone.utc)
+    if YOUTUBE_PRIVACY != "scheduled":
+        return preferred if uploads_today() < MAX_UPLOADS_PER_DAY else None
+    counts = _publish_dates()
+    slot = preferred
+    for _ in range(max_days_ahead):
+        if counts.get(slot.date(), 0) < MAX_UPLOADS_PER_DAY:
+            return slot
+        slot += timedelta(days=1)
+    return None
+
+
+# ── Metadata validation (YouTube rejects the whole upload otherwise) ───────────
+
+MAX_TITLE_CHARS = 100
+MAX_DESCRIPTION_BYTES = 5000
+MAX_TAGS_TOTAL_CHARS = 500
+
+
+def _strip_angle(text: str) -> str:
+    return text.replace("<", "").replace(">", "")
+
+
+def _tags_length(tags: list[str]) -> int:
+    # YouTube counts quotes around tags containing spaces, plus commas.
+    return sum(len(t) + (2 if " " in t else 0) for t in tags) + max(0, len(tags) - 1)
+
+
+def sanitize_metadata(title: str, description: str, tags: list[str]) -> tuple[str, str, list[str]]:
+    title = re.sub(r"\s+", " ", _strip_angle(title)).strip() or "Untitled Video"
+    if len(title) > MAX_TITLE_CHARS:
+        title = title[: MAX_TITLE_CHARS - 1].rstrip() + "…"
+
+    description = _strip_angle(description)
+    raw = description.encode("utf-8")
+    if len(raw) > MAX_DESCRIPTION_BYTES:
+        description = raw[: MAX_DESCRIPTION_BYTES - 3].decode("utf-8", errors="ignore").rstrip() + "..."
+
+    clean_tags: list[str] = []
+    seen: set[str] = set()
+    for t in tags or []:
+        t = _strip_angle(str(t)).replace(",", " ").strip()
+        t = re.sub(r"\s+", " ", t)[:100]
+        if not t or t.lower() in seen:
+            continue
+        if _tags_length(clean_tags + [t]) > MAX_TAGS_TOTAL_CHARS:
+            break
+        clean_tags.append(t)
+        seen.add(t.lower())
+    return title, description, clean_tags
 
 
 # ── Description placeholder resolution ──────────────────────────────────────────
@@ -212,7 +339,7 @@ def _load_playlist_cache() -> dict:
 
 
 def _save_playlist_cache(cache: dict) -> None:
-    _PLAYLIST_CACHE_FILE.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    _atomic_write_text(_PLAYLIST_CACHE_FILE, json.dumps(cache, indent=2))
 
 
 def _get_or_create_playlist(youtube, title: str) -> Optional[str]:
@@ -241,20 +368,30 @@ def _get_or_create_playlist(youtube, title: str) -> Optional[str]:
 def assign_to_playlist(youtube, video_id: str, keyword: str) -> Optional[str]:
     """Adds *video_id* to the playlist matching its content pillar. Returns the playlist title, or None."""
     pillar = _classify_pillar(keyword)
-    playlist_id = _get_or_create_playlist(youtube, pillar)
-    if not playlist_id:
-        return None
-    try:
-        youtube.playlistItems().insert(
-            part="snippet",
-            body={"snippet": {"playlistId": playlist_id,
-                               "resourceId": {"kind": "youtube#video", "videoId": video_id}}},
-        ).execute()
-        logger.info(f"Added video {video_id} to playlist '{pillar}'")
-        return pillar
-    except Exception as exc:
-        logger.warning(f"Could not add video {video_id} to playlist '{pillar}': {exc}")
-        return None
+    for attempt in range(2):
+        playlist_id = _get_or_create_playlist(youtube, pillar)
+        if not playlist_id:
+            return None
+        try:
+            youtube.playlistItems().insert(
+                part="snippet",
+                body={"snippet": {"playlistId": playlist_id,
+                                   "resourceId": {"kind": "youtube#video", "videoId": video_id}}},
+            ).execute()
+            logger.info(f"Added video {video_id} to playlist '{pillar}'")
+            return pillar
+        except Exception as exc:
+            # A playlist deleted in Studio leaves a stale cached ID: drop it
+            # and create a fresh playlist once.
+            if attempt == 0 and ("playlistNotFound" in str(exc) or "404" in str(exc)):
+                cache = _load_playlist_cache()
+                cache.pop(pillar, None)
+                _save_playlist_cache(cache)
+                logger.info(f"Cached playlist for '{pillar}' no longer exists — recreating")
+                continue
+            logger.warning(f"Could not add video {video_id} to playlist '{pillar}': {exc}")
+            return None
+    return None
 
 
 # ── Engagement comment (pinning is Studio-UI-only — see module docstring) ───────
@@ -322,12 +459,15 @@ def upload_video(
     seo: dict,
     publish_at: datetime,
     output_dir: Path,
+    approved: bool = False,
 ) -> str:
     """
-    Upload *video_path* to YouTube.
+    Upload *video_path* to YouTube and return the video ID.
 
-    Returns the YouTube video ID.
     Skips and returns the stored ID if output_dir/uploaded.txt already exists.
+    Raises PublishBlocked when the publish guard refuses (rejected, held for
+    review without approval, or daily cap used in an immediate mode). In
+    "scheduled" mode *publish_at* may be moved to the next free day.
     """
     sentinel = output_dir / "uploaded.txt"
     if sentinel.exists():
@@ -335,84 +475,186 @@ def upload_video(
         logger.info(f"Upload cache hit (video ID: {video_id})")
         return video_id
 
-    youtube = get_youtube_service()
+    allowed, reason = publish_guard(output_dir, approved=approved)
+    if not allowed:
+        raise PublishBlocked(reason)
 
-    title: str = seo.get("title", "Untitled Video")
-    desc: str = seo.get("description", "")
-    tags: list[str] = seo.get("tags", [])
-    hashtags: list[str] = seo.get("hashtags", [])
+    publish_at_file = output_dir / "publish_at.txt"
+    # Reserve a publish slot under a lock so concurrent uploads (bulk,
+    # dashboard + pipeline) can't all claim the same day.
+    with _slot_lock:
+        slot = next_publish_slot(publish_at)
+        if slot is None:
+            raise PublishBlocked(
+                f"daily upload cap reached ({MAX_UPLOADS_PER_DAY}/day) — try again tomorrow"
+                if YOUTUBE_PRIVACY != "scheduled" else
+                "no free publish day in the next 60 days"
+            )
+        if slot.date() != publish_at.astimezone(timezone.utc).date():
+            logger.info(f"Daily cap: moving publish time to next free day {slot.isoformat()}")
+        publish_at = slot
+        publish_at_file.write_text(publish_at.isoformat(), encoding="utf-8")
 
-    # Hashtags first (YouTube shows up to 3 above the title when they're
-    # near the top of the description — and it puts them right next to the
-    # hook, which is what actually gets read before "Show more"), then the
-    # generated description with its [CHANNEL_LINK]/[RELATED_LINKS]
-    # placeholders resolved to real URLs. Those placeholders were being
-    # requested in seo.py's prompt but nothing ever filled them in — every
-    # real published video's description previously ended with the literal,
-    # broken-looking text "[CHANNEL_LINK]" and "[RELATED_LINKS]".
-    desc = _resolve_description_placeholders(desc, youtube, output_dir)
-    full_description = " ".join(hashtags) + "\n\n" + desc
+    try:
+        youtube = get_youtube_service()
 
-    body = {
-        "snippet": {
-            "title": title,
-            "description": full_description,
-            "tags": tags,
-            "categoryId": YOUTUBE_CATEGORY_ID,
-            "defaultLanguage": "en",
-        },
-        "status": _build_status(publish_at),
-    }
+        hashtags: list[str] = seo.get("hashtags", [])
+        # Hashtags first (YouTube shows up to 3 above the title), then the
+        # description with [CHANNEL_LINK]/[RELATED_LINKS] resolved.
+        desc = _resolve_description_placeholders(seo.get("description", ""), youtube, output_dir)
+        title, full_description, tags = sanitize_metadata(
+            seo.get("title", "Untitled Video"),
+            " ".join(hashtags) + "\n\n" + desc,
+            seo.get("tags", []),
+        )
 
-    if YOUTUBE_PRIVACY == "scheduled":
-        mode_desc = f"scheduled for {publish_at.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
-    else:
-        mode_desc = f"{YOUTUBE_PRIVACY}, immediate"
-    logger.info(f"Uploading '{title}'  ({mode_desc})…")
-    media = MediaFileUpload(
-        str(video_path),
-        mimetype="video/mp4",
-        resumable=True,
-        chunksize=256 * 1_024,
-    )
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-    video_id = _execute_resumable(request)
+        body = {
+            "snippet": {
+                "title": title,
+                "description": full_description,
+                "tags": tags,
+                "categoryId": YOUTUBE_CATEGORY_ID,
+                "defaultLanguage": "en",
+            },
+            "status": _build_status(publish_at),
+        }
+
+        if YOUTUBE_PRIVACY == "scheduled":
+            mode_desc = f"scheduled for {publish_at.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}"
+        else:
+            mode_desc = f"{YOUTUBE_PRIVACY}, immediate"
+        logger.info(f"Uploading '{title}'  ({mode_desc})…")
+        from googleapiclient.http import MediaFileUpload
+        media = MediaFileUpload(
+            str(video_path),
+            mimetype="video/mp4",
+            resumable=True,
+            chunksize=8 * 1_024 * 1_024,
+        )
+        request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+        video_id = _execute_resumable(request)
+    except BaseException:
+        # Upload never happened — release the reserved publish slot.
+        publish_at_file.unlink(missing_ok=True)
+        raise
+
+    # Write the sentinel FIRST: everything below is optional, and a crash
+    # there must never lead to the same video being uploaded twice.
+    sentinel.write_text(video_id, encoding="utf-8")
     logger.info(f"Upload complete — video ID: {video_id}")
 
-    # Set custom thumbnail (requires channel to be verified on YouTube)
     try:
         _set_thumbnail(youtube, video_id, thumbnail_path)
     except Exception as exc:
         logger.warning(f"Thumbnail upload failed (non-fatal): {exc}")
 
-    # Playlist auto-assignment + an engagement-prompting comment. Both are
-    # non-fatal — a failure here must never undo an otherwise-successful
-    # upload.
     try:
-        assign_to_playlist(youtube, video_id, title)
+        assign_to_playlist(youtube, video_id, seo.get("keyword") or title)
     except Exception as exc:
         logger.warning(f"Playlist assignment failed (non-fatal): {exc}")
-    try:
-        post_engagement_comment(youtube, video_id, seo)
-    except Exception as exc:
-        logger.warning(f"Engagement comment failed (non-fatal): {exc}")
 
-    sentinel.write_text(video_id, encoding="utf-8")
-    (output_dir / "publish_at.txt").write_text(publish_at.isoformat(), encoding="utf-8")
+    # Comments are rejected on private videos, and "scheduled" uploads stay
+    # private until publish_at — so in that mode the engagement comment is
+    # posted later by post_publish_tasks(), once the video is live.
+    if YOUTUBE_PRIVACY == "public":
+        try:
+            if post_engagement_comment(youtube, video_id, seo):
+                (output_dir / "engagement_comment.txt").write_text(video_id, encoding="utf-8")
+        except Exception as exc:
+            logger.warning(f"Engagement comment failed (non-fatal): {exc}")
     return video_id
 
 
+def post_publish_tasks(max_videos: int = 10) -> int:
+    """
+    Post the engagement comment on videos that have gone public since upload.
+
+    Scheduled uploads stay private until publish_at, and YouTube rejects
+    comments on private videos — so the comment that upload_video() used to
+    attempt immediately failed every time. This runs periodically (dashboard
+    milestone loop, end of each master.py run) and posts it once the video
+    is live. Each video gets at most 3 attempts. Returns comments posted.
+    """
+    if not OUTPUT_DIR.exists():
+        return 0
+    now = datetime.now(timezone.utc)
+    due: list[Path] = []
+    for d in OUTPUT_DIR.iterdir():
+        if not d.is_dir() or not (d / "uploaded.txt").exists():
+            continue
+        if (d / "engagement_comment.txt").exists():
+            continue
+        attempts_file = d / "engagement_comment_attempts.txt"
+        attempts = int(attempts_file.read_text() or 0) if attempts_file.exists() else 0
+        if attempts >= 3:
+            continue
+        try:
+            publish_at = datetime.fromisoformat((d / "publish_at.txt").read_text(encoding="utf-8").strip())
+        except Exception:
+            continue
+        if publish_at.astimezone(timezone.utc) <= now:
+            due.append(d)
+    if not due:
+        return 0
+
+    youtube = get_youtube_service()
+    posted = 0
+    for d in due[:max_videos]:
+        video_id = (d / "uploaded.txt").read_text(encoding="utf-8").strip()
+        try:
+            seo = json.loads((d / "seo.json").read_text(encoding="utf-8"))
+        except Exception:
+            seo = {}
+        if post_engagement_comment(youtube, video_id, seo):
+            (d / "engagement_comment.txt").write_text(video_id, encoding="utf-8")
+            posted += 1
+        else:
+            attempts_file = d / "engagement_comment_attempts.txt"
+            n = int(attempts_file.read_text() or 0) + 1 if attempts_file.exists() else 1
+            attempts_file.write_text(str(n), encoding="utf-8")
+    return posted
+
+
+_RETRIABLE_STATUS = {500, 502, 503, 504}
+_MAX_RETRIES = 8
+
+
 def _execute_resumable(request) -> str:
+    """Drive a resumable upload, retrying transient failures with exponential backoff."""
+    from googleapiclient.errors import HttpError
+    import http.client
+    import socket
+
+    retriable_exc = (http.client.HTTPException, socket.error, ConnectionError, TimeoutError)
     response = None
+    retry = 0
     while response is None:
-        status, response = request.next_chunk()
-        if status:
-            pct = int(status.progress() * 100)
-            logger.info(f"  Progress: {pct}%")
+        try:
+            status, response = request.next_chunk()
+            if status:
+                logger.info(f"  Progress: {int(status.progress() * 100)}%")
+            retry = 0
+        except HttpError as exc:
+            if getattr(exc, "resp", None) is None or exc.resp.status not in _RETRIABLE_STATUS:
+                raise
+            err = exc
+        except retriable_exc as exc:
+            err = exc
+        else:
+            continue
+        retry += 1
+        if retry > _MAX_RETRIES:
+            raise RuntimeError(f"Upload failed after {_MAX_RETRIES} retries: {err}")
+        sleep_s = min(64, 2 ** retry) + random.random()
+        logger.warning(f"  Transient upload error ({err}); retry {retry}/{_MAX_RETRIES} in {sleep_s:.0f}s")
+        time.sleep(sleep_s)
+    if "id" not in response:
+        raise RuntimeError(f"Upload returned no video id: {response}")
     return response["id"]
 
 
 def _set_thumbnail(youtube, video_id: str, thumbnail_path: Path) -> None:
+    from googleapiclient.http import MediaFileUpload
     logger.info("Setting thumbnail…")
     youtube.thumbnails().set(
         videoId=video_id,

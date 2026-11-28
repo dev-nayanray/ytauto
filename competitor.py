@@ -158,12 +158,17 @@ def suggest_channels(seed_topics: Optional[list[str]] = None, max_results: int =
         from googleapiclient.discovery import build
         yt = build("youtube", "v3", developerKey=YOUTUBE_API_KEY)
 
+        import yt_quota
         for topic in seed_topics[:5]:
+            if yt_quota.is_exhausted():
+                break
             try:
                 resp = yt.search().list(
                     q=topic, part="snippet", type="channel", order="relevance", maxResults=8,
                 ).execute()
+                yt_quota.record(100)
             except Exception as exc:
+                yt_quota.note_error(exc)
                 logger.debug(f"suggest_channels search failed for '{topic}': {exc}")
                 continue
 
@@ -244,21 +249,35 @@ def _parse_iso_duration(dur: str) -> int:
 
 def fetch_latest_uploads(channel_id: str, max_results: int = _MAX_UPLOADS_PER_CHANNEL) -> list[dict]:
     """Latest uploads for one channel with views/duration/thumbnail, no LLM cost."""
-    if not YOUTUBE_API_KEY:
+    import yt_quota
+    if not YOUTUBE_API_KEY or yt_quota.is_exhausted():
         return []
     try:
         from googleapiclient.discovery import build
         yt = build("youtube", "v3", developerKey=YOUTUBE_API_KEY)
-        search_resp = yt.search().list(
-            channelId=channel_id, part="id", order="date", type="video",
-            maxResults=max_results,
+        # The channel's "uploads" playlist (UC… -> UU…) lists its videos
+        # newest-first for 1 quota unit, vs 100 units for search.list —
+        # the scan used to exhaust the daily quota on its own.
+        uploads_playlist = "UU" + channel_id[2:] if channel_id.startswith("UC") else None
+        if uploads_playlist is None:
+            ch = yt.channels().list(part="contentDetails", id=channel_id).execute()
+            yt_quota.record(1)
+            items = ch.get("items", [])
+            if not items:
+                return []
+            uploads_playlist = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+        pl_resp = yt.playlistItems().list(
+            playlistId=uploads_playlist, part="contentDetails", maxResults=max_results,
         ).execute()
-        vid_ids = [i["id"]["videoId"] for i in search_resp.get("items", []) if i["id"].get("videoId")]
+        yt_quota.record(1)
+        vid_ids = [i["contentDetails"]["videoId"] for i in pl_resp.get("items", [])
+                   if i.get("contentDetails", {}).get("videoId")]
         if not vid_ids:
             return []
         stats_resp = yt.videos().list(
             part="snippet,statistics,contentDetails", id=",".join(vid_ids)
         ).execute()
+        yt_quota.record(1)
         out = []
         for item in stats_resp.get("items", []):
             snip = item["snippet"]
@@ -281,6 +300,7 @@ def fetch_latest_uploads(channel_id: str, max_results: int = _MAX_UPLOADS_PER_CH
             })
         return out
     except Exception as exc:
+        yt_quota.note_error(exc)
         logger.warning(f"fetch_latest_uploads({channel_id}) failed: {exc}")
         return []
 

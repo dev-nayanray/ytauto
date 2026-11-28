@@ -62,3 +62,17 @@ def test_run_gate_error_routes_to_review_not_crash(tmp_path):
         result = qg.run_gate(f"{TEST_PREFIX}gate_error", "kw", script_path)
     assert result.passed is False
     assert "gate computation error" in result.reasons[0]
+
+
+def test_run_gate_holds_video_when_llm_scores_are_missing(tmp_path):
+    """Anthropic down -> no title/thumbnail/hook/topic scores -> must NOT auto-publish."""
+    script_path = tmp_path / "script.txt"
+    script_path.write_text("A script about birdwatching basics for beginners. " * 40, encoding="utf-8")
+    with mock.patch.object(qg, "_get_topic_score", return_value=None), \
+         mock.patch.object(qg, "_get_chosen_variant_score", return_value=None), \
+         mock.patch.object(qg, "_channel_avg_pct_viewed", return_value=None):
+        result = qg.run_gate(f"{TEST_PREFIX}gate_unscored", "birdwatching", script_path,
+                              visual_coverage_ratio=1.0)
+    assert result.passed is False
+    assert result.checks["enough_signals_scored"] is False
+    assert any("quality signals were scored" in r for r in result.reasons)

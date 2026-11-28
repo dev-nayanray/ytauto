@@ -9,6 +9,8 @@ Windows note: FFmpeg's subtitles filter requires a specially escaped path.
 The helper _srt_filter_path() handles the C:/… drive-letter escaping.
 """
 import json
+import os
+import re
 import logging
 import subprocess
 from pathlib import Path
@@ -134,15 +136,77 @@ def _write_concat_list(clips: list[Path], list_file: Path, target_dur: float) ->
 
 
 def _generate_captions(audio_path: Path, srt_path: Path) -> None:
-    """Transcribe *audio_path* with Whisper (tiny model) and write SRT."""
+    """
+    Transcribe *audio_path* with Whisper (tiny model) and write SRT.
+
+    When the script is available (script.txt next to the audio) the
+    caption TEXT comes from the script itself and Whisper supplies only the
+    timing: Whisper-tiny regularly misspells product names and jargon
+    ("Claude" -> "cloud"), but we already know exactly what was said.
+    """
     logger.info("Transcribing with Whisper tiny model (CPU) — this may take a few minutes…")
     import whisper  # lazy import so the package is optional at import time
 
+    script_text = ""
+    script_path = audio_path.parent / "script.txt"
+    if script_path.exists():
+        script_text = re.sub(r"\[VISUAL:[^\]]*\]", "", script_path.read_text(encoding="utf-8"))
+
     model = whisper.load_model("tiny")
-    result = model.transcribe(str(audio_path), fp16=False, language="en")
-    srt_text = _segments_to_srt(result["segments"])
+    result = model.transcribe(
+        str(audio_path), fp16=False, language="en",
+        word_timestamps=bool(script_text),
+        initial_prompt=" ".join(script_text.split()[:150]) or None,
+    )
+    segments = result["segments"]
+    if script_text:
+        try:
+            segments = align_segments_to_script(segments, script_text)
+        except Exception as exc:
+            logger.warning(f"Script alignment failed, using raw Whisper text: {exc}")
+    srt_text = _segments_to_srt(segments)
     srt_path.write_text(srt_text, encoding="utf-8")
-    logger.info(f"Captions saved → {srt_path}  ({len(result['segments'])} segments)")
+    logger.info(f"Captions saved → {srt_path}  ({len(segments)} segments)")
+
+
+def _norm_word(w: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", w.lower())
+
+
+def align_segments_to_script(segments: list[dict], script_text: str) -> list[dict]:
+    """
+    Replace each Whisper segment's text with the matching span of the real
+    script, using word-level timestamps + difflib alignment. Segments whose
+    words can't be matched keep Whisper's text.
+    """
+    import difflib
+
+    script_words = script_text.split()
+    words: list[tuple[int, str]] = []            # (segment index, whisper word)
+    for si, seg in enumerate(segments):
+        for w in seg.get("words") or []:
+            words.append((si, w.get("word", "")))
+    if not words or not script_words:
+        return segments
+
+    a = [_norm_word(w) for _, w in words]
+    b = [_norm_word(w) for w in script_words]
+    matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    # whisper word index -> script word index
+    mapping: dict[int, int] = {}
+    for block in matcher.get_matching_blocks():
+        for k in range(block.size):
+            mapping[block.a + k] = block.b + k
+
+    out = []
+    for si, seg in enumerate(segments):
+        idxs = [i for i, (s_i, _) in enumerate(words) if s_i == si]
+        matched = [mapping[i] for i in idxs if i in mapping]
+        new = dict(seg)
+        if matched and len(matched) >= max(1, len(idxs) // 2):
+            new["text"] = " ".join(script_words[min(matched): max(matched) + 1])
+        out.append(new)
+    return out
 
 
 def _segments_to_srt(segments: list[dict]) -> str:
@@ -156,10 +220,12 @@ def _segments_to_srt(segments: list[dict]) -> str:
 
 
 def _ts(seconds: float) -> str:
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int(round((seconds - int(seconds)) * 1000))
+    # Round to whole milliseconds FIRST, then split — rounding the fraction
+    # separately produced e.g. 1.9996 s -> "00:00:01,1000" (invalid SRT).
+    total_ms = int(round(max(0.0, seconds) * 1000))
+    h, rem = divmod(total_ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
@@ -199,12 +265,29 @@ def _render(
 
 
 def _ffmpeg(*args: str) -> None:
-    """Run FFmpeg with the given arguments; raises RuntimeError on failure."""
-    cmd = [FFMPEG_EXE, "-y"] + list(args)
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        tail = result.stderr[-3_000:]
-        raise RuntimeError(f"FFmpeg failed (exit {result.returncode}):\n{tail}")
+    """
+    Run FFmpeg with the given arguments; raises RuntimeError on failure.
+
+    The last argument is the output file. FFmpeg writes to
+    ``<name>.part<ext>`` and the file is renamed into place only after a
+    clean exit — every stage skips work when its output already exists, so a
+    crash mid-encode must never leave a truncated file at the real path
+    (it would be treated as finished and uploaded).
+    """
+    args_l = list(args)
+    final = Path(args_l[-1])
+    part = final.with_name(f"{final.stem}.part{final.suffix}")
+    args_l[-1] = str(part)
+    cmd = [FFMPEG_EXE, "-y"] + args_l
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            tail = result.stderr[-3_000:]
+            raise RuntimeError(f"FFmpeg failed (exit {result.returncode}):\n{tail}")
+        os.replace(part, final)
+    finally:
+        if part.exists():
+            part.unlink(missing_ok=True)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -243,24 +326,36 @@ def assemble_video_from_plan(plan: list[dict], audio_path: Path,
         return False
 
     work_dir.mkdir(parents=True, exist_ok=True)
+
+    # Segment durations were estimated from word counts at a fixed 150 wpm;
+    # the real voice-over (TTS_RATE, ElevenLabs) is faster or slower, so the
+    # visuals drifted further out of sync the longer the video ran. Scale
+    # every segment so the plan covers exactly the real narration.
+    audio_dur = _probe_duration(audio_path)
+    plan = rescale_plan_to_audio(plan, audio_dur)
+
     scaled_dir = work_dir / "scaled_plan"
     scaled_dir.mkdir(exist_ok=True)
 
     scaled_clips: list[Path] = []
+    carry_s = 0.0
     for i, seg in enumerate(plan):
         src = seg.get("clip_path")
         dest = scaled_dir / f"s{i:03d}.mp4"
         duration = seg["duration_s"]
         if src is None:
             if scaled_clips:
-                _freeze_last_frame(scaled_clips[-1], dest, duration)
+                if not dest.exists():
+                    _freeze_last_frame(scaled_clips[-1], dest, duration)
                 scaled_clips.append(dest)
-            # else: no prior clip to freeze from yet — this leading segment
-            # is simply skipped, its narration still plays over the next
-            # segment's clip starting slightly early. Rare (only if the
-            # very first segment has no clip) and far better than a hard
-            # failure or a full flat-pool fallback for one missing shot.
+            else:
+                # No earlier clip to freeze yet: carry this segment's time
+                # into the next one so the total still matches the audio
+                # (it used to be dropped, shifting every later shot early).
+                carry_s += duration
             continue
+        duration += carry_s
+        carry_s = 0.0
         if not dest.exists():
             try:
                 _scale_and_trim_clip(src, dest, duration, seg.get("camera_movement", "static"))
@@ -282,10 +377,20 @@ def assemble_video_from_plan(plan: list[dict], audio_path: Path,
     if not srt_path.exists():
         _generate_captions(audio_path, srt_path)
 
-    audio_dur = _probe_duration(audio_path)
     _render(concat_list, audio_path, srt_path, output_path, audio_dur)
     logger.info(f"Final video (scene-synced, {len(scaled_clips)} distinct segments) → {output_path}")
     return True
+
+
+def rescale_plan_to_audio(plan: list[dict], audio_dur: float) -> list[dict]:
+    """Return a copy of *plan* whose duration_s values sum to *audio_dur*."""
+    planned = sum(float(s.get("duration_s") or 0) for s in plan)
+    if planned <= 0 or audio_dur <= 0:
+        return plan
+    factor = audio_dur / planned
+    if abs(factor - 1) > 0.01:
+        logger.info(f"Visual plan: rescaling {planned:.1f}s of segments to {audio_dur:.1f}s of narration (x{factor:.3f})")
+    return [{**s, "duration_s": max(0.5, float(s.get("duration_s") or 0) * factor)} for s in plan]
 
 
 def _scale_and_trim_clip(clip: Path, dest: Path, duration_s: float, camera_movement: str) -> None:
@@ -297,7 +402,9 @@ def _scale_and_trim_clip(clip: Path, dest: Path, duration_s: float, camera_movem
     zoom_filter = ""
     if camera_movement in ("slow_zoom_in", "slow_zoom_out"):
         direction = "1+0.0006*in" if camera_movement == "slow_zoom_in" else "1.15-0.0006*in"
-        zoom_filter = f",zoompan=z='{direction}':d=1:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}"
+        # zoompan outputs 25 fps unless told otherwise — that mixed 25/30 fps
+        # segments in the concat and drifted the timing.
+        zoom_filter = f",zoompan=z='{direction}':d=1:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS}"
     _ffmpeg(
         "-stream_loop", "-1", "-i", str(clip),
         "-t", f"{duration_s:.3f}",

@@ -1,7 +1,15 @@
 """Unit tests for Phase 2 (AI Memory, prompt versioning, self-optimization, A/B testing)
 and Phase 3 (Growth Intelligence) modules."""
+import importlib.util
 import random
 from unittest import mock
+
+import pytest
+
+_needs_model = pytest.mark.skipif(
+    importlib.util.find_spec("sentence_transformers") is None,
+    reason="sentence-transformers not installed (semantic embedding tests need the real model)",
+)
 
 from conftest import TEST_PREFIX
 
@@ -26,6 +34,7 @@ def test_embed_empty_text_returns_zero_vector():
     assert (vec == 0).all()
 
 
+@_needs_model
 def test_blob_roundtrip_preserves_vector():
     vec = emb.embed("some sample text")
     blob = emb.to_blob(vec)
@@ -33,11 +42,13 @@ def test_blob_roundtrip_preserves_vector():
     assert emb.cosine_similarity(vec, recovered) > 0.999
 
 
+@_needs_model
 def test_cosine_similarity_identical_vectors_is_one():
     vec = emb.embed("identical text")
     assert abs(emb.cosine_similarity(vec, vec) - 1.0) < 1e-4
 
 
+@_needs_model
 def test_semantically_similar_text_scores_higher_than_unrelated():
     query = emb.embed("how to use chatgpt for beginners")
     similar = emb.embed("chatgpt tutorial for new users")
@@ -47,6 +58,7 @@ def test_semantically_similar_text_scores_higher_than_unrelated():
 
 # ── memory.py ────────────────────────────────────────────────────────────────────
 
+@_needs_model
 def test_recall_similar_ideas_ranks_by_semantic_match():
     i1 = db.insert_idea(f"{TEST_PREFIX}how to use chatgpt for beginners", source=f"{TEST_PREFIX}mem")
     i2 = db.insert_idea(f"{TEST_PREFIX}best python automation tools", source=f"{TEST_PREFIX}mem")

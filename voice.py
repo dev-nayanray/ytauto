@@ -69,7 +69,9 @@ def _synthesize_elevenlabs(text: str, dest: Path, voice_id: str, api_key: str) -
         timeout=300,
     )
     resp.raise_for_status()
-    dest.write_bytes(resp.content)
+    part = dest.with_name(dest.stem + ".part" + dest.suffix)
+    part.write_bytes(resp.content)
+    part.replace(dest)
 
 
 # ── Public entry point ───────────────────────────────────────────────────────────
@@ -102,5 +104,13 @@ def generate_voice(
             logger.warning(f"ElevenLabs synthesis failed, falling back to edge-tts: {exc}")
 
     logger.info(f"Synthesising {word_count:,} words with voice '{voice}' (rate {TTS_RATE}, pitch {TTS_PITCH})…")
-    asyncio.run(_synthesize_edge(clean_text, str(output_path), voice, TTS_RATE, TTS_PITCH))
+    # Write to a .part file and rename on success: voice.mp3 existing means
+    # "done" to every later run, so a crash mid-synthesis must not leave a
+    # truncated file at the real path.
+    part = output_path.with_name(output_path.stem + ".part" + output_path.suffix)
+    try:
+        asyncio.run(_synthesize_edge(clean_text, str(part), voice, TTS_RATE, TTS_PITCH))
+        part.replace(output_path)
+    finally:
+        part.unlink(missing_ok=True)
     logger.info(f"Voice saved (edge-tts) → {output_path}")

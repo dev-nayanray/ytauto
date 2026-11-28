@@ -5,6 +5,8 @@ pipeline config, and auto-reply behaviour.
 """
 import json
 import logging
+
+from jsonio import atomic_write_text as _atomic_write_text
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +63,7 @@ def load() -> dict:
 def save(settings: dict) -> None:
     """Merge with defaults and persist."""
     merged = {**DEFAULTS, **{k: v for k, v in settings.items() if k in DEFAULTS}}
-    SETTINGS_FILE.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    _atomic_write_text(SETTINGS_FILE, json.dumps(merged, indent=2))
     logger.info("Channel settings saved.")
 
 

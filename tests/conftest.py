@@ -6,14 +6,38 @@ All tests that touch db.py use a distinctive slug/source prefix
 prefix after each test — the suite must never leave rows behind in the
 production data/ytauto.db that dashboard.py and the real pipeline read from.
 """
+import os
 import sys
 from pathlib import Path
+
+# Engines short-circuit to a fallback when ANTHROPIC_API_KEY is empty; tests
+# mock every API call, so give them a dummy key BEFORE config is imported.
+os.environ.setdefault("ANTHROPIC_API_KEY", "test-dummy-key")
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from unittest import mock
+import types
 
 import pytest
+
+# Allow the suite to run where the `anthropic` SDK isn't installed (CI,
+# minimal envs): every real call in the code is mocked in tests anyway.
+try:
+    import anthropic  # noqa: F401
+except ImportError:
+    _stub = types.ModuleType("anthropic")
+
+    class _NoClient:
+        def __init__(self, *a, **k):
+            raise RuntimeError("anthropic SDK not installed (test stub)")
+
+    class _APIError(Exception):
+        pass
+
+    _stub.Anthropic = _NoClient
+    _stub.APIError = _stub.APIStatusError = _stub.BadRequestError = _APIError
+    sys.modules["anthropic"] = _stub
 
 import tempfile
 
@@ -28,6 +52,15 @@ _TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="ytauto_test_db_"))
 db.DATA_DIR = _TEST_DB_DIR
 db.DB_PATH = _TEST_DB_DIR / "ytauto_test.db"
 db.init_db()
+
+# Legacy JSON files are migrated into SQLite on first use — point those
+# paths at the temp dir so a test run never renames/migrates the real ones.
+import cost_tracker as _ct
+import keywords_queue as _kq
+import research as _research
+_ct.COST_LOG_FILE = _TEST_DB_DIR / "cost_log.json"
+_kq.QUEUE_FILE = _TEST_DB_DIR / "keywords_queue.json"
+_research._USED_KW_FILE = _TEST_DB_DIR / "used_keywords.json"
 
 
 @pytest.fixture(autouse=True)
