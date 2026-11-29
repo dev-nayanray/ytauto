@@ -111,7 +111,24 @@ async def start_listener(
     await asyncio.to_thread(_post, "setMyCommands", json={"commands": _COMMANDS})
     logger.info("Telegram command listener started.")
 
-    offset = 0
+    # Persist the update offset: Telegram re-delivers every update that wasn't
+    # confirmed by a later getUpdates call, so after a restart the last
+    # command (e.g. /run) used to be executed a second time.
+    def _load_offset() -> int:
+        try:
+            import state_store
+            return int((state_store.load("telegram_offset", {}) or {}).get("offset", 0))
+        except Exception:
+            return 0
+
+    def _save_offset(value: int) -> None:
+        try:
+            import state_store
+            state_store.save("telegram_offset", {"offset": value})
+        except Exception:
+            pass
+
+    offset = _load_offset()
     while True:
         try:
             data = await asyncio.to_thread(
@@ -124,13 +141,16 @@ async def start_listener(
             )
             for update in data.get("result", []):
                 offset = update["update_id"] + 1
+                await asyncio.to_thread(_save_offset, offset)   # before acting on it
                 msg     = update.get("message", {})
                 text    = msg.get("text", "").strip()
                 chat_id = msg.get("chat", {}).get("id")
                 if not text or not chat_id:
                     continue
                 if str(chat_id) != str(TELEGRAM_CHAT_ID):
-                    _reply(chat_id, "⛔ Unauthorized.")
+                    # Stay silent to strangers (a reply confirms the bot is live
+                    # and lets anyone make it send messages); just log it.
+                    logger.warning(f"Telegram: ignored message from unauthorized chat {chat_id}")
                     continue
                 await _dispatch(
                     text, chat_id,

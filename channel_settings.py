@@ -49,6 +49,8 @@ DEFAULTS: dict[str, Any] = {
     "content_policy_extra_blocklist": [],
     # Burned-in caption look: classic | bold_yellow | boxed | minimal
     "caption_style":                "classic",
+    # Google Drive backups: share each backup folder with "anyone with the link"?
+    "drive_share_public":           False,
 }
 
 
