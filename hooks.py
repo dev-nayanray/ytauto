@@ -210,7 +210,9 @@ Return ONLY JSON:
         )
         _log_cost("hook_score", CLAUDE_MODEL, message.usage, slug=slug, keyword=keyword)
         parsed = _extract_json_object(message.content[0].text.strip())
-        by_index = {row.get("index"): row for row in parsed.get("scores", [])}
+        from llm_json import as_index
+        by_index = {as_index(row.get("index")): row
+                    for row in parsed.get("scores", []) if isinstance(row, dict)}
     except Exception as exc:
         logger.warning(f"Hook scoring failed: {exc}")
         try:
@@ -223,9 +225,10 @@ Return ONLY JSON:
     for i, h in enumerate(hooks):
         row = by_index.get(i)
         if not row:
-            h["sub_scores"], h["score"] = {}, 50.0
+            h["sub_scores"], h["score"] = {"unscored": True}, 50.0
             continue
-        sub = {m: float(row.get(m, 50)) for m in _SCORE_METRICS}
+        from llm_json import as_score
+        sub = {m: as_score(row.get(m), 0, 100, 50.0) for m in _SCORE_METRICS}
         combined = round(
             (100 - sub["drop_off_probability"]) * 0.35
             + sub["ctr_influence"] * 0.25

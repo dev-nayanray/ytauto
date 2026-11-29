@@ -147,7 +147,9 @@ Return ONLY JSON, no markdown:
         raw = message.content[0].text.strip()
         m = re.search(r"\{.*\}", raw, re.DOTALL)
         parsed = json.loads(m.group()) if m else {}
-        by_index = {row.get("index"): row for row in parsed.get("segments", [])}
+        from llm_json import as_index
+        by_index = {as_index(row.get("index")): row
+                    for row in parsed.get("segments", []) if isinstance(row, dict)}
         return [by_index.get(i, {}) for i in range(len(segments))]
     except Exception as exc:
         logger.warning(f"Visual plan batch failed: {exc}")

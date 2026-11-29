@@ -175,12 +175,18 @@ def generate_all_titles(
 ) -> list[dict]:
     """Generate across all 10 categories. Returns [{content, category}, ...]."""
     out: list[dict] = []
+    seen: set[str] = set()
     for category, instruction in CATEGORIES.items():
         titles = generate_titles_for_category(
             keyword, script_summary, category, instruction,
             competitor_titles=competitor_titles, n=n_per_category, slug=slug,
         )
-        out.extend({"content": t, "category": category} for t in titles)
+        for t in titles:
+            key = " ".join(t.lower().split())
+            if key in seen:
+                continue           # same title from two categories: score it once
+            seen.add(key)
+            out.append({"content": t, "category": category})
     logger.info(f"Title AI: generated {len(out)} candidates across {len(CATEGORIES)} categories")
     return out
 
@@ -232,11 +238,14 @@ Return ONLY JSON, no markdown:
         _log_cost("title_score", CLAUDE_MODEL, message.usage, slug=slug, keyword=keyword)
         parsed = _extract_json_object(message.content[0].text.strip())
         results: dict[int, dict] = {}
+        from llm_json import as_index, as_score
         for row in parsed.get("scores", []):
-            idx = row.get("index")
-            if idx is None:
+            if not isinstance(row, dict):
                 continue
-            axes = {a: float(row.get(a, 5)) for a in _SCORE_AXES}
+            idx = as_index(row.get("index"))
+            if idx is None or idx >= len(batch):
+                continue
+            axes = {a: as_score(row.get(a), 0, 10, 5.0) for a in _SCORE_AXES}
             total = round(sum(axes.values()) / (len(_SCORE_AXES) * 10) * 100, 1)
             results[idx] = {**axes, "total": total}
         return results
@@ -261,8 +270,10 @@ def score_titles(titles: list[dict], keyword: str, script_summary: str, slug: st
                 t["sub_scores"] = {k: v for k, v in s.items() if k != "total"}
                 t["score"] = s["total"]
             else:
-                t["sub_scores"] = {}
-                t["score"] = 50.0   # neutral default if this batch's call failed
+                # Neutral default for ranking, but marked so the Quality Gate
+                # doesn't count it as a real score.
+                t["sub_scores"] = {"unscored": True}
+                t["score"] = 50.0
     return titles
 
 
