@@ -52,6 +52,7 @@ STOP
 
 # Meditation channel
 output_meditation/
+output_meditation_scenes/
 token_meditation.json
 meditation_settings.json
 music/
