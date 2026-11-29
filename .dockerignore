@@ -52,3 +52,11 @@ milestones.json
 playlist_cache.json
 schedule.json
 used_keywords.json
+
+# Meditation channel
+output_meditation/
+token_meditation.json
+meditation_settings.json
+music/
+STOP_MEDITATION
+data/run_meditation.lock

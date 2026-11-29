@@ -811,6 +811,12 @@
         <span x-show="reviewQueue.length > 0" class="nav-badge badge-red" x-text="reviewQueue.length"></span>
       </div>
 
+      <div class="nav-item" :class="activeSection==='meditation' ? 'active' : ''" @click="navTo('meditation')">
+        <span class="nav-icon">🧘</span>
+        <span class="nav-label">Meditation</span>
+        <span x-show="med.running" class="nav-badge badge-live">LIVE</span>
+      </div>
+
       <div class="nav-item" :class="activeSection==='competitors' ? 'active' : ''" @click="navTo('competitors')">
         <span class="nav-icon">🕵</span>
         <span class="nav-label">Competitors</span>
@@ -4260,6 +4266,112 @@
 
       </div><!-- /channel_seo section -->
 
+      <!-- ── Meditation channel ───────────────────────────────────────────── -->
+      <div x-show="activeSection==='meditation'" class="slide-in">
+        <div class="section-header">
+          <div class="section-icon" style="background:linear-gradient(135deg,#6366f1,#14b8a6);">🧘</div>
+          <div>
+            <h2>Meditation Channel</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Long faceless meditation videos (30–60+ min): images + generated ambient / your music library</p>
+          </div>
+          <div class="ml-auto flex gap-2">
+            <button @click="loadMeditation()" class="h-8 px-4 rounded-xl text-xs btn-ghost">🔄 Refresh</button>
+          </div>
+        </div>
+
+        <div class="grid gap-3 mb-3" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));">
+          <!-- Status -->
+          <div class="glass rounded-2xl p-4 text-xs space-y-2">
+            <div class="font-semibold text-sm mb-1">Status</div>
+            <div class="flex justify-between"><span style="color:var(--text-3);">YouTube channel</span>
+              <span x-text="med.channel_connected ? '✅ connected' : '⚠️ not connected'"></span></div>
+            <div class="flex justify-between"><span style="color:var(--text-3);">AI images</span>
+              <span x-text="med.ai_provider ? '✅ ' + med.ai_provider : '— (set OPENAI_API_KEY or STABILITY_API_KEY)'"></span></div>
+            <div class="flex justify-between"><span style="color:var(--text-3);">Pexels photos</span>
+              <span x-text="med.pexels ? '✅ enabled' : '— no PEXELS_API_KEY'"></span></div>
+            <div class="flex justify-between"><span style="color:var(--text-3);">Music library (music/)</span>
+              <span x-text="(med.library_tracks||[]).length + ' track(s) + generated ambient'"></span></div>
+            <div x-show="(med.problems||[]).length" style="color:#f87171;" x-text="'Settings: ' + (med.problems||[]).join('; ')"></div>
+            <button x-show="!med.channel_connected" @click="connectMeditation()" :disabled="medBusy"
+                    class="w-full h-8 mt-2 rounded-xl text-xs btn-primary">🔗 Connect meditation channel (opens Google login)</button>
+            <div x-show="medMsg" class="mt-1" style="color:var(--text-2);" x-text="medMsg"></div>
+          </div>
+
+          <!-- Run -->
+          <div class="glass rounded-2xl p-4 text-xs space-y-2">
+            <div class="font-semibold text-sm mb-1">Make a video now</div>
+            <label class="block" style="color:var(--text-3);">Theme
+              <select x-model="medForm.theme" class="input-field w-full mt-1">
+                <option value="">Rotate automatically</option>
+                <template x-for="(t, key) in (med.themes||{})" :key="key">
+                  <option :value="key" x-text="t.label"></option>
+                </template>
+              </select>
+            </label>
+            <label class="block" style="color:var(--text-3);">Length (minutes)
+              <input type="number" x-model.number="medForm.minutes" min="1" max="600" class="input-field w-full mt-1">
+            </label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);">
+              <input type="checkbox" x-model="medForm.dry_run"> Dry run (render + check, don't upload)
+            </label>
+            <div class="flex gap-2 pt-1">
+              <button @click="runMeditation()" :disabled="med.running || medBusy" class="flex-1 h-8 rounded-xl text-xs btn-primary"
+                      x-text="med.running ? 'Rendering… (see log)' : '▶ Start'"></button>
+              <button x-show="med.running" @click="stopMeditation()" class="h-8 px-3 rounded-xl text-xs btn-ghost">⏹ Stop</button>
+            </div>
+          </div>
+
+          <!-- Schedule + settings -->
+          <div class="glass rounded-2xl p-4 text-xs space-y-2">
+            <div class="font-semibold text-sm mb-1">Daily schedule &amp; settings</div>
+            <label class="flex items-center gap-2" style="color:var(--text-3);">
+              <input type="checkbox" x-model="medSched.enabled"> Run every day at
+              <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
+            </label>
+            <div class="grid grid-cols-2 gap-2">
+              <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
+              <label style="color:var(--text-3);">Max minutes<input type="number" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
+              <label style="color:var(--text-3);">Target minutes<input type="number" x-model.number="medSet.target_minutes" class="input-field w-full mt-1"></label>
+              <label style="color:var(--text-3);">Seconds / image<input type="number" x-model.number="medSet.seconds_per_image" class="input-field w-full mt-1"></label>
+              <label style="color:var(--text-3);">Motion
+                <select x-model="medSet.motion" class="input-field w-full mt-1"><option value="slow_zoom">Slow zoom</option><option value="static">Static (faster)</option></select></label>
+              <label style="color:var(--text-3);">Images
+                <select x-model="medSet.image_source" class="input-field w-full mt-1">
+                  <option value="auto">AI → Pexels → generated</option><option value="ai">AI only</option>
+                  <option value="pexels">Pexels only</option><option value="generated">Generated art only</option></select></label>
+              <label style="color:var(--text-3);">Uploads / day<input type="number" x-model.number="medSet.uploads_per_day" class="input-field w-full mt-1"></label>
+              <label style="color:var(--text-3);">Channel name<input type="text" x-model="medSet.channel_name" class="input-field w-full mt-1"></label>
+            </div>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.binaural"> Binaural beat in generated ambient</label>
+            <button @click="saveMeditationSettings()" :disabled="medBusy" class="w-full h-8 rounded-xl text-xs btn-primary">💾 Save</button>
+          </div>
+        </div>
+
+        <!-- Videos -->
+        <div x-show="(med.videos||[]).length === 0" class="glass rounded-2xl p-8 text-center text-sm" style="color:var(--text-3);">
+          No meditation videos yet — start one above.
+        </div>
+        <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));">
+          <template x-for="v in (med.videos||[])" :key="v.slug">
+            <div class="glass rounded-2xl overflow-hidden text-xs">
+              <img x-show="v.thumbnail" :src="v.thumbnail" class="w-full" style="aspect-ratio:16/9;object-fit:cover;">
+              <div class="p-3 space-y-1">
+                <div class="font-semibold text-sm" x-text="v.title"></div>
+                <div style="color:var(--text-3);" x-text="(v.minutes ? v.minutes + ' min · ' : '') + (v.state || '—') + (v.image_sources?.length ? ' · images: ' + v.image_sources.join(', ') : '')"></div>
+                <div x-show="v.publish_at" style="color:var(--text-3);" x-text="'Publishes ' + new Date(v.publish_at).toLocaleString()"></div>
+                <div x-show="v.held_reasons" style="color:#f59e0b;" x-text="'Held: ' + (v.held_reasons||[]).join('; ')"></div>
+                <div x-show="v.state==='failed' && v.last_error" style="color:#f87171;" x-text="v.last_error"></div>
+                <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" style="color:var(--brand-lt);">Open on YouTube ↗</a>
+                <div x-show="v.has_video && !v.video_id && !v.rejected" class="flex gap-2 pt-1">
+                  <button @click="approveMeditation(v.slug)" class="flex-1 h-7 rounded-lg text-xs btn-primary">✅ Approve &amp; upload</button>
+                  <button @click="rejectMeditation(v.slug)" class="h-7 px-3 rounded-lg text-xs btn-ghost">🚫 Reject</button>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+
       <div x-show="activeSection==='review'" class="slide-in"
            x-init="$watch('activeSection', v => { if(v==='review') loadReviewQueue() })">
 
@@ -4848,6 +4960,12 @@ function dash() {
     csDefaultCount:      1,
     csVoiceStyle:        'professional',
     csCaptionStyle:      'classic',
+    med: { videos: [], themes: {}, running: false },
+    medForm: { theme: '', minutes: 60, dry_run: false },
+    medSet: {},
+    medSched: { enabled: false, time: '02:30' },
+    medBusy: false,
+    medMsg: '',
     csPublishDelay:      2,
     csAutoShort:         false,
     csAutoReply:         true,
@@ -5138,6 +5256,7 @@ function dash() {
       if (section === 'competitors') this.loadCompetitors();
       if (section === 'intelligence') this.loadIntelligence();
       if (section === 'engines') this.loadEngines();
+      if (section === 'meditation') this.loadMeditation();
     },
 
     // ── Channel ────────────────────────────────────────────────────────────
@@ -5712,6 +5831,57 @@ function dash() {
       this.seoApplying = false;
     },
 
+    async loadMeditation() {
+      try {
+        const d = await (await fetch('/api/meditation/status')).json();
+        this.med = d;
+        this.medSet = { ...(d.settings || {}) };
+        if (!this.medForm.minutes) this.medForm.minutes = d.settings?.target_minutes || 60;
+        this.medSched = { enabled: !!d.schedule?.enabled, time: d.schedule?.time || '02:30' };
+      } catch (e) { this.medMsg = String(e); }
+    },
+    async runMeditation() {
+      this.medBusy = true; this.medMsg = '';
+      const r = await fetch('/api/meditation/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ count: 1, minutes: this.medForm.minutes, theme: this.medForm.theme || null,
+                               dry_run: this.medForm.dry_run }) });
+      const d = await r.json();
+      this.medMsg = d.error || 'Started — follow progress in the live log.';
+      this.medBusy = false;
+      await this.loadMeditation();
+    },
+    async stopMeditation() {
+      await fetch('/api/meditation/stop', { method: 'POST' });
+      this.medMsg = 'Stop requested — it halts after the current segment; run again to resume.';
+    },
+    async connectMeditation() {
+      this.medBusy = true; this.medMsg = 'A Google login opened in your browser — pick the meditation channel…';
+      const d = await (await fetch('/api/meditation/connect', { method: 'POST' })).json();
+      this.medMsg = d.ok ? ('Connected: ' + d.channel) : ('Error: ' + d.error);
+      this.medBusy = false;
+      await this.loadMeditation();
+    },
+    async saveMeditationSettings() {
+      this.medBusy = true;
+      const d = await (await fetch('/api/meditation/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.medSet) })).json();
+      await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...this.medSched, count: 1, minutes: this.medSet.target_minutes }) });
+      this.medMsg = d.ok ? 'Saved.' : ('Check settings: ' + (d.problems || []).join('; '));
+      this.medBusy = false;
+      await this.loadMeditation();
+    },
+    async approveMeditation(slug) {
+      await fetch('/api/meditation/' + slug + '/approve', { method: 'POST' });
+      this.medMsg = 'Uploading ' + slug + '… (see the live log)';
+      setTimeout(() => this.loadMeditation(), 4000);
+    },
+    async rejectMeditation(slug) {
+      if (!window.confirm('Reject this meditation video? It will never be uploaded.')) return;
+      await fetch('/api/meditation/' + slug + '/reject', { method: 'POST' });
+      await this.loadMeditation();
+    },
+
     async revertChannelSeo() {
       if (!window.confirm('Restore the channel description and keywords from before the last apply?')) return;
       this.seoApplying    = true;
@@ -6058,6 +6228,7 @@ function dash() {
         this.loadSysInfo();
         return;
       }
+      if (msg.type === 'meditation_end') { this.loadMeditation(); }
       if (msg.type === 'log') {
         const tsMatch = msg.text.match(/^(\d{4}-\d{2}-\d{2} [\d:,]+)/);
         const ts      = tsMatch ? tsMatch[1].replace(',', '.') : '';

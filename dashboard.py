@@ -41,7 +41,7 @@ setup_logging()
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 from web import core as _core  # noqa: E402
-from web import channel_seo, growth, pipeline, review, videos, youtube  # noqa: E402
+from web import channel_seo, growth, meditation, pipeline, review, videos, youtube  # noqa: E402
 from web import growth as _growth, pipeline as _pipeline, review as _review, videos as _videos  # noqa: E402
 
 logger = _core.logger
@@ -77,6 +77,7 @@ async def lifespan(app_: FastAPI):  # type: ignore[override]
         asyncio.create_task(_growth._goal_checker_loop()),
         asyncio.create_task(_growth._agent_auto_learn_loop()),
         asyncio.create_task(_growth._competitor_scan_loop()),
+        asyncio.create_task(meditation._meditation_scheduler_loop()),
     ]
     yield
     for t in tasks:
@@ -91,9 +92,14 @@ from security import DashboardAuthMiddleware  # noqa: E402
 app.add_middleware(DashboardAuthMiddleware)
 
 app.mount("/output", StaticFiles(directory=str(OUTPUT_DIR)), name="output")
+# Meditation channel files (thumbnails / previews) — same auth middleware applies.
+from meditation.settings import load as _med_settings  # noqa: E402
+_med_root = _med_settings().out_root
+_med_root.mkdir(parents=True, exist_ok=True)
+app.mount("/output_meditation", StaticFiles(directory=str(_med_root)), name="output_meditation")
 _tmpl = Jinja2Templates(directory=str(BASE / "templates"))
 
-for _module in (youtube, videos, pipeline, review, growth, channel_seo):
+for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditation):
     app.include_router(_module.router)
 
 
