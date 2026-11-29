@@ -50,14 +50,15 @@ happened so the next video starts smarter.
 8. [The dashboard](#the-dashboard)
 9. [Telegram bot](#telegram-bot)
 10. [The intelligence layer, engine by engine](#the-intelligence-layer-engine-by-engine)
-11. [Data & storage](#data--storage)
-12. [Cost management](#cost-management)
-13. [Testing](#testing)
-14. [Folder structure](#folder-structure)
-15. [Automation (Task Scheduler)](#automation-task-scheduler)
-16. [Troubleshooting](#troubleshooting)
-17. [Environment variable reference](#environment-variable-reference)
-
+11. [Meditation channel](#meditation-channel)
+12. [Data & storage](#data--storage)
+13. [Cost management](#cost-management)
+14. [Testing](#testing)
+15. [Folder structure](#folder-structure)
+16. [Automation (Task Scheduler)](#automation-task-scheduler)
+17. [Troubleshooting](#troubleshooting)
+18. [Environment variable reference](#environment-variable-reference)
+19. 
 ---
 
 ## What's actually in here
@@ -386,6 +387,28 @@ Every module below lives at the repo root; each file's docstring explains
 | **Shared data layer** | `db.py` | SQLite (`data/ytauto.db`): ideas, variants (titles/hooks/thumbnails with every candidate + score), videos (with analytics), learnings, competitor tracking, embeddings, prompt versions, quality-gate history. `db.get_full_context(slug, keyword)` gives any engine the full picture in one call. |
 
 ---
+
+## Meditation channel
+
+A second, separate pipeline makes long faceless meditation videos (30–60 min by default, music only, no voice) for its own YouTube channel. The AI-tools channel keeps running untouched.
+
+**How a video is made**
+1. **Theme** — rotates through deep sleep, rain sleep, anxiety relief, Tibetan bowls, ocean waves, forest focus and chakra healing (or pick one).
+2. **Images** — AI-generated (OpenAI `gpt-image-1` or Stability, when a key is set) → Pexels photos → locally generated abstract art as the gap filler. Pexels credits go into the description automatically.
+3. **Music** — your own tracks from `music/` (mp3/wav/m4a/flac/ogg, crossfaded) layered over a generated seamless ambient bed: drone chord, optional binaural beat, rain/ocean/wind/stream texture, singing bowls. With an empty `music/` folder it is generated ambient only.
+4. **Render** — slow zoom/drift per image with crossfades, 1080p, loudness-normalised to −20 LUFS. Rendering is resumable segment by segment.
+5. **Checks** — length within min/max, resolution, audio present and not silent, no black frames, title/description content policy (no medical claims). Anything that fails is held for review instead of uploaded.
+6. **Upload** — scheduled on the meditation channel's own slots (default 1/day), with its own token file `token_meditation.json`.
+
+**Setup**
+1. Connect the channel: dashboard → 🧘 Meditation → *Connect meditation channel* (or `python -m meditation auth`). Pick the meditation channel's Google account / brand account in the login.
+2. Optional: drop royalty-free tracks you own the rights to into `music/`, and set `OPENAI_API_KEY` or `STABILITY_API_KEY` in `.env`.
+3. Make one: dashboard → *Start*, or `python -m meditation run --minutes 60 --theme rain_sleep` (add `--dry-run` to render and check without uploading).
+4. Optional: tick *Run every day at…* in the dashboard, or send `/meditate 60 rain_sleep` to the Telegram bot.
+
+Settings live in `meditation_settings.json` (editable from the dashboard); output goes to `output_meditation/<slug>/`. Stop a run with the Stop button (or create a file named `STOP_MEDITATION`) — running again resumes from the finished segments.
+
+A 60-minute 1080p video with slow zoom takes roughly 20–40 minutes to render on a typical desktop CPU; `motion: static` is several times faster.
 
 ## Data & storage
 

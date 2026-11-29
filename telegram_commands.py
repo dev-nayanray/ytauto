@@ -209,6 +209,8 @@ async def _dispatch(
             "/approve &lt;slug&gt; — Approve a held video and upload it\n"
             "/reject &lt;slug&gt; — Reject a held video (stays unpublished)\n"
             "/ask &lt;question&gt; — Ask the growth intelligence layer\n"
+            "/meditate [minutes] [theme] — Make a meditation video\n"
+            "  e.g. <code>/meditate 60 rain_sleep</code>\n"
             "/help — This message")
 
     elif raw_cmd == "status":
@@ -244,6 +246,25 @@ async def _dispatch(
                 f"📹 Videos queued: <b>{count}</b>\n"
                 f"⏳ Est. time: ~{count * 15} min")
             await trigger_run(count, dry_run)
+
+    elif raw_cmd == "meditate":
+        import runcontrol
+        from meditation.themes import THEMES
+        minutes = next((float(a) for a in args if a.replace(".", "", 1).isdigit()), None)
+        theme = next((a for a in args if a in THEMES), None)
+        if runcontrol.lock_holder(runcontrol.MEDITATION_LOCK_FILE):
+            _reply(chat_id, "⏳ A meditation video is already rendering.")
+        else:
+            from web import meditation as _wm
+            if _wm._proc["running"]:
+                _reply(chat_id, "⏳ A meditation video is already rendering.")
+            else:
+                _wm._proc["running"] = True
+                asyncio.create_task(_wm._run_task(1, minutes, theme, False))
+                _reply(chat_id, "🧘 <b>Meditation video started</b>\n"
+                                f"{int(minutes) if minutes else 'target'} min · {theme or 'rotating theme'}\n"
+                                "You'll get a message when it's scheduled.\n"
+                                f"Themes: <code>{' '.join(THEMES)}</code>")
 
     elif raw_cmd == "stop":
         trigger_stop()

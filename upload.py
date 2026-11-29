@@ -89,8 +89,14 @@ def _check_secrets_type() -> None:
         )
 
 
-def get_youtube_service():
-    """Return an authenticated YouTube API service object."""
+def get_youtube_service(token_file: Optional[Path] = None):
+    """Return an authenticated YouTube API service object.
+
+    *token_file* selects the channel: the default is the main channel's
+    token.json; the meditation channel passes its own token file (the
+    browser consent screen lets you pick that channel / brand account).
+    """
+    token_path = Path(token_file) if token_file else YOUTUBE_TOKEN_FILE
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from google_auth_oauthlib.flow import InstalledAppFlow
@@ -98,8 +104,8 @@ def get_youtube_service():
 
     creds = None
 
-    if YOUTUBE_TOKEN_FILE.exists():
-        creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
+    if token_path.exists():
+        creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
 
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
@@ -118,8 +124,8 @@ def get_youtube_service():
             )
             creds = flow.run_local_server(port=0)
 
-        YOUTUBE_TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
-        logger.info(f"Credentials saved → {YOUTUBE_TOKEN_FILE}")
+        token_path.write_text(creds.to_json(), encoding="utf-8")
+        logger.info(f"Credentials saved → {token_path}")
 
     return build("youtube", "v3", credentials=creds)
 
@@ -142,12 +148,13 @@ def publish_guard(output_dir: Path, approved: bool = False) -> tuple[bool, str]:
     return True, ""
 
 
-def _publish_dates() -> dict:
-    """UTC date -> number of videos already scheduled/published that day."""
+def _publish_dates(root: Optional[Path] = None) -> dict:
+    """UTC date -> number of videos already scheduled/published that day (per channel output root)."""
+    root = Path(root) if root else OUTPUT_DIR
     counts: dict = {}
-    if not OUTPUT_DIR.exists():
+    if not root.exists():
         return counts
-    for d in OUTPUT_DIR.iterdir():
+    for d in root.iterdir():
         pa = d / "publish_at.txt"
         if not (d.is_dir() and pa.exists()):
             continue
@@ -159,13 +166,14 @@ def _publish_dates() -> dict:
     return counts
 
 
-def uploads_today() -> int:
+def uploads_today(root: Optional[Path] = None) -> int:
     """Videos actually uploaded today (UTC), by uploaded.txt mtime."""
-    if not OUTPUT_DIR.exists():
+    root = Path(root) if root else OUTPUT_DIR
+    if not root.exists():
         return 0
     today = datetime.now(timezone.utc).date()
     n = 0
-    for d in OUTPUT_DIR.iterdir():
+    for d in root.iterdir():
         s = d / "uploaded.txt"
         if d.is_dir() and s.exists():
             if datetime.fromtimestamp(s.stat().st_mtime, tz=timezone.utc).date() == today:
@@ -173,7 +181,8 @@ def uploads_today() -> int:
     return n
 
 
-def next_publish_slot(preferred: datetime, max_days_ahead: int = 60) -> Optional[datetime]:
+def next_publish_slot(preferred: datetime, max_days_ahead: int = 60, root: Optional[Path] = None,
+                      cap: Optional[int] = None, privacy: Optional[str] = None) -> Optional[datetime]:
     """
     In "scheduled" mode: the first time >= *preferred* (same time of day,
     moved forward a day at a time) whose UTC day still has fewer than
@@ -181,12 +190,14 @@ def next_publish_slot(preferred: datetime, max_days_ahead: int = 60) -> Optional
     upload cap isn't used yet, else None.
     """
     preferred = preferred.astimezone(timezone.utc)
-    if YOUTUBE_PRIVACY != "scheduled":
-        return preferred if uploads_today() < MAX_UPLOADS_PER_DAY else None
-    counts = _publish_dates()
+    cap = cap if cap is not None else MAX_UPLOADS_PER_DAY
+    privacy = privacy or YOUTUBE_PRIVACY
+    if privacy != "scheduled":
+        return preferred if uploads_today(root) < cap else None
+    counts = _publish_dates(root)
     slot = preferred
     for _ in range(max_days_ahead):
-        if counts.get(slot.date(), 0) < MAX_UPLOADS_PER_DAY:
+        if counts.get(slot.date(), 0) < cap:
             return slot
         slot += timedelta(days=1)
     return None
@@ -420,7 +431,7 @@ def post_engagement_comment(youtube, video_id: str, seo: dict) -> bool:
 
 # ── Upload ─────────────────────────────────────────────────────────────────────
 
-def _build_status(publish_at: datetime) -> dict:
+def _build_status(publish_at: datetime, privacy: Optional[str] = None) -> dict:
     """
     Build the upload's 'status' block.
 
@@ -435,7 +446,8 @@ def _build_status(publish_at: datetime) -> dict:
     existing install's .env override) is sent through unchanged with no
     publishAt — identical to v1/v2 behavior for anyone who already set this.
     """
-    if YOUTUBE_PRIVACY == "scheduled":
+    privacy = privacy or YOUTUBE_PRIVACY
+    if privacy == "scheduled":
         # YouTube requires privacyStatus="private" whenever publishAt is set,
         # and publishAt must be a future RFC3339 UTC timestamp.
         publish_at_utc = publish_at.astimezone(timezone.utc)
@@ -445,7 +457,7 @@ def _build_status(publish_at: datetime) -> dict:
             "selfDeclaredMadeForKids": False,
         }
     return {
-        "privacyStatus": YOUTUBE_PRIVACY,
+        "privacyStatus": privacy,
         "selfDeclaredMadeForKids": False,
     }
 

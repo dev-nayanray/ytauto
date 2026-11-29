@@ -49,3 +49,11 @@ used_keywords.json
 config/channel-identity.json
 STOP
 *.part
+
+# Meditation channel
+output_meditation/
+token_meditation.json
+meditation_settings.json
+music/
+STOP_MEDITATION
+data/run_meditation.lock

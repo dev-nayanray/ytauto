@@ -260,6 +260,16 @@ def anthropic_preflight() -> tuple[bool, str]:
         return True, ""
 
 
+def log_fixed_cost(stage: str, model: str, cost_usd: float, slug: str = "", keyword: str = "") -> None:
+    """Record a non-token API cost (e.g. one AI image) so it counts toward the monthly budget."""
+    _migrate_json_once()
+    _insert_entries([{
+        "id": str(uuid.uuid4()), "timestamp": datetime.utcnow().isoformat(),
+        "slug": slug, "keyword": keyword, "stage": stage, "model": model,
+        "input_tokens": 0, "output_tokens": 0, "cost_usd": round(float(cost_usd), 6), "run_id": "",
+    }])
+
+
 def get_all() -> list[dict]:
     return _load()
 
