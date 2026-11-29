@@ -296,14 +296,11 @@ async def apply_channel_seo(request: Request) -> JSONResponse:
         return JSONResponse({"error": "description is required"}, status_code=400)
 
     try:
-        from google.oauth2.credentials import Credentials
-        from googleapiclient.discovery import build
-
-        creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), [
-            "https://www.googleapis.com/auth/youtube",
-            "https://www.googleapis.com/auth/youtube.force-ssl",
-        ])
-        yt = build("youtube", "v3", credentials=creds)
+        # Same authenticated client as uploads: correct scopes (the token was
+        # never granted youtube.force-ssl, which made refreshes fail), and an
+        # expired token is refreshed and saved.
+        from upload import get_youtube_service
+        yt = await asyncio.to_thread(get_youtube_service)
 
         # Fetch current channel ID
         ch_resp = await asyncio.to_thread(
@@ -316,10 +313,13 @@ async def apply_channel_seo(request: Request) -> JSONResponse:
         channel_id = items[0]["id"]
         # Build update body — preserve existing fields, only patch description + keywords
         branding = items[0].get("brandingSettings", {})
-        ch_branding = branding.get("channel", {})
-        ch_branding["description"] = desc[:1000]
+        ch_branding = dict(branding.get("channel", {}))
+        # Keep what was there so the change can be undone (POST /api/channel-seo/revert).
+        previous = {"description": ch_branding.get("description", ""),
+                    "keywords": ch_branding.get("keywords", "")}
+        ch_branding["description"] = clean_channel_description(desc)
         if keywords:
-            ch_branding["keywords"] = " ".join(f'"{k}"' if " " in k else k for k in keywords[:15])
+            ch_branding["keywords"] = format_channel_keywords(keywords)
 
         update_body = {
             "id": channel_id,
@@ -342,6 +342,8 @@ async def apply_channel_seo(request: Request) -> JSONResponse:
         saved["applied_at"] = __import__("datetime").datetime.utcnow().isoformat()
         saved["applied_description"] = desc
         saved["applied_keywords"] = keywords
+        saved.setdefault("history", []).append({"at": saved["applied_at"], "previous": previous})
+        saved["history"] = saved["history"][-10:]
         _channel_seo_save(saved)
 
         await _core._broadcast({"type": "log", "level": "INFO",
@@ -350,6 +352,70 @@ async def apply_channel_seo(request: Request) -> JSONResponse:
 
     except Exception as exc:
         _core.logger.error(f"Channel SEO apply error: {exc}")
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+_MAX_CHANNEL_DESCRIPTION = 1000
+_MAX_CHANNEL_KEYWORDS_CHARS = 500
+
+
+def clean_channel_description(desc: str) -> str:
+    """YouTube rejects '<' / '>' in channel descriptions and caps them at 1,000 chars."""
+    desc = desc.replace("<", "").replace(">", "").strip()
+    if len(desc) > _MAX_CHANNEL_DESCRIPTION:
+        cut = desc[:_MAX_CHANNEL_DESCRIPTION]
+        desc = cut[: cut.rfind(" ")] if " " in cut[-50:] else cut
+    return desc
+
+
+def format_channel_keywords(keywords: list) -> str:
+    """Space-separated, multi-word keywords quoted, within YouTube's 500-character limit."""
+    out: list[str] = []
+    for k in keywords:
+        k = str(k).replace('"', "").replace("<", "").replace(">", "").strip()
+        if not k:
+            continue
+        token = f'"{k}"' if " " in k else k
+        if len(" ".join(out + [token])) > _MAX_CHANNEL_KEYWORDS_CHARS:
+            break
+        out.append(token)
+    return " ".join(out)
+
+
+@router.post("/api/channel-seo/revert")
+async def revert_channel_seo() -> JSONResponse:
+    """Undo the last apply: restore the channel description + keywords saved before it."""
+    if not YOUTUBE_TOKEN_FILE.exists():
+        return JSONResponse({"error": "YouTube not connected"}, status_code=400)
+    saved = _channel_seo_load()
+    history = saved.get("history") or []
+    if not history:
+        return JSONResponse({"error": "nothing to revert — no previous channel SEO was recorded"}, status_code=404)
+    previous = history[-1]["previous"]
+    try:
+        from upload import get_youtube_service
+        yt = await asyncio.to_thread(get_youtube_service)
+        ch_resp = await asyncio.to_thread(
+            lambda: yt.channels().list(part="id,brandingSettings", mine=True).execute())
+        items = ch_resp.get("items", [])
+        if not items:
+            return JSONResponse({"error": "Could not fetch channel"}, status_code=500)
+        branding = items[0].get("brandingSettings", {})
+        ch = dict(branding.get("channel", {}))
+        ch["description"] = previous.get("description", "")
+        ch["keywords"] = previous.get("keywords", "")
+        await asyncio.to_thread(lambda: yt.channels().update(
+            part="brandingSettings",
+            body={"id": items[0]["id"], "brandingSettings": {**branding, "channel": ch}},
+        ).execute())
+        saved["history"] = history[:-1]
+        saved["applied"] = bool(saved["history"])
+        _channel_seo_save(saved)
+        await _core._broadcast({"type": "log", "level": "INFO",
+                                "text": "↩️ Channel SEO reverted — previous description + keywords restored"})
+        return JSONResponse({"ok": True})
+    except Exception as exc:
+        _core.logger.error(f"Channel SEO revert error: {exc}")
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 

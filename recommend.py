@@ -100,14 +100,18 @@ def _competition_subscore(keyword: str) -> tuple[float, dict]:
     audit's root cause #3 (COMPETITION_THRESHOLD was 300,000 and never
     filtered anything for a 0-subscriber channel).
     """
+    import yt_quota
     if not YOUTUBE_API_KEY:
         return 50.0, {"note": "YOUTUBE_API_KEY not set — neutral default"}
+    if yt_quota.is_exhausted():
+        return 50.0, {"note": "YouTube quota exhausted today — neutral default"}
     try:
         from googleapiclient.discovery import build
         yt = build("youtube", "v3", developerKey=YOUTUBE_API_KEY)
         search_resp = yt.search().list(
             q=keyword, part="id,snippet", type="video", order="relevance", maxResults=10,
         ).execute()
+        yt_quota.record(100)
         total_results = int(search_resp.get("pageInfo", {}).get("totalResults", 0))
         items = search_resp.get("items", [])
         channel_ids = list({i["snippet"]["channelId"] for i in items if i.get("snippet", {}).get("channelId")})
@@ -134,6 +138,7 @@ def _competition_subscore(keyword: str) -> tuple[float, dict]:
             "top10_big_channel_ratio": round(big_channel_ratio, 2),
         }
     except Exception as exc:
+        yt_quota.note_error(exc)
         logger.debug(f"competition subscore failed for '{keyword}': {exc}")
         return 50.0, {"note": f"lookup failed: {exc}"}
 
