@@ -36,10 +36,11 @@ def s(tmp_path, monkeypatch):
 
 # ── settings ────────────────────────────────────────────────────────────────────
 
-def test_defaults_are_30_to_60_minutes_and_valid(s):
-    assert (s.min_minutes, s.max_minutes) == (30, 60)
+def test_defaults_are_30_to_180_minutes_animated_and_valid(s):
+    assert (s.min_minutes, s.max_minutes, s.target_minutes) == (30, 180, 90)
+    assert s.visual_mode == "animated" and s.use_claude and s.claude_model == "claude-opus-5-5"
     assert s.validate() == []
-    assert s.clamp_minutes(5) == 30 and s.clamp_minutes(90) == 60 and s.clamp_minutes(45) == 45
+    assert s.clamp_minutes(5) == 30 and s.clamp_minutes(300) == 180 and s.clamp_minutes(45) == 45
     assert s.clamp_minutes(None) == s.target_minutes
 
 
@@ -282,7 +283,7 @@ def test_e2e_meditation_dry_run_renders_a_checked_video(s, monkeypatch):
     monkeypatch.setattr(state_store, "save", lambda *a, **k: None)
     s.min_minutes, s.max_minutes, s.target_minutes = 1, 2, 1
     s.width, s.height, s.fps, s.seconds_per_image, s.fade_seconds = 320, 180, 12, 20, 2
-    s.max_unique_images, s.preset = 3, "ultrafast"
+    s.max_unique_images, s.preset, s.visual_mode, s.use_claude = 3, "ultrafast", "photos", False
     res = pipeline.run_one(theme="ocean_waves", minutes=1, dry_run=True, s=s)
     assert res.state == "gate_passed", res.reasons
     info = med_render.probe(res.out_dir / "video.mp4")
@@ -290,3 +291,177 @@ def test_e2e_meditation_dry_run_renders_a_checked_video(s, monkeypatch):
     for f in ("seo.json", "manifest.json", "thumbnail.jpg"):
         assert (res.out_dir / f).exists()
     assert not (res.out_dir / "work" / "segments").exists()
+
+
+# ── director (Claude research / script / SEO) ───────────────────────────────────
+
+from meditation import director as med_director  # noqa: E402
+from meditation import scenes as med_scenes  # noqa: E402
+
+
+def test_clean_script_clamps_and_validates_claude_output(s):
+    concept = {"theme": "rain_sleep", "angle": "rainy cabin"}
+    raw = {
+        "scenes": [{"scene": "rain_window", "variant": "cozy_amber", "minutes_on_screen": 9},
+                   {"scene": "not_a_scene", "variant": "x", "minutes_on_screen": 2},
+                   {"scene": "moonlit_lake", "variant": "made_up", "minutes_on_screen": 0.2}],
+        "music": {"base_hz": 5000, "chord": [0, 7, 99, 12], "beat_hz": 40, "rain": 3, "ocean": 0,
+                  "wind": -1, "stream": 0.2, "bowls_per_minute": 9},
+        "thumbnail_text": "DEEP RAIN SLEEP FOR TONIGHT AND MORE", "thumbnail_sub": "1 hour",
+        "chapters": [{"minute": 5, "title": "Rain begins"}, {"minute": 20, "title": "Deep rest"},
+                     {"minute": 999, "title": "too late"}, {"minute": 40, "title": "Stillness"}],
+        "creative_notes": "x",
+    }
+    plan = med_director.clean_script(raw, concept, 60, s)
+    assert [x["scene"] for x in plan["scenes"]] == ["rain_window", "moonlit_lake"]
+    assert plan["scenes"][0]["seconds"] == 240 and plan["scenes"][1]["seconds"] == 90
+    assert plan["scenes"][1]["variant"] in med_scenes.VARIANTS["moonlit_lake"]
+    m = plan["music"]
+    assert m["base_hz"] == 300 and 99 not in m["chord"] and m["beat_hz"] == 16 and m["bowls"] == 4
+    assert m["textures"] == {"rain": 0.8, "stream": 0.2}
+    assert len(plan["thumbnail_text"]) <= 20
+    assert [c["minute"] for c in plan["chapters"]] == [0, 5, 20, 40]          # 0:00 added, 999 dropped
+
+
+def test_clean_script_rejects_too_few_scenes(s):
+    assert med_director.clean_script({"scenes": [{"scene": "cosmic", "variant": "rose", "minutes_on_screen": 2}]},
+                                     {"theme": "deep_sleep"}, 60, s) is None
+
+
+def test_chapters_need_three(s):
+    assert med_director.clean_chapters([{"minute": 0, "title": "a"}, {"minute": 5, "title": "b"}], 60) == []
+
+
+def test_without_api_key_local_planner_fills_every_stage(s, monkeypatch):
+    import config
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "")
+    ok, why = med_director.claude_status(s)
+    assert not ok and "ANTHROPIC_API_KEY" in why
+    concept, by = med_director.research(s, [{"theme": "deep_sleep", "title": "x"}], "med_t", minutes=60)
+    assert by == "local" and concept["theme"] in THEMES
+    plan, by2 = med_director.write_script(concept, 60, s, "med_t")
+    assert by2 == "local" and len(plan["scenes"]) >= 2 and len(plan["chapters"]) >= 3
+    for sc in plan["scenes"]:
+        assert sc["variant"] in med_scenes.VARIANTS[sc["scene"]]
+
+
+def test_claude_request_uses_structured_output_and_parses_answer(s, monkeypatch):
+    import anthropic
+    import config
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "sk-ant-test")
+    sent = {}
+    answer = {"theme": "ocean_waves", "angle": "sunset sea for stress", "audience": "adults",
+              "working_title": "Ocean Sunset", "keywords": ["ocean sounds"], "trend_notes": "rising"}
+
+    class FakeMsgs:
+        def create(self, **kw):
+            sent.update(kw)
+            return types.SimpleNamespace(
+                stop_reason="end_turn", model=kw["model"],
+                usage=types.SimpleNamespace(input_tokens=10, output_tokens=20),
+                content=[types.SimpleNamespace(type="text", text=json.dumps(answer))])
+
+    fake = types.SimpleNamespace(beta=types.SimpleNamespace(messages=FakeMsgs()))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **k: fake)
+    s.web_research = True
+    concept, by = med_director.research(s, [], "med_c", minutes=90)
+    assert by == "claude" and concept["angle"] == "sunset sea for stress"
+    assert sent["model"] == "claude-opus-5-5"
+    assert sent["output_config"]["format"]["type"] == "json_schema"
+    assert sent["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in sent["betas"]
+    assert sent["tools"][0]["type"] == "web_search_20260209"
+
+
+def test_claude_refusal_falls_back_to_local(s, monkeypatch):
+    import anthropic
+    import config
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "sk-ant-test")
+
+    class FakeMsgs:
+        def create(self, **kw):
+            return types.SimpleNamespace(stop_reason="refusal", model="m", stop_details=None,
+                                         usage=types.SimpleNamespace(input_tokens=1, output_tokens=1), content=[])
+    monkeypatch.setattr(anthropic, "Anthropic",
+                        lambda **k: types.SimpleNamespace(beta=types.SimpleNamespace(messages=FakeMsgs())))
+    concept, by = med_director.research(s, [], "med_r", theme="tibetan_bowls")
+    assert by == "local" and concept["theme"] == "tibetan_bowls"
+
+
+def test_every_scene_variant_resolves():
+    for name, vs in med_scenes.VARIANTS.items():
+        assert name in med_scenes.SCENES and name in med_scenes.SCENE_INFO and len(vs) >= 3
+        for v in vs:
+            assert med_scenes.resolve(name, v)[1] == v
+    assert med_scenes.resolve("cosmic", "nope")[1] == next(iter(med_scenes.VARIANTS["cosmic"]))
+
+
+def test_seo_adds_chapters_and_marks_claude_text(s, monkeypatch):
+    monkeypatch.setattr(med_seo, "_llm_rewrite", lambda *a, **k: {
+        "title": "Rain Sounds for Sleep 1 Hour | Cozy Cabin", "description": "Soft rain on a cabin window.",
+        "tags": ["rain sounds"]})
+    plan = {"chapters": [{"minute": 0, "title": "Settle in"}, {"minute": 20, "title": "Deep rest"},
+                         {"minute": 75, "title": "Stillness"}]}
+    meta = med_seo.build_metadata(THEMES["rain_sleep"], 60, s, "med_z", [], [], use_llm=True, plan=plan)
+    assert meta["written_by"] == "claude" and meta["title"].startswith("Rain Sounds")
+    assert "0:00 Settle in" in meta["description"] and "1:15:00 Stillness" in meta["description"]
+
+
+def test_client_secrets_upload_validates_desktop_type(s, monkeypatch, tmp_path):
+    pytest.importorskip("fastapi")
+    import config
+    from web import meditation as wm
+    target = tmp_path / "client_secrets.json"
+    monkeypatch.setattr(config, "YOUTUBE_CLIENT_SECRETS", target)
+
+    class Req:
+        def __init__(self, body):
+            self.body = body
+
+        async def json(self):
+            return self.body
+    bad = asyncio.run(wm.meditation_client_secrets(Req({"web": {"client_id": "a"}})))
+    assert bad.status_code == 400 and not target.exists()
+    ok = asyncio.run(wm.meditation_client_secrets(Req({"installed": {"client_id": "a", "client_secret": "b"}})))
+    assert ok.status_code == 200 and json.loads(target.read_text())["installed"]["client_id"] == "a"
+    assert wm._client_secrets_status()["ok"]
+
+
+@pytest.mark.e2e
+def test_e2e_animated_dry_run_runs_all_ten_stages(s, monkeypatch):
+    """Animated mode end to end, with the scene painter swapped for tiny FFmpeg test clips."""
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    import config
+    import state_store
+    from meditation import pipeline
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "")
+    monkeypatch.setattr(pipeline, "_notify", lambda t: None)
+    monkeypatch.setattr(state_store, "save", lambda *a, **k: None)
+
+    def fake_render(plan, work, slug, check_stop):
+        out = []
+        (work / "scenes").mkdir(parents=True, exist_ok=True)
+        for i, sc in enumerate(plan["scenes"]):
+            clip = work / "scenes" / f"{i:02d}_{sc['scene']}.mp4"
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                            f"testsrc2=s=320x180:r=12:d=12", "-pix_fmt", "yuv420p", str(clip)], check=True)
+            Image.new("RGB", (320, 180), (60 + 40 * i, 80, 120)).save(clip.with_suffix(".jpg"))
+            out.append((clip, 14.0))
+        return out
+    monkeypatch.setattr(pipeline, "_render_scenes", fake_render)
+    s.min_minutes, s.max_minutes, s.target_minutes = 1, 2, 1
+    s.width, s.height, s.fps, s.preset, s.crf = 320, 180, 12, "ultrafast", 30
+    res = pipeline.run_one(theme="deep_sleep", minutes=1, dry_run=True, s=s)
+    assert res.state == "gate_passed", res.reasons
+    info = med_render.probe(res.out_dir / "video.mp4")
+    assert abs(info["duration"] - 60) <= 3 and info["has_audio"]
+    prog = json.loads((res.out_dir / "progress.json").read_text())
+    assert [st["key"] for st in prog["stages"]][:2] == ["research", "script"]
+    assert prog["state"] == "gate_passed"
+    assert all(st["status"] in ("done", "skipped", "warning") for st in prog["stages"])
+    plan = json.loads((res.out_dir / "plan.json").read_text())
+    assert plan["concept_by"] == "local" and plan["plan"]["scenes"]
+    for f in ("seo.json", "manifest.json", "thumbnail.jpg"):
+        assert (res.out_dir / f).exists()

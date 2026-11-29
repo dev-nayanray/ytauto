@@ -390,25 +390,34 @@ Every module below lives at the repo root; each file's docstring explains
 
 ## Meditation channel
 
-A second, separate pipeline makes long faceless meditation videos (30–60 min by default, music only, no voice) for its own YouTube channel. The AI-tools channel keeps running untouched.
+A second, separate pipeline makes long faceless meditation videos (default 90 min, 30–180 min range, music only, no voice) for its own YouTube channel. Claude plans every video, so each one is different. The AI-tools channel keeps running untouched.
 
-**How a video is made**
-1. **Theme** — rotates through deep sleep, rain sleep, anxiety relief, Tibetan bowls, ocean waves, forest focus and chakra healing (or pick one).
-2. **Images** — AI-generated (OpenAI `gpt-image-1` or Stability, when a key is set) → Pexels photos → locally generated abstract art as the gap filler. Pexels credits go into the description automatically.
-3. **Music** — your own tracks from `music/` (mp3/wav/m4a/flac/ogg, crossfaded) layered over a generated seamless ambient bed: drone chord, optional binaural beat, rain/ocean/wind/stream texture, singing bowls. With an empty `music/` folder it is generated ambient only.
-4. **Render** — slow zoom/drift per image with crossfades, 1080p, loudness-normalised to −20 LUFS. Rendering is resumable segment by segment.
-5. **Checks** — length within min/max, resolution, audio present and not silent, no black frames, title/description content policy (no medical claims). Anything that fails is held for review instead of uploaded.
-6. **Upload** — scheduled on the meditation channel's own slots (default 1/day), with its own token file `token_meditation.json`.
+**How a video is made** (dashboard → 🧘 Meditation shows each stage live)
+1. **Research (Claude):** picks the theme and a specific angle (e.g. "rainy cabin night for falling asleep"). It looks at the channel's recent videos so it doesn't repeat itself, and at what is trending right now. Trends come from Claude's web search, plus the most-viewed recent meditation videos when `YOUTUBE_API_KEY` is set.
+2. **Script (Claude):** the production plan: 2–5 animated scenes with colour variants and screen time, the music recipe (root note, chord, binaural beat, rain/ocean/wind/stream textures, singing bowls), thumbnail words and YouTube chapters.
+3. **Motion scenes:** each scene is painted in code as a seamless 60-second loop. There are 8 scenes: moonlit lake, aurora, sunset ocean, misty forest, cosmic nebula, rain on a window, candle glow and lotus pond, each in 3 colour variants. Every video gets new terrain, stars and layout from its own seed. Scenes render in parallel, sized to free RAM.
+4. **Music:** a generated seamless ambient soundtrack from the script's recipe, layered under your own tracks from `music/` when present. Loudness-normalised to −20 LUFS.
+5. **Visual loop:** the scenes are cross-faded into one cycle that loops without a visible seam.
+6. **Assemble:** the cycle is repeated under the soundtrack for the full length by stream copy, so a 90-minute video doesn't need a 90-minute re-encode.
+7. **Quality check:** length, resolution, audio present and not silent, no black frames, and the content policy (no medical claims). Anything that fails is held for review.
+8. **SEO (Claude):** title, description and tags from the concept, plus chapters.
+9. **Thumbnail:** the clearest scene frame with Claude's words.
+10. **Upload:** scheduled on the meditation channel's own slots (default 1/day), with its own token file `token_meditation.json`.
 
-**Setup**
-1. Connect the channel: dashboard → 🧘 Meditation → *Connect meditation channel* (or `python -m meditation auth`). Pick the meditation channel's Google account / brand account in the login.
-2. Optional: drop royalty-free tracks you own the rights to into `music/`, and set `OPENAI_API_KEY` or `STABILITY_API_KEY` in `.env`.
-3. Make one: dashboard → *Start*, or `python -m meditation run --minutes 60 --theme rain_sleep` (add `--dry-run` to render and check without uploading).
-4. Optional: tick *Run every day at…* in the dashboard, or send `/meditate 60 rain_sleep` to the Telegram bot.
+Without `ANTHROPIC_API_KEY` a local planner fills the same plan (theme rotation, matching scenes, template titles), so the pipeline still runs. The dashboard marks which stages Claude did. Claude calls use `claude-opus-5-5` (change it in the dashboard settings) with structured JSON output and server-side refusal fallback. They cost a few cents per video and are logged in Costs.
 
-Settings live in `meditation_settings.json` (editable from the dashboard); output goes to `output_meditation/<slug>/`. Stop a run with the Stop button (or create a file named `STOP_MEDITATION`) — running again resumes from the finished segments.
+`visual_mode: photos` switches to the older still-image mode: AI images (OpenAI / Stability), then Pexels, then generated art, with a slow zoom.
 
-A 60-minute 1080p video with slow zoom takes roughly 20–40 minutes to render on a typical desktop CPU; `motion: static` is several times faster.
+**Setup** (the Meditation page walks you through it)
+1. Add `ANTHROPIC_API_KEY=sk-ant-…` to `.env` and restart the dashboard.
+2. Google Cloud Console → enable **YouTube Data API v3** → Credentials → *Create OAuth client ID* → **Desktop app** → download the JSON. Upload it on the Meditation page, or save it as `client_secrets.json`. While the OAuth app is in "Testing", add your Google account under *OAuth consent screen → Test users*.
+3. *Connect channel* (or `python -m meditation auth`). In the Google login, pick the **meditation** channel / brand account.
+4. Make one: *Generate video*, or `python -m meditation run --minutes 90` (add `--theme rain_sleep` to fix the theme, `--dry-run` to make and check without uploading).
+5. Optional: tick *Make & upload one video every day at…*, or send `/meditate 60 rain_sleep` to the Telegram bot.
+
+Settings live in `meditation_settings.json` (editable from the dashboard); output goes to `output_meditation/<slug>/` (`plan.json` holds Claude's research and script, `progress.json` the stage log). Stop a run with the Stop button (or create a file named `STOP_MEDITATION`). Pressing *Generate* again resumes the unfinished video with the same plan.
+
+Painting the scenes takes about 8–15 minutes on a desktop CPU (about 0.2–0.5 s per 1080p frame, 1,440 frames per scene). After that, the length of the video barely matters.
 
 ## Data & storage
 

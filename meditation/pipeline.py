@@ -1,8 +1,13 @@
 """
 Meditation pipeline: one call produces (and optionally uploads) one video.
 
-  theme → images → soundtrack → render (30–60+ min) → checks → SEO →
-  thumbnail → scheduled upload to the meditation channel
+  research (Claude) → script (Claude) → motion scenes → music → visual loop →
+  assemble → quality check → SEO (Claude) → thumbnail → scheduled upload
+
+Claude decides what each video is: theme, angle, scenes and colours, music
+recipe, chapters, thumbnail words and title (meditation/director.py). Without
+an API key a local planner fills the same plan, so the pipeline always runs.
+Live stage status is written to <output>/_current_run.json for the dashboard.
 
 Every stage is resumable: re-running the same video reuses finished images,
 the soundtrack, rendered segments and the final video. Per-video state is
@@ -10,9 +15,9 @@ recorded in the same database as the main channel (slugs start with "med_").
 """
 from __future__ import annotations
 
-import json
 import logging
 import math
+import os
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -24,7 +29,7 @@ from meditation import render as med_render
 from meditation import seo as med_seo
 from meditation import settings as med_settings
 from meditation import thumbnail as med_thumb
-from meditation.themes import pick_theme
+from meditation.themes import THEMES
 
 logger = logging.getLogger("meditation")
 
@@ -61,70 +66,243 @@ def _notify(text: str) -> None:
 def make_slug(theme_key: str, minutes: float, root: Path) -> str:
     base = f"med_{datetime.now().strftime('%Y%m%d')}_{theme_key}_{int(round(minutes))}m"
     slug, n = base, 2
-    while (root / slug / "uploaded.txt").exists() or (root / slug / "rejected.json").exists():
+    while (root / slug).exists():
         slug, n = f"{base}_{n}", n + 1
     return slug
+
+
+# ── live progress (read by the dashboard) ───────────────────────────────────────
+
+STAGES = [
+    ("research", "Research"), ("script", "Script"), ("motion", "Motion scenes"), ("music", "Music"),
+    ("visual", "Visual loop"), ("assemble", "Assemble"), ("checks", "Quality check"), ("seo", "SEO"),
+    ("thumbnail", "Thumbnail"), ("upload", "Upload"),
+]
+
+
+class Progress:
+    """Stage-by-stage status, written to <out_root>/_current_run.json and <video>/progress.json."""
+
+    def __init__(self, root: Path, dry_run: bool):
+        self.root, self.out_dir = root, None
+        self.data = {"slug": None, "dry_run": dry_run, "started": datetime.now().isoformat(timespec="seconds"),
+                     "finished": None, "state": "running", "current": None,
+                     "stages": [{"key": k, "label": lb, "status": "pending", "by": None, "detail": "",
+                                 "t0": None, "t1": None} for k, lb in STAGES]}
+
+    def _st(self, key):
+        return next(x for x in self.data["stages"] if x["key"] == key)
+
+    def attach(self, slug: str, out_dir: Path) -> None:
+        self.data["slug"], self.out_dir = slug, out_dir
+        self._write()
+
+    def start(self, key: str, by: str | None = None, detail: str = "") -> None:
+        st = self._st(key)
+        st.update(status="running", by=by, detail=detail, t0=datetime.now().isoformat(timespec="seconds"))
+        self.data["current"] = key
+        logger.info(f"> {st['label']}{' - ' + detail if detail else ''}")
+        self._write()
+
+    def done(self, key: str, detail: str = "", by: str | None = None, status: str = "done") -> None:
+        st = self._st(key)
+        st.update(status=status, detail=detail or st["detail"], t1=datetime.now().isoformat(timespec="seconds"))
+        if by:
+            st["by"] = by
+        logger.info(f"OK {st['label']}{' - ' + st['detail'] if st['detail'] else ''}"
+                    f"{' (by Claude)' if st['by'] == 'claude' else ''}")
+        self._write()
+
+    def finish(self, state: str) -> None:
+        for st in self.data["stages"]:
+            if st["status"] == "running":
+                st["status"] = "failed" if state in ("failed", "stopped") else "done"
+        self.data.update(state=state, current=None, finished=datetime.now().isoformat(timespec="seconds"))
+        self._write()
+
+    def _write(self) -> None:
+        from jsonio import atomic_write_json
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self.root / "_current_run.json", self.data)
+            if self.out_dir:
+                atomic_write_json(self.out_dir / "progress.json", self.data)
+        except Exception as exc:
+            logger.debug(f"progress write failed: {exc}")
+
+
+def _recent_videos(root: Path, limit: int = 15) -> list[dict]:
+    from jsonio import read_json
+    if not root.exists():
+        return []
+    dirs = sorted((d for d in root.iterdir() if d.is_dir() and d.name.startswith("med_")),
+                  key=lambda d: d.stat().st_mtime)[-limit:]
+    out = []
+    for d in dirs:
+        man = read_json(d / "manifest.json", default={}) or {}
+        seo = read_json(d / "seo.json", default={}) or {}
+        out.append({"theme": man.get("theme"), "title": seo.get("title") or man.get("angle") or d.name})
+    return out
 
 
 def run_one(theme: str | None = None, minutes: float | None = None, dry_run: bool = False,
             s=None, slug: str | None = None) -> Result:
     import runcontrol
     import state_store
-    from jsonio import atomic_write_json
+    from jsonio import atomic_write_json, read_json
+    from meditation import director
 
     s = s or med_settings.load()
     problems = s.validate()
     if problems:
         raise ValueError("meditation settings: " + "; ".join(problems))
     minutes = s.clamp_minutes(minutes)
+    if slug is None:                         # resume a stopped / failed run instead of starting over
+        cur = read_json(s.out_root / "_current_run.json", default=None) or {}
+        prev = s.out_root / str(cur.get("slug") or "")
+        if (cur.get("state") in ("failed", "stopped") and cur.get("slug") and (prev / "plan.json").exists()
+                and not (prev / "uploaded.txt").exists() and not (prev / "rejected.json").exists()):
+            saved = read_json(prev / "plan.json", default={}) or {}
+            if not theme or saved.get("concept", {}).get("theme") == theme:
+                slug, minutes = cur["slug"], float(saved.get("minutes") or minutes)
+                logger.info(f"Resuming the unfinished video {slug}")
     duration = minutes * 60.0
+    prog = Progress(s.out_root, dry_run)
+    stage = "research"
 
-    recent = (state_store.load("meditation_recent", {}) or {}).get("themes", [])
-    theme_key, th = pick_theme(theme, allowed=s.themes or None, recent=recent)
-    slug = slug or make_slug(theme_key, minutes, s.out_root)
-    out_dir = s.out_root / slug
-    work = out_dir / "work"
-    work.mkdir(parents=True, exist_ok=True)
-    keyword = f"{th['label']} {med_seo.length_label(minutes)}"
-    logger.info(f"Meditation: '{th['label']}' — {minutes:.0f} min → {out_dir}")
-    _state(slug, "planned", keyword=keyword)
-    stage = "images"
-
-    def _progress(done: int, total: int) -> None:
+    def _check_stop(what: str = "") -> None:
         if runcontrol.stop_requested(runcontrol.MEDITATION_STOP_FILE):
-            raise StopRequested(f"stopped after {done}/{total} segments (resume by running again)")
-        if done % 5 == 0 or done == total:
-            logger.info(f"Meditation render: {done}/{total} segments")
+            raise StopRequested(f"stopped during {stage}{' ' + what if what else ''} (resume by running again)")
 
+    out_dir = None
     try:
-        imgs = med_images.collect_images(th, math.ceil(duration / s.seconds_per_image), work / "images", s, slug)
-        stage = "music"
-        music = med_music.build_soundtrack(th, duration, work, s, slug)
-        _state(slug, "voiced")                      # "audio ready" in the shared state machine
-        stage = "render"
+        # 1-2. research + script (Claude); reused when resuming an existing video
+        saved = read_json(s.out_root / slug / "plan.json", default=None) if slug else None
+        if saved:
+            concept, plan = saved["concept"], saved["plan"]
+            c_by, p_by = saved.get("concept_by"), saved.get("plan_by")
+            prog.start("research")
+            prog.done("research", "reused from the earlier run", by=c_by)
+            prog.start("script")
+            prog.done("script", "reused from the earlier run", by=p_by)
+        else:
+            claude_ok, why = director.claude_status(s)
+            prog.start("research", by="claude" if claude_ok else "local",
+                       detail="Claude is researching trends" if claude_ok else f"local planner ({why})")
+            recent = _recent_videos(s.out_root)
+            concept, c_by = director.research(s, recent, slug or "med_research", theme=theme, minutes=minutes)
+            prog.done("research", f"{THEMES[concept['theme']]['label']}: {concept['angle']}", by=c_by)
+            _check_stop()
+            stage = "script"
+            prog.start("script", by="claude" if claude_ok else "local")
+            plan, p_by = director.write_script(concept, minutes, s, slug or "med_script")
+            prog.done("script", " -> ".join(f"{x['scene'].replace('_', ' ')} ({x['variant'].replace('_', ' ')})"
+                                           for x in plan["scenes"]), by=p_by)
+        th = director.sound_recipe(concept, plan)
+        theme_key = concept["theme"]
+        slug = slug or make_slug(theme_key, minutes, s.out_root)
+        out_dir = s.out_root / slug
+        work = out_dir / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        prog.attach(slug, out_dir)
+        atomic_write_json(out_dir / "plan.json", {"concept": concept, "concept_by": c_by, "plan": plan,
+                                                  "plan_by": p_by, "minutes": minutes})
+        keyword = f"{concept.get('angle') or th['label']} {med_seo.length_label(minutes)}"
+        logger.info(f"Meditation: '{concept.get('angle')}' - {minutes:.0f} min -> {out_dir}")
+        _state(slug, "planned", keyword=keyword)
+
         video = out_dir / "video.mp4"
-        if not video.exists():
-            segments = med_render.plan_segments(imgs.paths, duration, s.seconds_per_image, s.motion, s.fade_seconds)
-            med_render.render_video(segments, music.path, video, work, s, progress=_progress)
-            shutil.rmtree(work / "segments", ignore_errors=True)     # final video exists — free the disk
+        credits, previews, sources = [], [], []
+        if s.visual_mode == "animated":
+            # 3. motion: paint every scene of the script (in parallel)
+            stage = "motion"
+            prog.start("motion", detail=f"painting {len(plan['scenes'])} animated scenes")
+            clips = _render_scenes(plan, work, slug, _check_stop) if not video.exists() else []
+            previews = sorted((work / "scenes").glob("*.jpg"))
+            sources = ["animated"]
+            prog.done("motion", f"{len(plan['scenes'])} scenes ready")
+            _check_stop()
+            stage = "music"
+            prog.start("music")
+            music = med_music.build_soundtrack(th, duration, work, s, slug)
+            _state(slug, "voiced")
+            prog.done("music", "your library + ambient bed" if music.library_tracks else
+                      f"generated ambient, {th['base_hz']:.0f} Hz root, {th['beat_hz']} Hz beat")
+            _check_stop()
+            stage = "visual"
+            prog.start("visual")
+            loop = work / "loop.mp4"
+            if not video.exists() and not loop.exists():
+                cyc = med_render.build_scene_loop(clips, loop, work, s)
+                prog.done("visual", f"{cyc / 60:.1f} min seamless cycle")
+            else:
+                prog.done("visual", "reused")
+            stage = "assemble"
+            prog.start("assemble")
+            if not video.exists():
+                med_render.mux_loop(loop, music.path, duration, video)
+            prog.done("assemble", f"{minutes:.0f} min video")
+        else:
+            # photos mode: AI / Pexels / generated stills with a slow zoom
+            stage = "motion"
+            prog.start("motion", detail="collecting images")
+            imgs = med_images.collect_images(th, math.ceil(duration / s.seconds_per_image), work / "images", s, slug)
+            previews, credits, sources = imgs.paths, imgs.credits, imgs.sources
+            prog.done("motion", f"{len(imgs.paths)} images ({', '.join(sorted(set(imgs.sources)))})")
+            stage = "music"
+            prog.start("music")
+            music = med_music.build_soundtrack(th, duration, work, s, slug)
+            _state(slug, "voiced")
+            prog.done("music")
+            stage = "visual"
+            prog.start("visual", detail="rendering slow-zoom segments")
+            if not video.exists():
+                def _progress(done: int, total: int) -> None:
+                    _check_stop(f"after {done}/{total} segments")
+                    if done % 5 == 0 or done == total:
+                        logger.info(f"Meditation render: {done}/{total} segments")
+                segments = med_render.plan_segments(imgs.paths, duration, s.seconds_per_image, s.motion,
+                                                    s.fade_seconds)
+                med_render.render_video(segments, music.path, video, work, s, progress=_progress)
+                shutil.rmtree(work / "segments", ignore_errors=True)
+            prog.done("visual")
+            prog.start("assemble")
+            prog.done("assemble", f"{minutes:.0f} min video")
         _state(slug, "assembled")
 
+        # 7. checks
         stage = "checks"
-        ok, reasons = med_render.check_video(video, duration, s, imgs.paths)
+        prog.start("checks")
+        ok, reasons = med_render.check_video(video, duration, s, previews)
+        prog.done("checks", "passed" if ok else "; ".join(reasons), status="done" if ok else "warning")
+
+        # 8. SEO (Claude)
         stage = "seo"
-        meta = med_seo.build_metadata(th, minutes, s, slug, imgs.credits, music.library_tracks)
+        prog.start("seo", by="claude" if director.claude_status(s)[0] else "local")
+        meta = med_seo.build_metadata(th, minutes, s, slug, credits, music.library_tracks,
+                                      concept=concept, plan=plan)
         atomic_write_json(out_dir / "seo.json", meta)
         _state(slug, "seo_done")
+        prog.done("seo", meta["title"], by="claude" if meta.get("written_by") == "claude" else "local")
+
+        # 9. thumbnail
         stage = "thumbnail"
-        thumb = med_thumb.make_thumbnail(imgs.paths, th["label"], med_seo.length_label(minutes),
+        prog.start("thumbnail")
+        thumb = med_thumb.make_thumbnail(previews or [], plan.get("thumbnail_text") or th["label"],
+                                         plan.get("thumbnail_sub") or med_seo.length_label(minutes),
                                          out_dir / "thumbnail.jpg")
         _state(slug, "thumbnailed")
+        prog.done("thumbnail", plan.get("thumbnail_text") or th["label"])
         atomic_write_json(out_dir / "manifest.json", {
-            "theme": theme_key, "minutes": minutes, "images": [p.name for p in imgs.paths],
-            "image_sources": imgs.sources, "library_tracks": music.library_tracks,
+            "theme": theme_key, "minutes": minutes, "angle": concept.get("angle"),
+            "scenes": plan["scenes"], "image_sources": sources, "library_tracks": music.library_tracks,
+            "planned_by": {"research": c_by, "script": p_by, "seo": meta.get("written_by")},
             "created_at": datetime.now().isoformat(timespec="seconds"),
         })
+        recent = (state_store.load("meditation_recent", {}) or {}).get("themes", [])
         state_store.save("meditation_recent", {"themes": (recent + [theme_key])[-10:]})
+        if s.visual_mode == "animated":
+            shutil.rmtree(work / "cycle", ignore_errors=True)
 
         import content_policy
         policy = content_policy.check_text(f"{meta['title']}\n{meta['description']}")
@@ -133,38 +311,89 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         if not ok:
             atomic_write_json(out_dir / "held_for_review.json", {"quality_score": None, "reasons": reasons})
             _state(slug, "held")
+            prog.start("upload")
+            prog.done("upload", "held for review: " + "; ".join(reasons)[:200], status="held")
+            prog.finish("held")
             _notify(f"⏸ <b>Meditation video held</b>\n{'; '.join(reasons)[:300]}")
             return Result(slug, out_dir, "held", reasons=reasons)
         _state(slug, "gate_passed")
 
         if dry_run:
+            prog.start("upload")
+            prog.done("upload", "dry run: not uploaded", status="skipped")
+            prog.finish("gate_passed")
             logger.info(f"Meditation dry run complete: {video}")
             return Result(slug, out_dir, "gate_passed")
 
+        # 10. upload
         stage = "upload"
+        prog.start("upload", detail="uploading to the meditation channel")
         from meditation.publish import upload_meditation
         from upload import PublishBlocked
         try:
             video_id = upload_meditation(video, thumb, meta, out_dir, s)
         except PublishBlocked as blocked:
             _state(slug, "held")
+            prog.done("upload", str(blocked), status="held")
+            prog.finish("held")
             _notify(f"🛑 <b>Meditation upload held</b>\n{blocked}")
             return Result(slug, out_dir, "held", reasons=[str(blocked)])
         pa = out_dir / "publish_at.txt"
         _state(slug, "scheduled", video_id=video_id,
                publish_at=pa.read_text(encoding="utf-8").strip() if pa.exists() else None)
+        prog.done("upload", f"https://youtu.be/{video_id}")
+        prog.finish("scheduled")
         _notify(f"🧘 <b>Meditation video scheduled</b>\n{meta['title'][:90]}\nhttps://youtu.be/{video_id}")
         return Result(slug, out_dir, "scheduled", video_id=video_id)
     except StopRequested as stop:
         runcontrol.clear_stop(runcontrol.MEDITATION_STOP_FILE)
         logger.warning(f"Meditation: {stop}")
-        _state(slug, "failed", error=f"{stage}: {stop}")
-        return Result(slug, out_dir, "stopped", reasons=[str(stop)])
+        prog.finish("stopped")
+        if slug:
+            _state(slug, "failed", error=f"{stage}: {stop}")
+        return Result(slug or "", out_dir or s.out_root, "stopped", reasons=[str(stop)])
     except Exception as exc:
         logger.error(f"Meditation pipeline failed at {stage}: {exc}", exc_info=True)
-        _state(slug, "failed", error=f"{stage}: {exc}")
+        prog._st(stage).update(status="failed", detail=str(exc)[:300])
+        prog.finish("failed")
+        if slug:
+            _state(slug, "failed", error=f"{stage}: {exc}")
         _notify(f"❌ <b>Meditation pipeline failed</b> at {stage}\n{str(exc)[:300]}")
-        return Result(slug, out_dir, "failed", reasons=[f"{stage}: {exc}"])
+        return Result(slug or "", out_dir or s.out_root, "failed", reasons=[f"{stage}: {exc}"])
+
+
+def _ram_workers(per_worker_gb: float = 0.8) -> int:
+    """How many scene painters fit in free memory (each needs ~0.5 GB + its ffmpeg encoder)."""
+    try:
+        import psutil
+        free_gb = psutil.virtual_memory().available / 1e9
+    except Exception:
+        return 2
+    return max(1, int((free_gb - 0.5) // per_worker_gb))
+
+
+def _render_scenes(plan: dict, work: Path, slug: str, check_stop) -> list[tuple[Path, float]]:
+    """Paint each scene of the script in parallel worker processes. Returns [(clip, seconds_on_screen)]."""
+    from concurrent.futures import ProcessPoolExecutor
+    from meditation.scenes import render_scene
+    scene_dir = work / "scenes"
+    scene_dir.mkdir(parents=True, exist_ok=True)
+    seed = int.from_bytes(slug.encode()[-8:].ljust(8, b"\0"), "little") % (2 ** 31)
+    jobs, out = [], []
+    for i, sc in enumerate(plan["scenes"]):
+        clip = scene_dir / f"{i:02d}_{sc['scene']}_{sc['variant']}.mp4"
+        out.append((clip, float(sc["seconds"])))
+        if not clip.exists():
+            jobs.append((sc["scene"], sc["variant"], clip, seed + i * 7919, clip.with_suffix(".jpg")))
+    if jobs:
+        workers = max(1, min(len(jobs), (os.cpu_count() or 2) // 2, _ram_workers()))
+        logger.info(f"Painting {len(jobs)} scene(s) with {workers} parallel worker(s)")
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            futs = [ex.submit(render_scene, *j) for j in jobs]
+            for f in futs:
+                f.result()
+                check_stop("while painting scenes")
+    return out
 
 
 def run(count: int = 1, theme: str | None = None, minutes: float | None = None,

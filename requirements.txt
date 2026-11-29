@@ -36,3 +36,6 @@ httpx>=0.27.0        # starlette TestClient (dashboard auth tests)
 # Local embeddings — no new API key needed, reuses the torch install already
 # required above for openai-whisper.
 sentence-transformers>=3.0.0
+
+# Meditation scene rendering: size parallel workers to free RAM
+psutil>=5.9

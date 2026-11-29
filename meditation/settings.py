@@ -20,8 +20,16 @@ SETTINGS_FILE = BASE_DIR / "meditation_settings.json"
 class MeditationSettings:
     # Length — every video lands between min and max minutes.
     min_minutes: int = 30
-    max_minutes: int = 60
-    target_minutes: int = 60
+    max_minutes: int = 180
+    target_minutes: int = 90
+    # Claude (research → script → SEO). Without ANTHROPIC_API_KEY a local planner is used.
+    use_claude: bool = True
+    claude_model: str = "claude-opus-5-5"
+    web_research: bool = True            # let Claude search the web for current trends
+    # Visuals: "animated" = code-painted moving scenes chosen by Claude (no keys needed);
+    # "photos" = AI / Pexels / generated still images with a slow zoom.
+    visual_mode: str = "animated"
+    scenes_per_video: int = 4
     # Visuals
     seconds_per_image: int = 90          # each image stays on screen this long
     motion: str = "slow_zoom"            # slow_zoom | static (static renders ~3x faster)
@@ -79,6 +87,10 @@ class MeditationSettings:
             problems.append("min_minutes must be >= 1 and max_minutes >= min_minutes")
         if self.max_minutes > 600:
             problems.append("max_minutes above 600 (10 h) is not supported")
+        if self.visual_mode not in ("animated", "photos"):
+            problems.append("visual_mode must be animated or photos")
+        if not 2 <= self.scenes_per_video <= 5:
+            problems.append("scenes_per_video must be 2-5")
         if self.motion not in ("slow_zoom", "static"):
             problems.append("motion must be slow_zoom or static")
         if self.image_source not in ("auto", "ai", "pexels", "generated"):

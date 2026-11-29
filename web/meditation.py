@@ -6,7 +6,9 @@ render can take a while and must never block the web server.
 """
 import asyncio
 import json
+import os
 import sys
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,8 @@ from web import core as _core
 
 router = APIRouter()
 
-_proc: dict[str, Any] = {"running": False}
+_proc: dict[str, Any] = {"running": False, "log": deque(maxlen=300)}
+_CHANNEL_FILE = _core.BASE / "data" / "meditation_channel.json"
 
 
 def _s():
@@ -56,6 +59,10 @@ def _videos(limit: int = 50) -> list[dict]:
         held = read_json(d / "held_for_review.json", default=None)
         vid = (d / "uploaded.txt").read_text().strip() if (d / "uploaded.txt").exists() else None
         st = states.get(d.name, {})
+        plan = read_json(d / "plan.json", default={}) or {}
+        prog = read_json(d / "progress.json", default={}) or {}
+        scene_dir = d / "work" / "scenes"
+        previews = sorted(scene_dir.glob("*.jpg"))[:6] if scene_dir.exists() else []
         out.append({
             "slug": d.name, "title": seo.get("title") or d.name, "theme": man.get("theme"),
             "minutes": man.get("minutes") or seo.get("minutes"), "video_id": vid,
@@ -66,6 +73,19 @@ def _videos(limit: int = 50) -> list[dict]:
             "thumbnail": f"/output_meditation/{d.name}/thumbnail.jpg" if (d / "thumbnail.jpg").exists() else None,
             "has_video": (d / "video.mp4").exists(),
             "image_sources": sorted(set(man.get("image_sources") or [])),
+            "video_url": f"/output_meditation/{d.name}/video.mp4" if (d / "video.mp4").exists() else None,
+            "angle": (plan.get("concept") or {}).get("angle") or man.get("angle"),
+            "trend_notes": (plan.get("concept") or {}).get("trend_notes"),
+            "scenes": (plan.get("plan") or {}).get("scenes") or man.get("scenes") or [],
+            "chapters": (plan.get("plan") or {}).get("chapters") or [],
+            "creative_notes": (plan.get("plan") or {}).get("creative_notes"),
+            "planned_by": man.get("planned_by") or {"research": plan.get("concept_by"),
+                                                    "script": plan.get("plan_by"),
+                                                    "seo": seo.get("written_by")},
+            "previews": [f"/output_meditation/{d.name}/work/scenes/{p.name}" for p in previews],
+            "run_state": prog.get("state"),
+            "description": seo.get("description"),
+            "tags": seo.get("tags") or [],
         })
     return out
 
@@ -80,11 +100,20 @@ async def meditation_status() -> JSONResponse:
     s = _s()
     ai = "openai" if os.environ.get("OPENAI_API_KEY") else ("stability" if os.environ.get("STABILITY_API_KEY") else None)
     sched = (read_json(_core.BASE / "schedule.json", default={}) or {}).get("meditation", {})
+    from meditation.director import claude_status
+    claude_ok, claude_why = claude_status(s)
+    current = read_json(s.out_root / "_current_run.json", default=None)
     return JSONResponse({
         "settings": med_settings.as_dict(s),
         "problems": s.validate(),
         "themes": {k: {"label": v["label"], "purpose": v["purpose"]} for k, v in THEMES.items()},
         "channel_connected": s.token_path.exists(),
+        "channel": (read_json(_CHANNEL_FILE, default={}) or {}).get("title"),
+        "claude": {"ok": claude_ok, "reason": claude_why, "model": s.claude_model},
+        "client_secrets": _client_secrets_status(),
+        "youtube_trends": bool(os.environ.get("YOUTUBE_API_KEY")),
+        "current_run": current,
+        "log_tail": list(_proc["log"])[-150:],
         "running": _proc["running"] or bool(runcontrol.lock_holder(runcontrol.MEDITATION_LOCK_FILE)),
         "library_tracks": [p.name for p in library_tracks(s.music_path)][:200],
         "ai_provider": ai,
@@ -104,6 +133,7 @@ async def meditation_settings_save(request: Request) -> JSONResponse:
 
 async def _run_task(count: int, minutes: float | None, theme: str | None, dry_run: bool) -> None:
     _proc["running"] = True
+    _proc["log"].clear()
     try:
         cmd = [sys.executable, "-u", "-m", "meditation", "run", "--count", str(count)]
         if minutes:
@@ -119,7 +149,9 @@ async def _run_task(count: int, minutes: float | None, theme: str | None, dry_ru
             text = raw.decode("utf-8", errors="replace").rstrip()
             if text:
                 level = "ERROR" if "[ERROR]" in text else ("WARNING" if "[WARNING]" in text else "INFO")
+                _proc["log"].append({"level": level, "text": text})
                 await _core._broadcast({"type": "log", "level": level, "text": f"[meditation] {text}"})
+                await _core._broadcast({"type": "meditation_log", "level": level, "text": text})
         await proc.wait()
         await _core._broadcast({"type": "meditation_end", "exit_code": proc.returncode})
     finally:
@@ -159,11 +191,56 @@ async def meditation_stop() -> JSONResponse:
 async def meditation_connect() -> JSONResponse:
     """Open the Google login in a browser on this PC and save the meditation channel's token."""
     from meditation.publish import connect_channel
+    sec = _client_secrets_status()
+    if not sec["ok"]:
+        return JSONResponse({"ok": False, "error": sec["message"]}, status_code=400)
     try:
         title = await asyncio.to_thread(connect_channel, _s())
-        return JSONResponse({"ok": True, "channel": title})
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        msg = str(exc)
+        if "access_denied" in msg or "403" in msg:
+            msg += (" - In Google Cloud Console > OAuth consent screen, add your Google account under "
+                    "'Test users' (or publish the app), then try again.")
+        return JSONResponse({"ok": False, "error": msg}, status_code=500)
+    atomic_write_json(_CHANNEL_FILE, {"title": title, "connected_at": datetime.now().isoformat(timespec="seconds")})
+    return JSONResponse({"ok": True, "channel": title})
+
+
+def _client_secrets_status() -> dict:
+    from config import YOUTUBE_CLIENT_SECRETS
+    p = YOUTUBE_CLIENT_SECRETS
+    if not p.exists():
+        return {"ok": False, "present": False, "path": p.name,
+                "message": f"{p.name} is missing. Create a 'Desktop app' OAuth client in Google Cloud Console "
+                           "(APIs & Services > Credentials), download the JSON and upload it here."}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {"ok": False, "present": True, "path": p.name, "message": f"{p.name} is not valid JSON"}
+    if "installed" not in data:
+        kind = next(iter(data), "?")
+        return {"ok": False, "present": True, "path": p.name,
+                "message": f"{p.name} is a '{kind}' client; it must be a 'Desktop app' OAuth client"}
+    return {"ok": True, "present": True, "path": p.name, "message": "ready"}
+
+
+@router.post("/api/meditation/client-secrets")
+async def meditation_client_secrets(request: Request) -> JSONResponse:
+    """Save the Google OAuth client JSON (Desktop app) that the YouTube login needs."""
+    from config import YOUTUBE_CLIENT_SECRETS
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "send the downloaded JSON file"}, status_code=400)
+    if not isinstance(body, dict) or "installed" not in body:
+        kind = next(iter(body), "?") if isinstance(body, dict) else "?"
+        return JSONResponse({"ok": False, "error": f"this is a '{kind}' client; create an OAuth client of type "
+                                                   "'Desktop app' and upload that JSON"}, status_code=400)
+    inst = body["installed"]
+    if not isinstance(inst, dict) or not all(k in inst for k in ("client_id", "client_secret")):
+        return JSONResponse({"ok": False, "error": "the file has no client_id / client_secret"}, status_code=400)
+    atomic_write_json(YOUTUBE_CLIENT_SECRETS, body)
+    return JSONResponse({"ok": True, "status": _client_secrets_status()})
 
 
 @router.post("/api/meditation/{slug}/approve")

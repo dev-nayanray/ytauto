@@ -4266,110 +4266,303 @@
 
       </div><!-- /channel_seo section -->
 
-      <!-- ── Meditation channel ───────────────────────────────────────────── -->
+      <!-- ── Meditation studio ─────────────────────────────────────────────── -->
       <div x-show="activeSection==='meditation'" class="slide-in">
-        <div class="section-header">
+        <style>
+          .med-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--border,rgba(255,255,255,.08));background:rgba(255,255,255,.04)}
+          .med-ok{color:#34d399;border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.08)}
+          .med-warn{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.08)}
+          .med-bad{color:#f87171;border-color:rgba(248,113,113,.35);background:rgba(248,113,113,.08)}
+          .med-claude{color:#e0b3ff;border-color:rgba(192,132,252,.4);background:rgba(192,132,252,.12)}
+          .med-step{display:grid;grid-template-columns:26px 1fr auto;gap:10px;align-items:start;padding:7px 0;border-bottom:1px dashed rgba(255,255,255,.06)}
+          .med-step:last-child{border-bottom:0}
+          .med-dot{width:22px;height:22px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;background:rgba(255,255,255,.06);color:var(--text-3)}
+          .med-dot.running{background:rgba(99,102,241,.25);color:#a5b4fc;animation:medpulse 1.2s ease-in-out infinite}
+          .med-dot.done{background:rgba(52,211,153,.2);color:#34d399}
+          .med-dot.warning,.med-dot.held{background:rgba(251,191,36,.2);color:#fbbf24}
+          .med-dot.failed{background:rgba(248,113,113,.2);color:#f87171}
+          .med-dot.skipped{background:rgba(148,163,184,.15);color:#94a3b8}
+          @keyframes medpulse{0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,.5)}50%{box-shadow:0 0 0 6px rgba(99,102,241,0)}}
+          .med-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:11px;background:rgba(255,255,255,.06);margin:2px 4px 2px 0}
+          .med-len{height:30px;padding:0 12px;border-radius:10px;font-size:12px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03)}
+          .med-len.on{background:linear-gradient(135deg,#6366f1,#14b8a6);color:#fff;border-color:transparent}
+          .med-log{font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.5;max-height:190px;overflow:auto;background:rgba(0,0,0,.25);border-radius:12px;padding:8px 10px}
+          .med-card-img{position:relative;aspect-ratio:16/9;background:#0b0b14;overflow:hidden;cursor:pointer}
+          .med-card-img img{width:100%;height:100%;object-fit:cover;transition:transform .4s}
+          .med-card-img:hover img{transform:scale(1.04)}
+          .med-play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .2s;background:rgba(0,0,0,.35);font-size:42px}
+          .med-card-img:hover .med-play{opacity:1}
+        </style>
+
+        <!-- header -->
+        <div class="section-header" style="flex-wrap:wrap;gap:10px;">
           <div class="section-icon" style="background:linear-gradient(135deg,#6366f1,#14b8a6);">🧘</div>
           <div>
-            <h2>Meditation Channel</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-3);">Long faceless meditation videos (30–60+ min): images + generated ambient / your music library</p>
+            <h2>Meditation Studio</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Claude researches &amp; scripts every video → animated scenes + ambient music → SEO → thumbnail → your meditation channel</p>
           </div>
-          <div class="ml-auto flex gap-2">
+          <div class="ml-auto flex flex-wrap gap-2 items-center">
+            <span class="med-pill" :class="med.claude?.ok ? 'med-claude' : 'med-warn'"
+                  :title="med.claude?.reason"
+                  x-text="med.claude?.ok ? ('🤖 Claude · ' + (med.claude?.model||'')) : '🤖 Claude off'"></span>
+            <span class="med-pill" :class="med.channel_connected ? 'med-ok' : 'med-warn'"
+                  x-text="med.channel_connected ? ('📺 ' + (med.channel || 'channel connected')) : '📺 not connected'"></span>
             <button @click="loadMeditation()" class="h-8 px-4 rounded-xl text-xs btn-ghost">🔄 Refresh</button>
           </div>
         </div>
 
-        <div class="grid gap-3 mb-3" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));">
-          <!-- Status -->
-          <div class="glass rounded-2xl p-4 text-xs space-y-2">
-            <div class="font-semibold text-sm mb-1">Status</div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">YouTube channel</span>
-              <span x-text="med.channel_connected ? '✅ connected' : '⚠️ not connected'"></span></div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">AI images</span>
-              <span x-text="med.ai_provider ? '✅ ' + med.ai_provider : '— (set OPENAI_API_KEY or STABILITY_API_KEY)'"></span></div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">Pexels photos</span>
-              <span x-text="med.pexels ? '✅ enabled' : '— no PEXELS_API_KEY'"></span></div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">Music library (music/)</span>
-              <span x-text="(med.library_tracks||[]).length + ' track(s) + generated ambient'"></span></div>
-            <div x-show="(med.problems||[]).length" style="color:#f87171;" x-text="'Settings: ' + (med.problems||[]).join('; ')"></div>
-            <button x-show="!med.channel_connected" @click="connectMeditation()" :disabled="medBusy"
-                    class="w-full h-8 mt-2 rounded-xl text-xs btn-primary">🔗 Connect meditation channel (opens Google login)</button>
-            <div x-show="medMsg" class="mt-1" style="color:var(--text-2);" x-text="medMsg"></div>
+        <!-- setup checklist -->
+        <div x-show="!(med.claude?.ok && med.client_secrets?.ok && med.channel_connected)" class="glass rounded-2xl p-4 mb-3 text-xs">
+          <div class="font-semibold text-sm mb-2">Setup <span style="color:var(--text-3);font-weight:400;">· finish these once</span></div>
+          <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
+            <div class="rounded-xl p-3" style="background:rgba(255,255,255,.03);">
+              <div class="flex items-center gap-2 font-semibold"><span x-text="med.claude?.ok ? '✅' : '1️⃣'"></span> Claude API</div>
+              <div class="mt-1" style="color:var(--text-3);" x-show="!med.claude?.ok">
+                Add <code>ANTHROPIC_API_KEY=sk-ant-…</code> to <code>.env</code>, then restart the dashboard.
+                Claude picks the topic, scenes, music and writes the title. Status: <span x-text="med.claude?.reason"></span>
+              </div>
+              <div class="mt-1" style="color:#34d399;" x-show="med.claude?.ok" x-text="'Ready · ' + med.claude?.model"></div>
+            </div>
+            <div class="rounded-xl p-3" style="background:rgba(255,255,255,.03);">
+              <div class="flex items-center gap-2 font-semibold"><span x-text="med.client_secrets?.ok ? '✅' : '2️⃣'"></span> Google OAuth client</div>
+              <div class="mt-1" style="color:var(--text-3);" x-show="!med.client_secrets?.ok">
+                Google Cloud Console → enable <b>YouTube Data API v3</b> → Credentials → Create OAuth client ID →
+                <b>Desktop app</b> → Download JSON, then upload it:
+              </div>
+              <div class="mt-1" style="color:#f87171;" x-show="!med.client_secrets?.ok && med.client_secrets?.present" x-text="med.client_secrets?.message"></div>
+              <label x-show="!med.client_secrets?.ok" class="mt-2 h-8 rounded-xl text-xs btn-primary flex items-center justify-center cursor-pointer">
+                📄 Upload client_secrets.json
+                <input type="file" accept=".json,application/json" class="hidden" @change="uploadClientSecrets($event)">
+              </label>
+              <div class="mt-1" style="color:#34d399;" x-show="med.client_secrets?.ok">client_secrets.json ready</div>
+            </div>
+            <div class="rounded-xl p-3" style="background:rgba(255,255,255,.03);">
+              <div class="flex items-center gap-2 font-semibold"><span x-text="med.channel_connected ? '✅' : '3️⃣'"></span> Connect meditation channel</div>
+              <div class="mt-1" style="color:var(--text-3);" x-show="!med.channel_connected">
+                A Google login opens on this PC. Choose the <b>meditation</b> channel (brand account), not your AI channel.
+                If Google says "access blocked", add your account under OAuth consent screen → Test users.
+              </div>
+              <button x-show="!med.channel_connected" @click="connectMeditation()" :disabled="medBusy || !med.client_secrets?.ok"
+                      class="w-full h-8 mt-2 rounded-xl text-xs btn-primary" style="opacity:1;"
+                      :style="!med.client_secrets?.ok ? 'opacity:.45' : ''">🔗 Connect channel</button>
+              <div class="mt-1" style="color:#34d399;" x-show="med.channel_connected" x-text="'Connected: ' + (med.channel || 'yes')"></div>
+            </div>
           </div>
+          <div x-show="medMsg" class="mt-2" style="color:var(--text-2);" x-text="medMsg"></div>
+        </div>
 
-          <!-- Run -->
-          <div class="glass rounded-2xl p-4 text-xs space-y-2">
-            <div class="font-semibold text-sm mb-1">Make a video now</div>
+        <div class="grid gap-3 mb-3" style="grid-template-columns:minmax(280px,1fr) minmax(320px,1.4fr);">
+          <!-- create -->
+          <div class="glass rounded-2xl p-4 text-xs space-y-3">
+            <div class="font-semibold text-sm">Create a video</div>
             <label class="block" style="color:var(--text-3);">Theme
               <select x-model="medForm.theme" class="input-field w-full mt-1">
-                <option value="">Rotate automatically</option>
+                <option value="">✨ Let Claude research &amp; decide</option>
                 <template x-for="(t, key) in (med.themes||{})" :key="key">
                   <option :value="key" x-text="t.label"></option>
                 </template>
               </select>
             </label>
-            <label class="block" style="color:var(--text-3);">Length (minutes)
-              <input type="number" x-model.number="medForm.minutes" min="1" max="600" class="input-field w-full mt-1">
-            </label>
-            <label class="flex items-center gap-2" style="color:var(--text-3);">
-              <input type="checkbox" x-model="medForm.dry_run"> Dry run (render + check, don't upload)
-            </label>
-            <div class="flex gap-2 pt-1">
-              <button @click="runMeditation()" :disabled="med.running || medBusy" class="flex-1 h-8 rounded-xl text-xs btn-primary"
-                      x-text="med.running ? 'Rendering… (see log)' : '▶ Start'"></button>
-              <button x-show="med.running" @click="stopMeditation()" class="h-8 px-3 rounded-xl text-xs btn-ghost">⏹ Stop</button>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Length</div>
+              <div class="flex flex-wrap gap-2">
+                <template x-for="m in [30,60,90,120,180]" :key="m">
+                  <button class="med-len" :class="medForm.minutes===m ? 'on' : ''" @click="medForm.minutes=m"
+                          x-text="m < 60 ? m + ' min' : (m/60) + (m===60 ? ' hour' : ' hours')"></button>
+                </template>
+                <input type="number" x-model.number="medForm.minutes" min="1" max="600" class="input-field" style="width:80px;height:30px;">
+              </div>
             </div>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Visuals</div>
+              <div class="flex gap-2">
+                <button class="med-len" :class="medSet.visual_mode!=='photos' ? 'on' : ''" @click="setVisualMode('animated')">🎞 Animated scenes</button>
+                <button class="med-len" :class="medSet.visual_mode==='photos' ? 'on' : ''" @click="setVisualMode('photos')">🖼 Photos + zoom</button>
+              </div>
+            </div>
+            <label class="flex items-center gap-2" style="color:var(--text-3);">
+              <input type="checkbox" x-model="medForm.dry_run"> Dry run (make &amp; check, don't upload)
+            </label>
+            <div x-show="!medForm.dry_run && !med.channel_connected" style="color:#fbbf24;">
+              Channel not connected: the video will be made and kept for review.
+            </div>
+            <div class="flex gap-2">
+              <button @click="runMeditation()" :disabled="med.running || medBusy"
+                      class="flex-1 h-10 rounded-xl text-sm btn-primary font-semibold"
+                      x-text="med.running ? '⏳ Making your video…' : '▶ Generate video'"></button>
+              <button x-show="med.running" @click="stopMeditation()" class="h-10 px-4 rounded-xl text-xs btn-ghost">⏹ Stop</button>
+            </div>
+            <div x-show="medMsg && med.claude?.ok && med.client_secrets?.ok && med.channel_connected" style="color:var(--text-2);" x-text="medMsg"></div>
           </div>
 
-          <!-- Schedule + settings -->
-          <div class="glass rounded-2xl p-4 text-xs space-y-2">
-            <div class="font-semibold text-sm mb-1">Daily schedule &amp; settings</div>
-            <label class="flex items-center gap-2" style="color:var(--text-3);">
-              <input type="checkbox" x-model="medSched.enabled"> Run every day at
-              <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
-            </label>
-            <div class="grid grid-cols-2 gap-2">
-              <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Max minutes<input type="number" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Target minutes<input type="number" x-model.number="medSet.target_minutes" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Seconds / image<input type="number" x-model.number="medSet.seconds_per_image" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Motion
-                <select x-model="medSet.motion" class="input-field w-full mt-1"><option value="slow_zoom">Slow zoom</option><option value="static">Static (faster)</option></select></label>
-              <label style="color:var(--text-3);">Images
-                <select x-model="medSet.image_source" class="input-field w-full mt-1">
-                  <option value="auto">AI → Pexels → generated</option><option value="ai">AI only</option>
-                  <option value="pexels">Pexels only</option><option value="generated">Generated art only</option></select></label>
-              <label style="color:var(--text-3);">Uploads / day<input type="number" x-model.number="medSet.uploads_per_day" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Channel name<input type="text" x-model="medSet.channel_name" class="input-field w-full mt-1"></label>
+          <!-- live pipeline -->
+          <div class="glass rounded-2xl p-4 text-xs">
+            <div class="flex items-center mb-2">
+              <div class="font-semibold text-sm">Pipeline</div>
+              <span class="ml-2 med-pill" x-show="med.current_run"
+                    :class="{'med-ok': ['gate_passed','scheduled'].includes(med.current_run?.state), 'med-warn': ['held','stopped'].includes(med.current_run?.state), 'med-bad': med.current_run?.state==='failed', 'med-claude': med.current_run?.state==='running'}"
+                    x-text="medRunLabel()"></span>
+              <span class="ml-auto" style="color:var(--text-3);" x-text="med.current_run?.slug || ''"></span>
             </div>
-            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.binaural"> Binaural beat in generated ambient</label>
-            <button @click="saveMeditationSettings()" :disabled="medBusy" class="w-full h-8 rounded-xl text-xs btn-primary">💾 Save</button>
+            <div x-show="!med.current_run" style="color:var(--text-3);" class="py-6 text-center">No run yet. Press <b>Generate video</b>.</div>
+            <template x-for="(st, i) in (med.current_run?.stages || [])" :key="st.key">
+              <div class="med-step">
+                <div class="med-dot" :class="st.status"
+                     x-text="{done:'✓',failed:'✕',warning:'!',held:'⏸',skipped:'–',running:'•'}[st.status] || (i+1)"></div>
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold" :style="st.status==='pending' ? 'color:var(--text-3)' : ''" x-text="st.label"></span>
+                    <span x-show="st.by==='claude'" class="med-pill med-claude" style="height:18px;font-size:10px;padding:0 7px;">🤖 Claude</span>
+                    <span x-show="st.by==='local'" class="med-pill" style="height:18px;font-size:10px;padding:0 7px;">local</span>
+                  </div>
+                  <div style="color:var(--text-3);word-break:break-word;" x-text="st.detail"></div>
+                </div>
+                <div style="color:var(--text-3);" x-text="medDur(st)"></div>
+              </div>
+            </template>
+            <div x-show="(med.log_tail||[]).length" class="med-log mt-3" x-ref="medlog">
+              <template x-for="(l, i) in (med.log_tail||[]).slice(-60)" :key="i">
+                <div :style="l.level==='ERROR' ? 'color:#f87171' : (l.level==='WARNING' ? 'color:#fbbf24' : 'color:var(--text-2)')"
+                     x-text="l.text.replace(/^\d{4}-\d{2}-\d{2} [\d:,]+ \[\w+\] [\w._]+: ?/, '')"></div>
+              </template>
+            </div>
           </div>
         </div>
 
-        <!-- Videos -->
-        <div x-show="(med.videos||[]).length === 0" class="glass rounded-2xl p-8 text-center text-sm" style="color:var(--text-3);">
-          No meditation videos yet — start one above.
+        <!-- Claude's plan for the latest video -->
+        <template x-if="medLatest() && medLatest().angle">
+          <div class="glass rounded-2xl p-4 mb-3 text-xs">
+            <div class="flex items-center gap-2 mb-2">
+              <div class="font-semibold text-sm">Plan for the latest video</div>
+              <span x-show="medLatest().planned_by?.script==='claude'" class="med-pill med-claude">🤖 written by Claude</span>
+            </div>
+            <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
+              <div>
+                <div style="color:var(--text-3);">Idea</div>
+                <div class="text-sm font-semibold" x-text="medLatest().angle"></div>
+                <div class="mt-1" style="color:var(--text-2);" x-text="medLatest().trend_notes"></div>
+                <div class="mt-1" style="color:var(--text-3);" x-text="medLatest().creative_notes"></div>
+              </div>
+              <div>
+                <div style="color:var(--text-3);" class="mb-1">Scenes</div>
+                <div class="flex gap-2 flex-wrap">
+                  <template x-for="(p, i) in (medLatest().previews||[])" :key="p">
+                    <img :src="p" style="width:110px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;">
+                  </template>
+                </div>
+                <div class="mt-1">
+                  <template x-for="sc in (medLatest().scenes||[])" :key="sc.scene + sc.variant">
+                    <span class="med-chip" x-text="sc.scene.replace(/_/g,' ') + ' · ' + sc.variant.replace(/_/g,' ')"></span>
+                  </template>
+                </div>
+              </div>
+              <div x-show="(medLatest().chapters||[]).length">
+                <div style="color:var(--text-3);" class="mb-1">Chapters</div>
+                <template x-for="c in (medLatest().chapters||[])" :key="c.minute">
+                  <div><span style="color:var(--text-3);" x-text="c.minute + ' min'"></span> · <span x-text="c.title"></span></div>
+                </template>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- library -->
+        <div class="flex items-center mb-2">
+          <div class="font-semibold text-sm">Videos</div>
+          <span class="ml-2" style="color:var(--text-3);font-size:12px;" x-text="(med.videos||[]).length + ' total'"></span>
         </div>
-        <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));">
+        <div x-show="(med.videos||[]).length === 0" class="glass rounded-2xl p-8 text-center text-sm mb-3" style="color:var(--text-3);">
+          No meditation videos yet.
+        </div>
+        <div class="grid gap-3 mb-3" style="grid-template-columns:repeat(auto-fill,minmax(290px,1fr));">
           <template x-for="v in (med.videos||[])" :key="v.slug">
-            <div class="glass rounded-2xl overflow-hidden text-xs">
-              <img x-show="v.thumbnail" :src="v.thumbnail" class="w-full" style="aspect-ratio:16/9;object-fit:cover;">
-              <div class="p-3 space-y-1">
-                <div class="font-semibold text-sm" x-text="v.title"></div>
-                <div style="color:var(--text-3);" x-text="(v.minutes ? v.minutes + ' min · ' : '') + (v.state || '—') + (v.image_sources?.length ? ' · images: ' + v.image_sources.join(', ') : '')"></div>
+            <div class="glass rounded-2xl overflow-hidden text-xs flex flex-col">
+              <div class="med-card-img" @click="v.video_url && (medPlayer = v)">
+                <img x-show="v.thumbnail" :src="v.thumbnail + '?t=' + (v.slug)">
+                <div x-show="!v.thumbnail" class="w-full h-full flex items-center justify-center" style="color:var(--text-3);">⏳ in progress</div>
+                <div x-show="v.video_url" class="med-play">▶</div>
+              </div>
+              <div class="p-3 space-y-1.5 flex-1 flex flex-col">
+                <div class="font-semibold text-sm leading-snug" x-text="v.title"></div>
+                <div class="flex flex-wrap gap-1">
+                  <span class="med-pill" style="height:20px;font-size:10px;"
+                        :class="v.video_id ? 'med-ok' : (v.rejected || v.state==='failed' ? 'med-bad' : (v.held_reasons ? 'med-warn' : ''))"
+                        x-text="v.video_id ? 'uploaded' : (v.rejected ? 'rejected' : (v.held_reasons ? 'held' : (v.state || v.run_state || 'new')))"></span>
+                  <span x-show="v.minutes" class="med-pill" style="height:20px;font-size:10px;" x-text="v.minutes + ' min'"></span>
+                  <span x-show="v.planned_by?.script==='claude' || v.planned_by?.research==='claude'" class="med-pill med-claude" style="height:20px;font-size:10px;">🤖 Claude</span>
+                  <span x-show="(v.image_sources||[]).includes('animated')" class="med-pill" style="height:20px;font-size:10px;">🎞 animated</span>
+                </div>
+                <div x-show="v.angle" style="color:var(--text-3);" x-text="v.angle"></div>
                 <div x-show="v.publish_at" style="color:var(--text-3);" x-text="'Publishes ' + new Date(v.publish_at).toLocaleString()"></div>
-                <div x-show="v.held_reasons" style="color:#f59e0b;" x-text="'Held: ' + (v.held_reasons||[]).join('; ')"></div>
+                <div x-show="v.held_reasons" style="color:#fbbf24;" x-text="'Held: ' + (v.held_reasons||[]).join('; ')"></div>
                 <div x-show="v.state==='failed' && v.last_error" style="color:#f87171;" x-text="v.last_error"></div>
-                <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" style="color:var(--brand-lt);">Open on YouTube ↗</a>
-                <div x-show="v.has_video && !v.video_id && !v.rejected" class="flex gap-2 pt-1">
-                  <button @click="approveMeditation(v.slug)" class="flex-1 h-7 rounded-lg text-xs btn-primary">✅ Approve &amp; upload</button>
-                  <button @click="rejectMeditation(v.slug)" class="h-7 px-3 rounded-lg text-xs btn-ghost">🚫 Reject</button>
+                <div class="mt-auto pt-1 flex gap-2 flex-wrap">
+                  <button x-show="v.video_url" @click="medPlayer = v" class="h-7 px-3 rounded-lg text-xs btn-ghost">▶ Watch</button>
+                  <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" class="h-7 px-3 rounded-lg text-xs btn-ghost flex items-center">YouTube ↗</a>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="approveMeditation(v.slug)"
+                          :disabled="!med.channel_connected" :title="med.channel_connected ? '' : 'Connect the channel first'"
+                          class="flex-1 h-7 rounded-lg text-xs btn-primary">✅ Approve &amp; upload</button>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="rejectMeditation(v.slug)" class="h-7 px-3 rounded-lg text-xs btn-ghost">🚫</button>
                 </div>
               </div>
             </div>
           </template>
         </div>
+
+        <!-- player -->
+        <div x-show="medPlayer" x-transition.opacity @keydown.escape.window="medPlayer=null"
+             style="position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:24px;"
+             @click.self="medPlayer=null">
+          <div class="glass rounded-2xl overflow-hidden" style="width:min(1100px,100%);max-height:92vh;overflow:auto;">
+            <template x-if="medPlayer">
+              <div>
+                <video :src="medPlayer.video_url" controls autoplay style="width:100%;background:#000;aspect-ratio:16/9;"></video>
+                <div class="p-4 text-xs space-y-2">
+                  <div class="flex items-start gap-2">
+                    <div class="font-semibold text-base flex-1" x-text="medPlayer.title"></div>
+                    <button @click="medPlayer=null" class="h-8 px-3 rounded-xl btn-ghost">✕ Close</button>
+                  </div>
+                  <div>
+                    <template x-for="t in (medPlayer.tags||[]).slice(0,15)" :key="t"><span class="med-chip" x-text="t"></span></template>
+                  </div>
+                  <pre style="white-space:pre-wrap;font-family:inherit;color:var(--text-2);" x-text="medPlayer.description"></pre>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- settings -->
+        <details class="glass rounded-2xl p-4 text-xs" @input="medSetDirty=true" @change="medSetDirty=true">
+          <summary class="font-semibold text-sm cursor-pointer">⚙️ Settings &amp; daily schedule</summary>
+          <div class="grid gap-3 mt-3" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+            <label class="flex items-center gap-2 col-span-full" style="color:var(--text-3);">
+              <input type="checkbox" x-model="medSched.enabled"> Make &amp; upload one video every day at
+              <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
+            </label>
+            <label style="color:var(--text-3);">Target minutes<input type="number" x-model.number="medSet.target_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Max minutes<input type="number" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Scenes per video<input type="number" min="2" max="5" x-model.number="medSet.scenes_per_video" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Claude model<input type="text" x-model="medSet.claude_model" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Uploads / day<input type="number" x-model.number="medSet.uploads_per_day" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Privacy
+              <select x-model="medSet.privacy" class="input-field w-full mt-1">
+                <option value="scheduled">Scheduled (private → public)</option><option value="public">Public now</option>
+                <option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
+            <label style="color:var(--text-3);">Channel name<input type="text" x-model="medSet.channel_name" class="input-field w-full mt-1"></label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.use_claude"> Use Claude</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.web_research"> Claude web research</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.binaural"> Binaural beat</label>
+            <label style="color:var(--text-3);">Photo mode: images
+              <select x-model="medSet.image_source" class="input-field w-full mt-1">
+                <option value="auto">AI → Pexels → generated</option><option value="ai">AI only</option>
+                <option value="pexels">Pexels only</option><option value="generated">Generated art only</option></select></label>
+            <label style="color:var(--text-3);">Photo mode: seconds / image<input type="number" x-model.number="medSet.seconds_per_image" class="input-field w-full mt-1"></label>
+          </div>
+          <div x-show="(med.problems||[]).length" class="mt-2" style="color:#f87171;" x-text="'Settings: ' + (med.problems||[]).join('; ')"></div>
+          <button @click="saveMeditationSettings()" :disabled="medBusy" class="mt-3 h-8 px-6 rounded-xl text-xs btn-primary">💾 Save settings</button>
+        </details>
       </div>
 
       <div x-show="activeSection==='review'" class="slide-in"
@@ -4961,7 +5154,10 @@ function dash() {
     csVoiceStyle:        'professional',
     csCaptionStyle:      'classic',
     med: { videos: [], themes: {}, running: false },
-    medForm: { theme: '', minutes: 60, dry_run: false },
+    medForm: { theme: '', minutes: 90, dry_run: false },
+    medPlayer: null,
+    medTimer: null,
+    medSetDirty: false,
     medSet: {},
     medSched: { enabled: false, time: '02:30' },
     medBusy: false,
@@ -5834,11 +6030,55 @@ function dash() {
     async loadMeditation() {
       try {
         const d = await (await fetch('/api/meditation/status')).json();
+        const keepLog = this.med.running && d.running && (this.med.log_tail || []).length > (d.log_tail || []).length;
+        if (keepLog) d.log_tail = this.med.log_tail;
         this.med = d;
-        this.medSet = { ...(d.settings || {}) };
-        if (!this.medForm.minutes) this.medForm.minutes = d.settings?.target_minutes || 60;
+        if (!this.medSetDirty) this.medSet = { ...(d.settings || {}) };
+        if (!this.medForm.minutes) this.medForm.minutes = d.settings?.target_minutes || 90;
         this.medSched = { enabled: !!d.schedule?.enabled, time: d.schedule?.time || '02:30' };
+        // poll while a run is active and the page is open
+        if (d.running && !this.medTimer) {
+          this.medTimer = setInterval(() => {
+            if (this.activeSection !== 'meditation') return;
+            this.loadMeditation();
+          }, 3000);
+        } else if (!d.running && this.medTimer) {
+          clearInterval(this.medTimer); this.medTimer = null;
+        }
+        this.$nextTick(() => { const el = this.$refs.medlog; if (el) el.scrollTop = el.scrollHeight; });
       } catch (e) { this.medMsg = String(e); }
+    },
+    medLatest() {
+      const slug = this.med.current_run?.slug;
+      const vids = this.med.videos || [];
+      return (slug && vids.find(v => v.slug === slug)) || vids[0] || null;
+    },
+    medRunLabel() {
+      const st = this.med.current_run?.state;
+      return { running: 'running', gate_passed: 'ready (dry run)', scheduled: 'uploaded & scheduled',
+               held: 'held for review', failed: 'failed', stopped: 'stopped' }[st] || st || '';
+    },
+    medDur(st) {
+      if (!st.t0) return '';
+      const end = st.t1 ? new Date(st.t1) : new Date();
+      const s = Math.max(0, Math.round((end - new Date(st.t0)) / 1000));
+      return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's';
+    },
+    async setVisualMode(mode) {
+      this.medSet.visual_mode = mode;
+      await fetch('/api/meditation/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visual_mode: mode }) });
+    },
+    async uploadClientSecrets(ev) {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      let body;
+      try { body = JSON.parse(await f.text()); } catch (e) { this.medMsg = 'That file is not valid JSON.'; return; }
+      const d = await (await fetch('/api/meditation/client-secrets', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+      this.medMsg = d.ok ? 'client_secrets.json saved. Now connect the channel.' : ('Error: ' + d.error);
+      ev.target.value = '';
+      await this.loadMeditation();
     },
     async runMeditation() {
       this.medBusy = true; this.medMsg = '';
@@ -5846,16 +6086,17 @@ function dash() {
         body: JSON.stringify({ count: 1, minutes: this.medForm.minutes, theme: this.medForm.theme || null,
                                dry_run: this.medForm.dry_run }) });
       const d = await r.json();
-      this.medMsg = d.error || 'Started — follow progress in the live log.';
+      this.medMsg = d.error || 'Started. Claude is planning the video…';
       this.medBusy = false;
-      await this.loadMeditation();
+      this.med.log_tail = [];
+      setTimeout(() => this.loadMeditation(), 800);
     },
     async stopMeditation() {
       await fetch('/api/meditation/stop', { method: 'POST' });
-      this.medMsg = 'Stop requested — it halts after the current segment; run again to resume.';
+      this.medMsg = 'Stop requested. It stops after the current step; press Generate again to resume.';
     },
     async connectMeditation() {
-      this.medBusy = true; this.medMsg = 'A Google login opened in your browser — pick the meditation channel…';
+      this.medBusy = true; this.medMsg = 'A Google login opened in your browser. Pick the meditation channel…';
       const d = await (await fetch('/api/meditation/connect', { method: 'POST' })).json();
       this.medMsg = d.ok ? ('Connected: ' + d.channel) : ('Error: ' + d.error);
       this.medBusy = false;
@@ -5867,7 +6108,8 @@ function dash() {
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.medSet) })).json();
       await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...this.medSched, count: 1, minutes: this.medSet.target_minutes }) });
-      this.medMsg = d.ok ? 'Saved.' : ('Check settings: ' + (d.problems || []).join('; '));
+      this.medSetDirty = false;
+      this.medMsg = d.ok ? 'Settings saved.' : ('Check settings: ' + (d.problems || []).join('; '));
       this.medBusy = false;
       await this.loadMeditation();
     },
@@ -6229,6 +6471,14 @@ function dash() {
         return;
       }
       if (msg.type === 'meditation_end') { this.loadMeditation(); }
+      if (msg.type === 'meditation_log') {
+        if (!this.med.log_tail) this.med.log_tail = [];
+        this.med.log_tail.push({ level: msg.level, text: msg.text });
+        if (this.med.log_tail.length > 300) this.med.log_tail.splice(0, this.med.log_tail.length - 300);
+        if (/(^|\s)(> |OK )/.test(msg.text.replace(/^\d{4}-\d{2}-\d{2} [\d:,]+ \[\w+\] [\w._]+: ?/, ''))) this.loadMeditation();
+        this.$nextTick(() => { const el = this.$refs.medlog; if (el) el.scrollTop = el.scrollHeight; });
+        return;
+      }
       if (msg.type === 'log') {
         const tsMatch = msg.text.match(/^(\d{4}-\d{2}-\d{2} [\d:,]+)/);
         const ts      = tsMatch ? tsMatch[1].replace(',', '.') : '';

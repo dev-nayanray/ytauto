@@ -162,3 +162,49 @@ def check_video(path: Path, expected_s: float, s, images: list[Path]) -> tuple[b
     if dark:
         reasons.append(f"{len(dark)} image(s) are almost completely black")
     return (not reasons), reasons
+
+
+# ── animated scenes (visual_mode = "animated") ───────────────────────────────────
+
+def build_scene_loop(scene_clips: list[tuple[Path, float]], dest: Path, work: Path, s,
+                     xfade_s: float = 6.0) -> float:
+    """
+    Cross-fade the rendered scene clips (each a seamless loop) into ONE visual
+    cycle that itself loops seamlessly: the cycle starts on the first scene at
+    t = xfade and ends by fading back into the first scene at that exact frame.
+    Returns the cycle length in seconds.
+    """
+    from assemble import _ffmpeg
+    seg_dir = work / "cycle"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    first = scene_clips[0][0]
+    plan = [(first, xfade_s, scene_clips[0][1])] + [(p, 0.0, d) for p, d in scene_clips[1:]] + [(first, 0.0, xfade_s)]
+    segs = []
+    for i, (src, start, dur) in enumerate(plan):
+        seg = seg_dir / f"part_{i:02d}.mp4"
+        if not seg.exists():
+            _ffmpeg("-stream_loop", "-1", "-i", str(src), "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", str(seg))
+        segs.append((seg, dur))
+    inputs: list[str] = []
+    for seg, _ in segs:
+        inputs += ["-i", str(seg)]
+    chain, prev, length = [], "[0:v]", segs[0][1]
+    for i in range(1, len(segs)):
+        chain.append(f"{prev}[{i}:v]xfade=transition=fade:duration={xfade_s}:offset={length - xfade_s:.3f}[x{i}]")
+        prev = f"[x{i}]"
+        length += segs[i][1] - xfade_s
+    chain.append(f"{prev}format=yuv420p[v]")
+    _ffmpeg(*inputs, "-filter_complex", ";".join(chain), "-map", "[v]", "-c:v", "libx264",
+            "-preset", "medium", "-crf", str(min(s.crf, 21)), "-tune", "film", "-g", str(s.fps * 4),
+            "-r", str(s.fps), "-movflags", "+faststart", str(dest))
+    return length
+
+
+def mux_loop(loop: Path, soundtrack: Path, duration_s: float, dest: Path) -> Path:
+    """Repeat the visual cycle under the soundtrack for the full length (stream copy, no re-encode)."""
+    from assemble import _ffmpeg
+    _ffmpeg("-stream_loop", "-1", "-i", str(loop), "-i", str(soundtrack), "-map", "0:v", "-map", "1:a",
+            "-c", "copy", "-t", f"{duration_s:.3f}", "-movflags", "+faststart", str(dest))
+    return dest
+

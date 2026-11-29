@@ -1,0 +1,410 @@
+"""
+Claude as the creative director of every meditation video.
+
+  research()  – picks today's video: theme, angle, audience, keywords. Claude
+                sees the channel's recent videos (so it avoids repeats) and,
+                when allowed, uses the web search tool to check what calm /
+                sleep / meditation content is trending right now. YouTube's
+                most-viewed recent meditation titles are added when
+                YOUTUBE_API_KEY is set.
+  write_script() – turns the concept into a production script: which animated
+                scenes and colour variants, in what order and for how long; the
+                music recipe (root note, chord, binaural beat, textures, singing
+                bowls); thumbnail text; YouTube chapters.
+  write_seo()  – title, description and tags for the finished video.
+
+Every call uses structured outputs (a JSON schema), so the answer is always
+parseable, and every value is clamped/validated before the renderer sees it.
+Without an API key, or if a call fails, a local planner produces the same
+shapes, so a video is never blocked by the API. Each result records who made
+it ("claude" or "local") and that is shown on the dashboard.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import random
+from datetime import datetime, timedelta, timezone
+
+from meditation.scenes import SCENE_INFO, VARIANTS
+from meditation.themes import THEMES, pick_theme
+
+logger = logging.getLogger("meditation.director")
+
+BETAS = ["server-side-fallback-2026-07-01"]
+
+# Which scenes suit which theme when Claude isn't available.
+THEME_SCENES: dict[str, list[str]] = {
+    "deep_sleep": ["moonlit_lake", "aurora", "cosmic", "rain_window"],
+    "rain_sleep": ["rain_window", "misty_forest", "moonlit_lake"],
+    "anxiety_relief": ["sunset_ocean", "lotus_pond", "misty_forest", "moonlit_lake"],
+    "tibetan_bowls": ["candle_glow", "cosmic", "misty_forest", "lotus_pond"],
+    "ocean_waves": ["sunset_ocean", "moonlit_lake", "aurora"],
+    "forest_focus": ["misty_forest", "rain_window", "lotus_pond"],
+    "chakra_healing": ["lotus_pond", "cosmic", "aurora", "candle_glow"],
+}
+
+SYSTEM = (
+    "You are the creative director of a faceless YouTube channel that publishes long, calm meditation, "
+    "sleep and focus videos: slow animated nature scenes with ambient music, no voice. Your goals are "
+    "videos people search for, click, keep playing for the whole length and come back to. Never make "
+    "medical or health claims (no 'cure', 'treat', 'heal anxiety/depression/insomnia', no therapy "
+    "replacement). Answer only with the requested JSON."
+)
+
+
+# ── Claude plumbing ─────────────────────────────────────────────────────────────
+
+def claude_status(s=None) -> tuple[bool, str]:
+    """(usable, reason) — whether the Claude API can be used right now."""
+    from config import ANTHROPIC_API_KEY
+    if s is not None and not getattr(s, "use_claude", True):
+        return False, "Claude disabled in meditation settings"
+    if not ANTHROPIC_API_KEY:
+        return False, "ANTHROPIC_API_KEY is not set in .env"
+    try:
+        from cost_tracker import is_anthropic_known_exhausted
+        if is_anthropic_known_exhausted():
+            return False, "Anthropic credit is exhausted"
+    except Exception:
+        pass
+    return True, "ready"
+
+
+def _ask(s, schema: dict, prompt: str, slug: str, stage: str, web_search: bool = False,
+         effort: str = "medium") -> dict | None:
+    """One structured-output request. Returns the parsed JSON object, or None on any failure."""
+    ok, why = claude_status(s)
+    if not ok:
+        logger.info(f"Claude {stage}: skipped ({why})")
+        return None
+    import anthropic
+    from config import ANTHROPIC_API_KEY
+    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    model = getattr(s, "claude_model", "") or "claude-opus-5-5"
+    params = dict(
+        model=model, max_tokens=16000, system=SYSTEM, betas=BETAS, fallbacks="default",
+        output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+    )
+    tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": 4}] if web_search else None
+    messages: list = [{"role": "user", "content": prompt}]
+    try:
+        for _ in range(4):                                   # pause_turn continuation for server tools
+            kw = dict(params, messages=messages)
+            if tools:
+                kw["tools"] = tools
+            try:
+                resp = client.beta.messages.create(**kw)
+            except anthropic.BadRequestError as exc:
+                if tools:                                    # retry once without web search
+                    logger.warning(f"Claude {stage}: web search not accepted ({exc.message}); retrying without it")
+                    tools = None
+                    continue
+                raise
+            _log_usage(stage, resp, slug)
+            if resp.stop_reason == "pause_turn":
+                messages = [messages[0], {"role": "assistant", "content": resp.content}]
+                continue
+            if resp.stop_reason == "refusal":
+                logger.warning(f"Claude {stage}: request declined ({getattr(resp, 'stop_details', None)})")
+                return None
+            texts = [b.text for b in resp.content if b.type == "text" and b.text.strip()]
+            if not texts:
+                return None
+            return json.loads(texts[-1])
+        return None
+    except anthropic.AuthenticationError:
+        logger.error(f"Claude {stage}: the ANTHROPIC_API_KEY was rejected")
+    except anthropic.RateLimitError:
+        logger.warning(f"Claude {stage}: rate limited — using the local planner this time")
+    except anthropic.APIConnectionError as exc:
+        logger.warning(f"Claude {stage}: network error ({exc}) — using the local planner")
+    except anthropic.APIStatusError as exc:
+        _record_failure(exc)
+        logger.warning(f"Claude {stage}: API error {exc.status_code}: {exc.message}")
+    except (json.JSONDecodeError, ValueError) as exc:
+        logger.warning(f"Claude {stage}: unreadable answer ({exc})")
+    return None
+
+
+def _log_usage(stage: str, resp, slug: str) -> None:
+    try:
+        from cost_tracker import log_usage
+        log_usage(f"meditation_{stage}", resp.model, resp.usage.input_tokens, resp.usage.output_tokens, slug=slug)
+    except Exception:
+        pass
+
+
+def _record_failure(exc) -> None:
+    try:
+        from cost_tracker import record_anthropic_failure
+        record_anthropic_failure(exc)
+    except Exception:
+        pass
+
+
+def _youtube_trends(limit: int = 12) -> list[str]:
+    """Most-viewed meditation/sleep videos of the last 30 days (needs YOUTUBE_API_KEY)."""
+    key = os.environ.get("YOUTUBE_API_KEY", "")
+    if not key:
+        return []
+    import requests
+    after = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        r = requests.get("https://www.googleapis.com/youtube/v3/search", timeout=20, params={
+            "part": "snippet", "q": "meditation music|sleep music|relaxing music", "type": "video",
+            "order": "viewCount", "publishedAfter": after, "maxResults": limit, "videoDuration": "long",
+            "key": key})
+        r.raise_for_status()
+        return [it["snippet"]["title"] for it in r.json().get("items", [])]
+    except Exception as exc:
+        logger.info(f"YouTube trend lookup skipped: {exc}")
+        return []
+
+
+# ── stage 1: research ───────────────────────────────────────────────────────────
+
+CONCEPT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "theme": {"type": "string", "enum": sorted(THEMES)},
+        "angle": {"type": "string", "description": "the specific idea of this video, e.g. 'rainy night cabin for falling asleep'"},
+        "audience": {"type": "string"},
+        "working_title": {"type": "string"},
+        "keywords": {"type": "array", "items": {"type": "string"}},
+        "trend_notes": {"type": "string", "description": "what you found about current demand and why this video now"},
+    },
+    "required": ["theme", "angle", "audience", "working_title", "keywords", "trend_notes"],
+    "additionalProperties": False,
+}
+
+
+def research(s, recent: list[dict], slug: str, theme: str | None = None,
+             minutes: float = 60) -> tuple[dict, str]:
+    """Returns (concept, by) where by is 'claude' or 'local'."""
+    if theme and theme not in THEMES:
+        raise ValueError(f"unknown theme {theme!r}")
+    catalog = "\n".join(f"- {k}: {v['label']} ({v['purpose']})" for k, v in THEMES.items())
+    history = "\n".join(f"- [{r.get('theme')}] {r.get('title')}" for r in recent[-15:]) or "- (no videos yet)"
+    trends = _youtube_trends()
+    trend_txt = "\n".join(f"- {t}" for t in trends) if trends else "(not available)"
+    prompt = (
+        f"Plan the next video for this channel. Length: {minutes:.0f} minutes.\n\n"
+        f"Themes you can choose from:\n{catalog}\n\n"
+        f"{'The theme is fixed: ' + theme + '. Choose the angle within it.' if theme else 'Choose the theme.'}\n\n"
+        f"Recent videos on the channel (do not repeat an angle; vary themes):\n{history}\n\n"
+        f"Most-viewed long meditation videos on YouTube in the last 30 days:\n{trend_txt}\n\n"
+        + ("Use web search (a few queries) to check what calm/sleep/meditation content people are looking "
+           "for right now, seasonal moments, and title wording that works. " if s.web_research else "")
+        + "Pick one concrete angle with strong search demand that fits the channel. working_title is a draft "
+          "title idea; keywords are 6-12 search phrases."
+    )
+    data = _ask(s, CONCEPT_SCHEMA, prompt, slug, "research", web_search=bool(s.web_research))
+    if data and data.get("theme") in THEMES and (not theme or data["theme"] == theme):
+        data["keywords"] = [k for k in data.get("keywords", []) if isinstance(k, str)][:15]
+        return data, "claude"
+    return local_concept(theme, recent, slug), "local"
+
+
+def local_concept(theme: str | None, recent: list[dict], slug: str) -> dict:
+    key, th = pick_theme(theme, recent=[r.get("theme") for r in recent if r.get("theme")],
+                         rng=random.Random(slug))
+    return {"theme": key, "angle": th["label"], "audience": th["purpose"],
+            "working_title": random.Random(slug).choice(th["title_hooks"]),
+            "keywords": th["image_queries"], "trend_notes": "local planner (Claude not used)"}
+
+
+# ── stage 2: script ─────────────────────────────────────────────────────────────
+
+def _script_schema() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "scenes": {"type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "enum": sorted(SCENE_INFO)},
+                    "variant": {"type": "string"},
+                    "minutes_on_screen": {"type": "number"},
+                },
+                "required": ["scene", "variant", "minutes_on_screen"],
+                "additionalProperties": False,
+            }},
+            "music": {
+                "type": "object",
+                "properties": {
+                    "base_hz": {"type": "number"}, "chord": {"type": "array", "items": {"type": "integer"}},
+                    "beat_hz": {"type": "number"}, "rain": {"type": "number"}, "ocean": {"type": "number"},
+                    "wind": {"type": "number"}, "stream": {"type": "number"}, "bowls_per_minute": {"type": "number"},
+                },
+                "required": ["base_hz", "chord", "beat_hz", "rain", "ocean", "wind", "stream", "bowls_per_minute"],
+                "additionalProperties": False,
+            },
+            "thumbnail_text": {"type": "string"},
+            "thumbnail_sub": {"type": "string"},
+            "chapters": {"type": "array", "items": {
+                "type": "object",
+                "properties": {"minute": {"type": "integer"}, "title": {"type": "string"}},
+                "required": ["minute", "title"], "additionalProperties": False,
+            }},
+            "creative_notes": {"type": "string"},
+        },
+        "required": ["scenes", "music", "thumbnail_text", "thumbnail_sub", "chapters", "creative_notes"],
+        "additionalProperties": False,
+    }
+
+
+def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str]:
+    th = THEMES[concept["theme"]]
+    scenes_txt = "\n".join(f"- {k}: {d}. variants: {', '.join(VARIANTS[k])}" for k, d in SCENE_INFO.items())
+    prompt = (
+        f"Write the production script for this video.\n\nConcept: {json.dumps(concept, ensure_ascii=False)}\n"
+        f"Length: {minutes:.0f} minutes. Theme sound defaults: root {th['base_hz']} Hz, chord {th['chord']} "
+        f"semitones, binaural beat {th.get('beat_hz')} Hz, textures {th.get('textures')}, bowls/min {th.get('bowls')}.\n\n"
+        f"Animated scenes you can use (each is a seamless loop; the sequence repeats for the whole video):\n"
+        f"{scenes_txt}\n\n"
+        f"Rules:\n- choose {s.scenes_per_video} scenes (2-5) that match the concept, each with one of its variants;"
+        " minutes_on_screen 1.5-4 per scene before it cross-fades to the next.\n"
+        "- music: base_hz 60-300, chord = 2-5 semitone offsets from the root (-12..24), beat_hz 0.5-16 "
+        "(delta 1-4 sleep, theta 4-8 meditation, alpha 8-12 relaxation, 12-15 focus), textures 0-0.8 "
+        "(0 = off), bowls_per_minute 0-4.\n"
+        "- thumbnail_text: 1-3 calm, big words (max 20 characters); thumbnail_sub: max 24 characters, "
+        "e.g. the length or the sound.\n"
+        f"- chapters: 3-6 chapters across the {minutes:.0f} minutes, first at minute 0, describing the "
+        "listening journey (e.g. 'Settle in', 'Deep rest').\n- creative_notes: one or two sentences on the idea."
+    )
+    data = _ask(s, _script_schema(), prompt, slug, "script")
+    if data:
+        plan = clean_script(data, concept, minutes, s)
+        if plan:
+            return plan, "claude"
+    return local_script(concept, minutes, s, slug), "local"
+
+
+def _clamp(v, lo, hi, default):
+    try:
+        return max(lo, min(hi, float(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
+    """Validate and clamp Claude's script. Returns None if nothing usable is left."""
+    th = THEMES[concept["theme"]]
+    scenes = []
+    for it in (data.get("scenes") or [])[:5]:
+        name = it.get("scene")
+        if name not in SCENE_INFO:
+            continue
+        variant = it.get("variant") if it.get("variant") in VARIANTS[name] else next(iter(VARIANTS[name]))
+        scenes.append({"scene": name, "variant": variant,
+                       "seconds": round(_clamp(it.get("minutes_on_screen"), 1.5, 4, 2.5) * 60)})
+    if len(scenes) < 2:
+        return None
+    m = data.get("music") or {}
+    chord = [int(c) for c in (m.get("chord") or []) if isinstance(c, (int, float)) and -12 <= c <= 24][:5]
+    if len(chord) < 2:
+        chord = list(th["chord"])
+    if 0 not in chord:
+        chord = [0] + chord[:4]
+    textures = {k: round(_clamp(m.get(k), 0, 0.8, 0), 2) for k in ("rain", "ocean", "wind", "stream")}
+    music = {"base_hz": round(_clamp(m.get("base_hz"), 60, 300, th["base_hz"]), 2), "chord": chord,
+             "beat_hz": round(_clamp(m.get("beat_hz"), 0.5, 16, th.get("beat_hz") or 6), 2),
+             "textures": {k: v for k, v in textures.items() if v > 0},
+             "bowls": round(_clamp(m.get("bowls_per_minute"), 0, 4, th.get("bowls") or 0), 2)}
+    return {"scenes": scenes, "music": music,
+            "thumbnail_text": (str(data.get("thumbnail_text") or th["label"]).strip()[:20] or th["label"]),
+            "thumbnail_sub": str(data.get("thumbnail_sub") or "").strip()[:24],
+            "chapters": clean_chapters(data.get("chapters") or [], minutes),
+            "creative_notes": str(data.get("creative_notes") or "")[:500]}
+
+
+def clean_chapters(chapters: list, minutes: float) -> list[dict]:
+    """YouTube needs >=3 chapters, the first at 0:00, each at least 10 s long."""
+    seen, out = set(), []
+    for c in sorted(chapters, key=lambda c: c.get("minute", 0) if isinstance(c, dict) else 0):
+        if not isinstance(c, dict):
+            continue
+        try:
+            mnt = int(c.get("minute", 0))
+        except (TypeError, ValueError):
+            continue
+        title = str(c.get("title") or "").strip()[:60]
+        if not title or mnt in seen or not 0 <= mnt < minutes:
+            continue
+        seen.add(mnt)
+        out.append({"minute": mnt, "title": title})
+    if out and out[0]["minute"] != 0:
+        out.insert(0, {"minute": 0, "title": "Settle in"})
+    return out if len(out) >= 3 else []
+
+
+def local_script(concept: dict, minutes: float, s, slug: str) -> dict:
+    rng = random.Random(slug)
+    key = concept["theme"]
+    th = THEMES[key]
+    pool = list(THEME_SCENES.get(key, list(SCENE_INFO)))
+    rng.shuffle(pool)
+    n = max(2, min(len(pool), int(getattr(s, "scenes_per_video", 4))))
+    scenes = [{"scene": sc, "variant": rng.choice(list(VARIANTS[sc])), "seconds": rng.choice([120, 150, 180])}
+              for sc in pool[:n]]
+    q = max(1, int(minutes // 4))
+    return {"scenes": scenes,
+            "music": {"base_hz": th["base_hz"], "chord": list(th["chord"]), "beat_hz": th.get("beat_hz") or 6,
+                      "textures": dict(th.get("textures") or {}), "bowls": th.get("bowls") or 0},
+            "thumbnail_text": th["label"][:20], "thumbnail_sub": "",
+            "chapters": clean_chapters([{"minute": 0, "title": "Settle in"}, {"minute": q, "title": "Let go"},
+                                        {"minute": 2 * q, "title": "Deep rest"},
+                                        {"minute": 3 * q, "title": "Stillness"}], minutes),
+            "creative_notes": "local planner (Claude not used)"}
+
+
+def sound_recipe(concept: dict, plan: dict) -> dict:
+    """Theme dict for meditation.music with the script's music recipe applied."""
+    th = dict(THEMES[concept["theme"]])
+    m = plan["music"]
+    th.update(base_hz=m["base_hz"], chord=m["chord"], beat_hz=m["beat_hz"],
+              textures=m["textures"], bowls=m["bowls"])
+    return th
+
+
+# ── stage: SEO ──────────────────────────────────────────────────────────────────
+
+SEO_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "description": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["title", "description", "tags"],
+    "additionalProperties": False,
+}
+
+
+def write_seo(base: dict, theme: dict, minutes: float, slug: str, s=None, concept: dict | None = None,
+              plan: dict | None = None, length_text: str = "") -> dict | None:
+    if s is None:
+        from meditation import settings as med_settings
+        s = med_settings.load()
+    facts = {
+        "theme": theme["label"], "purpose": theme["purpose"], "length": length_text,
+        "angle": (concept or {}).get("angle"), "keywords": (concept or {}).get("keywords"),
+        "scenes": [x["scene"].replace("_", " ") for x in (plan or {}).get("scenes", [])],
+        "sound": {"binaural_beat_hz": theme.get("beat_hz"), "textures": list((theme.get("textures") or {})),
+                  "singing_bowls": bool(theme.get("bowls"))},
+        "draft_title": base["title"],
+    }
+    prompt = (
+        f"Write the YouTube metadata for this finished video. Facts: {json.dumps(facts, ensure_ascii=False)}\n\n"
+        f"Rules: title under 90 characters and it must contain '{length_text}'; lead with the main search "
+        "phrase; no emojis in the title. description: 3-5 calm sentences for the top of the description "
+        "(what it is, what it helps with in non-medical words, how to use it), naturally using the keywords. "
+        "tags: 10-15 search phrases."
+    )
+    data = _ask(s, SEO_SCHEMA, prompt, slug, "seo", effort="low")
+    if not data or not data.get("title"):
+        return None
+    data["tags"] = [t for t in data.get("tags", []) if isinstance(t, str)][:20]
+    return data
