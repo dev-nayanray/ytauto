@@ -7,7 +7,8 @@ python-multipart>=0.0.9
 
 # ── Core pipeline ─────────────────────────────────────────────────────────────
 anthropic>=0.25.0
-edge-tts>=6.1.9
+edge-tts>=7.4.2       # older releases are rejected by the voice service (HTTP 403)
+pygments>=2.17       # syntax highlighting for Tutorial Studio code slides
 Pillow>=10.3.0
 python-dotenv>=1.0.1
 requests>=2.31.0

@@ -36,9 +36,9 @@ def s(tmp_path, monkeypatch):
 
 # ── settings ────────────────────────────────────────────────────────────────────
 
-def test_defaults_are_30_to_180_minutes_animated_and_valid(s):
+def test_defaults_are_30_to_180_minutes_real_footage_and_valid(s):
     assert (s.min_minutes, s.max_minutes, s.target_minutes) == (30, 180, 90)
-    assert s.visual_mode == "animated" and s.use_claude and s.claude_model == "claude-opus-5-5"
+    assert s.visual_mode == "footage" and s.resolution == "1080p" and s.use_claude and s.claude_model == "claude-opus-5-5"
     assert s.validate() == []
     assert s.clamp_minutes(5) == 30 and s.clamp_minutes(300) == 180 and s.clamp_minutes(45) == 45
     assert s.clamp_minutes(None) == s.target_minutes
@@ -220,7 +220,9 @@ def test_upload_uses_own_token_category_and_daily_cap(s, fake_gapi, monkeypatch)
     Path(s.token_file).write_text("{}")
     used_tokens, bodies = [], []
     yt = mock.MagicMock()
-    monkeypatch.setattr(upload, "get_youtube_service", lambda token_file=None: used_tokens.append(token_file) or yt)
+    used_scopes = []
+    monkeypatch.setattr(upload, "get_youtube_service",
+                        lambda token_file=None, scopes=None: used_scopes.append(scopes) or used_tokens.append(token_file) or yt)
     monkeypatch.setattr(upload, "_execute_resumable", lambda req: "VIDmed1")
     monkeypatch.setattr(upload, "_set_thumbnail", lambda *a: None)
     yt.videos().insert.side_effect = lambda **kw: bodies.append(kw["body"]) or mock.MagicMock()
@@ -230,6 +232,7 @@ def test_upload_uses_own_token_category_and_daily_cap(s, fake_gapi, monkeypatch)
     vid = upload_meditation(d1 / "video.mp4", d1 / "thumbnail.jpg", {"title": "Rain 1 Hour", "description": "x"},
                             d1, s, preferred=pref)
     assert vid == "VIDmed1" and used_tokens == [s.token_path]
+    assert used_scopes == [upload.MEDITATION_SCOPES]          # YouTube-only: never Drive/Analytics
     assert bodies[0]["snippet"]["categoryId"] == "10" and bodies[0]["snippet"]["defaultAudioLanguage"] == "zxx"
     # Sentinel makes it idempotent
     assert upload_meditation(d1 / "video.mp4", d1 / "thumbnail.jpg", {}, d1, s) == "VIDmed1"
@@ -248,7 +251,7 @@ def test_held_video_is_not_uploaded_until_approved(s, fake_gapi, monkeypatch):
     Path(s.token_file).write_text("{}")
     d = _video_dir(s)
     (d / "held_for_review.json").write_text(json.dumps({"reasons": ["x"]}))
-    monkeypatch.setattr(upload, "get_youtube_service", lambda token_file=None: pytest.fail("must not reach YouTube"))
+    monkeypatch.setattr(upload, "get_youtube_service", lambda token_file=None, scopes=None: pytest.fail("must not reach YouTube"))
     with pytest.raises(upload.PublishBlocked):
         upload_meditation(d / "video.mp4", d / "thumbnail.jpg", {"title": "t", "description": "d"}, d, s)
 
@@ -424,6 +427,41 @@ def test_client_secrets_upload_validates_desktop_type(s, monkeypatch, tmp_path):
     ok = asyncio.run(wm.meditation_client_secrets(Req({"installed": {"client_id": "a", "client_secret": "b"}})))
     assert ok.status_code == 200 and json.loads(target.read_text())["installed"]["client_id"] == "a"
     assert wm._client_secrets_status()["ok"]
+    # A 'web' client without a localhost redirect URI is accepted, with the one Google-side step spelled out …
+    web_bare = asyncio.run(wm.meditation_client_secrets(Req({"web": {"client_id": "cid", "client_secret": "b",
+                                                                     "project_id": "proj"}})))
+    assert web_bare.status_code == 200
+    st = wm._client_secrets_status()
+    assert st["ok"] and st["needs_redirect_setup"] and st["redirect_uri"] == "http://localhost:8090/"
+    assert st["console_url"].endswith("/oauthclient/cid?project=proj")
+    import upload
+    assert upload.oauth_client_info(json.loads(target.read_text()))["redirect"] == ("localhost", 8090, True)
+    # a client file missing its secret is still refused
+    bad2 = asyncio.run(wm.meditation_client_secrets(Req({"web": {"client_id": "a"}})))
+    assert bad2.status_code == 400
+    # … and accepted when it has one; the login then listens on that port.
+    web_ok = {"web": {"client_id": "a", "client_secret": "b", "redirect_uris": ["http://localhost:8090/"]}}
+    assert asyncio.run(wm.meditation_client_secrets(Req(web_ok))).status_code == 200
+    assert wm._client_secrets_status()["ok"] and wm._client_secrets_status()["kind"] == "web"
+    assert not wm._client_secrets_status()["needs_redirect_setup"]
+    assert upload.oauth_client_info(web_ok)["redirect"] == ("localhost", 8090, True)
+
+
+def test_approve_without_channel_explains_what_to_do(s, monkeypatch, tmp_path):
+    pytest.importorskip("fastapi")
+    from web import meditation as wm
+    d = tmp_path / "med_x"
+    d.mkdir()
+    (d / "video.mp4").write_bytes(b"x")
+    (d / "seo.json").write_text(json.dumps({"title": "t", "description": "d"}))
+    monkeypatch.setattr(wm, "_safe_dir", lambda slug: d)
+    tok = tmp_path / "missing_token.json"
+
+    class S:
+        token_path = tok
+    monkeypatch.setattr(wm, "_s", lambda: S)
+    r = asyncio.run(wm.meditation_approve("med_x"))
+    assert r.status_code == 409 and b"Connect channel" in r.body
 
 
 @pytest.mark.e2e

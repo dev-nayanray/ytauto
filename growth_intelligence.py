@@ -158,8 +158,53 @@ def audience_requested_content(limit: int = 5) -> list[dict]:
         return []
 
 
-def summary() -> dict:
-    """Every canonical question, answered, in one call — powers the dashboard's Intelligence tab."""
+def _owned_exploding(mine: str, since_days: int = 3, limit: int = 5) -> list[dict]:
+    """Breakout competitor videos, only from competitors tracked for channel *mine*."""
+    try:
+        import competitor
+        rows = db.get_top_competitor_videos(limit=200, since_days=since_days)
+        rows = [r for r in rows if competitor.owner_of(r["channel_id"]) == mine][:limit]
+        return [{"channel_id": r["channel_id"], "title": r["title"], "views_per_hour": r["views_per_hour"],
+                 "views": r["views"], "analysis": r.get("analysis", {})} for r in rows]
+    except Exception as exc:
+        logger.debug(f"owned exploding failed: {exc}")
+        return []
+
+
+def summary(channel: Optional[str] = None) -> dict:
+    """
+    Every canonical question, answered, for one of my channels (default: the main pipeline's).
+    The main channel gets the full pipeline-data answers; other channels get their own best
+    uploads (live YouTube data), their identity and the competitors tracked for them.
+    """
+    import channels
+    main_id = channels.resolve("main")
+    mine = channels.resolve(channel) if channel else main_id
+    if not channel or channel == "main" or mine == main_id:
+        data = _main_summary()
+        if main_id:
+            data["exploding_competitors"] = _owned_exploding(main_id, 1) or data["exploding_competitors"]
+        data.update(scope="main", channel_id=main_id, channel_title=channels.channel_title("main"))
+        return data
+    own_top: list[dict] = []
+    try:
+        from web.youtube import _channel_uploads
+        vids = _channel_uploads(channels.youtube(mine), 50)
+        own_top = [{"title": v["title"], "views": v["views"], "likes": v["likes"], "published": v["published"][:10],
+                    "is_short": v["is_short"], "seo_score": v["seo"]["score"]}
+                   for v in sorted(vids, key=lambda v: -v["views"])[:8]]
+    except Exception as exc:
+        logger.info(f"own uploads for {mine} unavailable: {exc}")
+    return {"scope": "channel", "channel_id": mine, "channel_title": channels.channel_title(mine),
+            "roles": channels.roles_of(mine), "identity": channels.profile_brief(mine),
+            "own_top_videos": own_top, "exploding_competitors": _owned_exploding(mine, 7, 8),
+            "publish_tomorrow": None, "highest_viral_probability_topic": None, "best_title_pattern": None,
+            "best_hook_pattern": None, "trending_thumbnail_style": None, "low_competition_opportunities": [],
+            "audience_requested_content": []}
+
+
+def _main_summary() -> dict:
+    """The main pipeline's answers (its own idea / title / hook history)."""
     return {
         "publish_tomorrow": what_should_i_publish_tomorrow(),
         "highest_viral_probability_topic": highest_viral_probability_topic(),
@@ -172,7 +217,7 @@ def summary() -> dict:
     }
 
 
-def ask(question: str) -> str:
+def ask(question: str, channel: Optional[str] = None) -> str:
     """
     Free-text question answered in natural language, grounded in the same
     structured data summary() returns — so the system can respond to a
@@ -180,7 +225,7 @@ def ask(question: str) -> str:
     full NLU pipeline. Falls back to a plain-text dump of summary() if
     ANTHROPIC_API_KEY is unset or the call fails.
     """
-    data = summary()
+    data = summary(channel)
     if not ANTHROPIC_API_KEY:
         return json.dumps(data, indent=2, default=str)
     try:
@@ -193,8 +238,9 @@ def ask(question: str) -> str:
     try:
         import anthropic
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        prompt = f"""You are the growth-intelligence layer for a YouTube automation
-platform. Answer the question below using ONLY the structured data provided
+        who = data.get("channel_title") or "the channel"
+        prompt = f"""You are the growth-intelligence layer for the YouTube channel "{who}".
+Answer the question below using ONLY the structured data provided
 — if the data doesn't cover the question, say so plainly rather than
 guessing. Be concise and specific (cite actual numbers from the data).
 

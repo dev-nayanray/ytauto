@@ -39,6 +39,7 @@ agent_memory.json
 agent_settings.json
 anthropic_health.json
 channel_settings.json
+channel_profiles.json
 cost_log.json
 goals.json
 keywords_queue.json
@@ -54,7 +55,9 @@ STOP
 output_meditation/
 output_meditation_scenes/
 token_meditation.json
+tokens/
 meditation_settings.json
+tutorial_settings.json
 music/
 STOP_MEDITATION
 data/run_meditation.lock

@@ -223,7 +223,7 @@ async def system_info() -> JSONResponse:
         "videos_uploaded": uploaded,
         "shorts_total":   has_short,
         "token_ok":       YOUTUBE_TOKEN_FILE.exists(),
-        "secrets_ok":     _core._secrets_type() == "installed",
+        "secrets_ok":     __import__("upload").secrets_ready(),
         "pipeline_running": _core._running,
         "youtube_quota":  __import__("yt_quota").summary(),
     })

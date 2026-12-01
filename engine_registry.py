@@ -94,7 +94,31 @@ _LLM_ENGINES: dict[str, dict] = {
         "description": "Mines real viewer comments for sentiment and content-idea signals.",
         "stages": ("audience_insights",),
     },
+    "tutorial_planner": {
+        "label": "Tutorial Planner",
+        "category": "Tutorial Studio",
+        "description": "Writes each coding tutorial: segments, narration, code, quiz, practice, thumbnail and SEO.",
+        "stages": ("tutorial_plan",),
+        "pipeline": "main",
+    },
+    "meditation_director": {
+        "label": "Meditation Director",
+        "category": "Meditation Studio",
+        "description": "Researches trends, picks theme + real footage per scene, music recipe, chapters and SEO.",
+        "stages": ("meditation_research", "meditation_script", "meditation_seo"),
+        "pipeline": "meditation",
+    },
+    "channel_seo_ai": {
+        "label": "Channel SEO",
+        "category": "Channels",
+        "description": "Audits and rewrites each channel's description and keywords from its identity.",
+        "stages": ("channel_seo_analyze", "channel_seo"),
+        "pipeline": "all",
+    },
 }
+
+# Engines without an explicit pipeline belong to the main (tech/tutorial) pipeline.
+_DATA_PIPELINE = "main"
 
 _IDLE_AFTER_DAYS = 3   # no calls in this long -> "idle", not "healthy"
 
@@ -230,7 +254,7 @@ def get_all_engine_health() -> dict:
     engines: dict[str, dict] = {}
     for key, meta in _LLM_ENGINES.items():
         health = _llm_engine_health(meta["stages"], account_exhausted)
-        engines[key] = {**meta, "kind": "llm", **health}
+        engines[key] = {"pipeline": "main", **meta, "kind": "llm", **health}
 
     data_driven = {
         "learning_agent": {
@@ -254,11 +278,23 @@ def get_all_engine_health() -> dict:
             "kind": "data", **_ai_memory_health(),
         },
     }
+    for v in data_driven.values():
+        v.setdefault("pipeline", _DATA_PIPELINE)
     engines.update(data_driven)
+    pipelines = {}
+    try:
+        import channels
+        for role, label in (("main", "Main pipeline + Tutorial Studio"), ("meditation", "Meditation Studio")):
+            pipelines[role] = {"label": label, "channel": channels.channel_title(role),
+                               "channel_id": channels.resolve(role), "connected": channels.is_connected(role)}
+        pipelines["all"] = {"label": "All channels", "channel": None, "channel_id": None, "connected": True}
+    except Exception:
+        pass
 
     return {
         "account_exhausted": account_exhausted,
         "engines": engines,
+        "pipelines": pipelines,
         "summary": {
             "total": len(engines),
             "active": sum(1 for e in engines.values() if e["status"] == "active"),

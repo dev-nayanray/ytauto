@@ -169,6 +169,21 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
     duration = minutes * 60.0
     prog = Progress(s.out_root, dry_run)
     stage = "research"
+    if not (slug and (s.out_root / slug / "video.mp4").exists()):
+        # Final video + the temporary loop parts at their peak (~2.5 loops of ~12 min).
+        rate_gb_min = TYPICAL_MBPS.get(s.resolution, 12.0) * 60 / 8 / 1000
+        need = estimate_video_gb(s.resolution, minutes) + rate_gb_min * 12 * 2.5
+        have = free_gb(s.out_root)
+        if have < need:
+            msg = (f"Not enough disk space for a {minutes:.0f}-minute {s.resolution} video: about {need:.0f} GB "
+                   f"is needed, {have:.1f} GB is free. Choose a lower resolution or a shorter length, or free "
+                   "some space, then try again.")
+            logger.error(msg)
+            prog.start("research")
+            prog.done("research", msg, status="failed")
+            prog.finish("failed")
+            _notify(f"💾 <b>Meditation video not started</b>\n{msg}")
+            return Result(slug or "", s.out_root, "failed", reasons=[msg])
 
     def _check_stop(what: str = "") -> None:
         if runcontrol.stop_requested(runcontrol.MEDITATION_STOP_FILE):
@@ -213,14 +228,34 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
 
         video = out_dir / "video.mp4"
         credits, previews, sources = [], [], []
-        if s.visual_mode == "animated":
-            # 3. motion: paint every scene of the script (in parallel)
+        if s.visual_mode in ("footage", "animated"):
+            # 3. motion: real filmed footage per scene, or paint every scene in code (in parallel)
             stage = "motion"
-            prog.start("motion", detail=f"painting {len(plan['scenes'])} animated scenes")
-            clips = _render_scenes(plan, work, slug, _check_stop) if not video.exists() else []
-            previews = sorted((work / "scenes").glob("*.jpg"))
-            sources = ["animated"]
-            prog.done("motion", f"{len(plan['scenes'])} scenes ready")
+            clips, mode_used = [], "animated"
+            if s.visual_mode == "footage":
+                from meditation import footage as med_footage
+                prog.start("motion", detail=f"finding real {s.resolution} footage for {len(plan['scenes'])} scenes")
+                if video.exists():
+                    previews, sources, mode_used = sorted((work / "footage").glob("*_loop_*.jpg")), ["pexels_video"], "footage"
+                    from jsonio import read_json as _rj
+                    credits = [c.get("credit") for c in (_rj(work / "footage" / "choices.json", default={}) or {}).values()
+                               if isinstance(c, dict) and c.get("credit")]
+                else:
+                    try:
+                        got = med_footage.collect_footage(plan, th, work, s, _check_stop, seed=slug)
+                        clips, previews, credits = got.clips, got.previews, got.credits
+                        sources, mode_used = ["pexels_video"], "footage"
+                        prog.done("motion", f"{len(got.previews)} real clips: " + ", ".join(got.queries))
+                    except med_footage.FootageUnavailable as exc:
+                        logger.warning(f"Real footage unavailable ({exc}) — using animated scenes instead")
+            if mode_used == "animated":
+                prog.start("motion", detail=f"painting {len(plan['scenes'])} animated scenes")
+                clips = _render_scenes(plan, work, slug, _check_stop) if not video.exists() else []
+                previews = sorted((work / "scenes").glob("*.jpg"))
+                sources = ["animated"]
+                prog.done("motion", f"{len(plan['scenes'])} scenes ready")
+            elif video.exists():
+                prog.done("motion", "reused")
             _check_stop()
             stage = "music"
             prog.start("music")
@@ -231,15 +266,18 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             _check_stop()
             stage = "visual"
             prog.start("visual")
-            loop = work / "loop.mp4"
+            loop = work / f"loop_{mode_used}_{s.width}x{s.height}.mp4"
             if not video.exists() and not loop.exists():
                 cyc = med_render.build_scene_loop(clips, loop, work, s)
                 prog.done("visual", f"{cyc / 60:.1f} min seamless cycle")
             else:
                 prog.done("visual", "reused")
+            _free_intermediates(work)            # the loop exists: its parts and raw downloads aren't needed
             stage = "assemble"
             prog.start("assemble")
             if not video.exists():
+                need = disk_needed_for_video(loop, music.path, duration)
+                ensure_disk_space(out_dir, need, s)
                 med_render.mux_loop(loop, music.path, duration, video)
             prog.done("assemble", f"{minutes:.0f} min video")
         else:
@@ -296,13 +334,17 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         atomic_write_json(out_dir / "manifest.json", {
             "theme": theme_key, "minutes": minutes, "angle": concept.get("angle"),
             "scenes": plan["scenes"], "image_sources": sources, "library_tracks": music.library_tracks,
+            "resolution": s.resolution, "width": s.width, "height": s.height,
+            "footage_queries": [sc.get("footage_query") for sc in plan["scenes"] if sc.get("footage_query")],
             "planned_by": {"research": c_by, "script": p_by, "seo": meta.get("written_by")},
             "created_at": datetime.now().isoformat(timespec="seconds"),
         })
         recent = (state_store.load("meditation_recent", {}) or {}).get("themes", [])
         state_store.save("meditation_recent", {"themes": (recent + [theme_key])[-10:]})
-        if s.visual_mode == "animated":
+        if s.visual_mode in ("footage", "animated"):
             shutil.rmtree(work / "cycle", ignore_errors=True)
+            for raw in (work / "footage").glob("*_raw_*.mp4"):     # big originals; the loops are kept
+                raw.unlink(missing_ok=True)
 
         import content_policy
         policy = content_policy.check_text(f"{meta['title']}\n{meta['description']}")
@@ -360,6 +402,55 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             _state(slug, "failed", error=f"{stage}: {exc}")
         _notify(f"❌ <b>Meditation pipeline failed</b> at {stage}\n{str(exc)[:300]}")
         return Result(slug or "", out_dir or s.out_root, "failed", reasons=[f"{stage}: {exc}"])
+
+
+# Typical size of the finished picture per resolution (Mbit/s, real footage at the
+# chosen quality) — used to warn before an hour of work is spent on a video that
+# can't fit on the disk. The final check uses the real loop's bitrate.
+TYPICAL_MBPS = {"720p": 6.0, "1080p": 12.0, "1440p": 20.0, "2160p": 32.0}
+
+
+class DiskFull(RuntimeError):
+    pass
+
+
+def free_gb(path: Path) -> float:
+    p = Path(path)
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return shutil.disk_usage(p).free / 1e9
+
+
+def estimate_video_gb(resolution: str, minutes: float) -> float:
+    return TYPICAL_MBPS.get(resolution, 12.0) * minutes * 60 / 8 / 1000 + 0.15
+
+
+def disk_needed_for_video(loop: Path, soundtrack: Path, duration_s: float) -> float:
+    """GB the final video needs: it is the loop repeated (stream copy), so its bitrate is exact."""
+    loop_s = max(1.0, float(med_render.probe(loop).get("duration") or 1.0))
+    loop_rate = loop.stat().st_size / loop_s
+    audio = soundtrack.stat().st_size if soundtrack.exists() else 0
+    return (loop_rate * duration_s + audio) / 1e9
+
+
+def ensure_disk_space(where: Path, need_gb: float, s, margin_gb: float = 1.0) -> None:
+    have = free_gb(where)
+    if have < need_gb + margin_gb:
+        raise DiskFull(
+            f"Not enough disk space: this {s.resolution} video needs about {need_gb:.1f} GB but only "
+            f"{have:.1f} GB is free on {Path(where).anchor or where}. Choose a lower resolution or a shorter "
+            f"length in Meditation Studio, or free some space (old videos in {s.out_root.name}), then press "
+            "Generate again to resume.")
+
+
+def _free_intermediates(work: Path) -> None:
+    """Delete rebuildable working files that can be many GB (cycle parts, raw downloads)."""
+    shutil.rmtree(work / "cycle", ignore_errors=True)
+    for raw in (work / "footage").glob("*_raw_*.mp4") if (work / "footage").exists() else []:
+        try:
+            raw.unlink()
+        except OSError:
+            pass
 
 
 def _ram_workers(per_worker_gb: float = 0.8) -> int:

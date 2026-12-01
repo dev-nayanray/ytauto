@@ -19,13 +19,11 @@ _ROOT_FOLDER_NAME = "ytauto-videos"
 
 
 def _drive_service():
-    from google.oauth2.credentials import Credentials
-    from google.auth.transport.requests import Request
-    from upload import SCOPES
-    creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
-    if creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-    return build("drive", "v3", credentials=creds)
+    from upload import load_credentials, workspace_token_file
+    tok = workspace_token_file()
+    if tok is None:
+        raise RuntimeError("Google Drive is not connected — Account → Google Drive & Sheets → Connect")
+    return build("drive", "v3", credentials=load_credentials(tok))
 
 
 def _q(value: str) -> str:

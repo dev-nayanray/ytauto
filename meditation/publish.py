@@ -17,7 +17,8 @@ logger = logging.getLogger(__name__)
 def connect_channel(s) -> str:
     """Interactive one-time login for the meditation channel. Returns the channel title."""
     from upload import get_youtube_service
-    yt = get_youtube_service(token_file=s.token_path)
+    from upload import MEDITATION_SCOPES
+    yt = get_youtube_service(token_file=s.token_path, scopes=MEDITATION_SCOPES)
     resp = yt.channels().list(part="snippet", mine=True).execute()
     items = resp.get("items") or []
     return items[0]["snippet"]["title"] if items else "(no channel found on this account)"
@@ -46,7 +47,7 @@ def upload_meditation(video: Path, thumbnail: Path, meta: dict, out_dir: Path, s
         pa_file.write_text(slot.isoformat(), encoding="utf-8")
 
     try:
-        yt = up.get_youtube_service(token_file=s.token_path)
+        yt = up.get_youtube_service(token_file=s.token_path, scopes=up.MEDITATION_SCOPES)
         title, description, tags = up.sanitize_metadata(
             meta["title"], meta["description"], meta.get("tags", []))
         body = {

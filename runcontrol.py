@@ -22,6 +22,8 @@ STOP_FILE = BASE_DIR / "STOP"
 # render and a tech-video run don't block (or stop) each other.
 MEDITATION_LOCK_FILE = BASE_DIR / "data" / "run_meditation.lock"
 MEDITATION_STOP_FILE = BASE_DIR / "STOP_MEDITATION"
+TUTORIAL_LOCK_FILE = BASE_DIR / "data" / "run_tutorial.lock"
+TUTORIAL_STOP_FILE = BASE_DIR / "STOP_TUTORIAL"
 
 
 def _pid_alive(pid: int) -> bool:

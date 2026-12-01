@@ -60,8 +60,11 @@ def test_weak_video_is_held_then_uploads_after_approval(env, monkeypatch):
 
 def test_failed_stage_requeues_and_next_run_resumes_from_cache(env, monkeypatch):
     import db
-    e2e.TTS_FAILURES["remaining"] = 1                      # voice-over fails once
+    import time
+    monkeypatch.setattr(time, "sleep", lambda s: None)      # skip the voice retry back-off
+    e2e.TTS_FAILURES["remaining"] = 1000                   # voice service down: every retry/fallback fails
     assert _run(monkeypatch) == 1
+    e2e.TTS_FAILURES["remaining"] = 0
     v = db.get_video(_slug())
     assert v["state"] == "failed" and v["last_error"].startswith("voice")
     item = next(i for i in env.kq.load_queue() if i["keyword"] == KEYWORD)
@@ -127,3 +130,13 @@ def test_short_is_vertical_and_scheduled_after_its_video(env, monkeypatch):
     short_at = datetime.fromisoformat(body["status"]["publishAt"].replace("Z", "+00:00"))
     assert short_at > main_at and body["status"]["privacyStatus"] == "private"
     assert "#Shorts" in body["snippet"]["title"]
+
+
+def test_one_flaky_voice_response_is_retried_and_the_video_completes(env, monkeypatch):
+    """The free voice service sometimes drops a request; one failure must not fail the whole video."""
+    import db
+    import time
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    e2e.TTS_FAILURES["remaining"] = 1
+    assert _run(monkeypatch) == 0
+    assert db.get_video(_slug())["state"] == "scheduled"

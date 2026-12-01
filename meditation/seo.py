@@ -120,8 +120,18 @@ def build_metadata(theme: dict, minutes: float, settings, slug: str, credits: li
         lines += [f"• {re.sub(r'[_-]+', ' ', t.rsplit('.', 1)[0])}" for t in library_tracks]
         lines.append("")
     lines.append(f"Ambient soundscape composed for {settings.channel_name}.")
+    try:
+        import channels
+        prof = channels.load_profile("meditation")
+    except Exception:
+        prof = {}
+    if prof.get("links"):
+        lines += [""] + [f"• {ln}" for ln in prof["links"][:6]]
+    if prof.get("keywords"):
+        tags += [k for k in prof["keywords"] if k.lower() not in {t.lower() for t in tags}][:8]
     if credits:
-        lines += ["", "Photos provided by Pexels (https://www.pexels.com):"]
+        kind = "Footage" if any(c.startswith("Video by") for c in credits) else "Photos"
+        lines += ["", f"{kind} provided by Pexels (https://www.pexels.com):"]
         lines += [f"• {c}" for c in credits[:40]]
     lines += ["", "This video is for relaxation only and is not a medical treatment. "
                   "Do not listen while driving or operating machinery.", "", " ".join(base["hashtags"])]

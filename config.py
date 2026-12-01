@@ -93,9 +93,24 @@ def slugify(text: str) -> str:
 
 
 # ── API credentials ────────────────────────────────────────────────────────────
-ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
-PEXELS_API_KEY: str = os.environ.get("PEXELS_API_KEY", "")
-YOUTUBE_API_KEY: str = os.environ.get("YOUTUBE_API_KEY", "")   # Data API key (research)
+def is_placeholder(value: str) -> bool:
+    """True for the sample values copied from .env.example (e.g. sk-ant-api03-XXXX…)."""
+    return "XXXXXXXX" in (value or "").upper() or (value or "").strip() in (
+        "1234567890:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", "123456789")
+
+
+def _secret(name: str) -> str:
+    """A key from the environment, or "" when unset / still the .env.example placeholder."""
+    value = os.environ.get(name, "").strip()
+    if is_placeholder(value):
+        _CONFIG_PROBLEMS.append(("warning", f"{name} is still the example placeholder — add your real key in ⚙ Settings"))
+        return ""
+    return value
+
+
+ANTHROPIC_API_KEY: str = _secret("ANTHROPIC_API_KEY")
+PEXELS_API_KEY: str = _secret("PEXELS_API_KEY")
+YOUTUBE_API_KEY: str = _secret("YOUTUBE_API_KEY")   # Data API key (research)
 YOUTUBE_CLIENT_SECRETS: Path = BASE_DIR / os.environ.get(
     "YOUTUBE_CLIENT_SECRETS_FILE", "client_secrets.json"
 )
@@ -124,7 +139,7 @@ TTS_PITCH: str = os.environ.get("TTS_PITCH", "+0Hz")
 # If set, voice.py uses ElevenLabs instead of edge-tts — meaningfully more
 # natural/human-sounding, at a per-character cost. Leave unset to keep using
 # the free edge-tts path; nothing else changes either way.
-ELEVENLABS_API_KEY: str = os.environ.get("ELEVENLABS_API_KEY", "")
+ELEVENLABS_API_KEY: str = _secret("ELEVENLABS_API_KEY")
 ELEVENLABS_VOICE_ID: str = os.environ.get("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")  # "Rachel" — a natural default
 
 # ── Video dimensions ───────────────────────────────────────────────────────────
@@ -162,8 +177,8 @@ YOUTUBE_CATEGORY_ID: str = "28"   # Science & Technology
 YOUTUBE_PRIVACY: str = os.environ.get("YOUTUBE_PRIVACY", "scheduled")
 
 # ── Telegram Bot ───────────────────────────────────────────────────────────────
-TELEGRAM_BOT_TOKEN: str = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID:   str = os.environ.get("TELEGRAM_CHAT_ID", "")
+TELEGRAM_BOT_TOKEN: str = _secret("TELEGRAM_BOT_TOKEN")
+TELEGRAM_CHAT_ID:   str = _secret("TELEGRAM_CHAT_ID")
 
 # ── Google Sheets ──────────────────────────────────────────────────────────────
 GOOGLE_SHEET_ID: str = os.environ.get("GOOGLE_SHEET_ID", "")

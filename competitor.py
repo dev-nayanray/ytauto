@@ -334,6 +334,29 @@ def _download_image_b64(url: str) -> Optional[tuple[str, str]]:
         return None
 
 
+def owner_of(competitor_id: str) -> str | None:
+    """Which of my channels this competitor is tracked for (default: the main pipeline's channel)."""
+    try:
+        import channel_settings
+        import channels
+        own = (channel_settings.get("competitor_owner", {}) or {}).get(competitor_id)
+        return own or channels.resolve("main")
+    except Exception:
+        return None
+
+
+def owner_niche(competitor_id: str) -> str:
+    try:
+        import channels
+        own = owner_of(competitor_id)
+        if own and channels.known(own):
+            prof = channels.load_profile(own)
+            return ", ".join(x for x in (prof.get("niche"), prof.get("audience")) if x)
+    except Exception:
+        pass
+    return ""
+
+
 def analyze_video_with_llm(video: dict, channel: dict) -> dict:
     """
     Deep judgment pass for a single standout video: why is it growing, is it
@@ -357,7 +380,8 @@ def analyze_video_with_llm(video: dict, channel: dict) -> dict:
                 "source": {"type": "base64", "media_type": media_type, "data": data},
             })
 
-        prompt = f"""You are a YouTube competitive-intelligence analyst for a channel in: {CHANNEL_NICHE}
+        niche = owner_niche(video.get("channel_id") or channel.get("channel_id", "")) or CHANNEL_NICHE
+        prompt = f"""You are a YouTube competitive-intelligence analyst for a channel in: {niche}
 
 A competitor video is overperforming. Here is what we know:
   Channel: {channel.get('title', 'unknown')} ({channel.get('subscriber_count', 0):,} subscribers)

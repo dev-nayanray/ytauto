@@ -84,7 +84,7 @@ def render_segment(seg: Segment, dest: Path, s) -> Path:
         "-loop", "1", "-framerate", str(s.fps), "-t", f"{seg.duration_s:.3f}", "-i", str(seg.image),
         "-vf", _segment_filter(seg, s.width, s.height, s.fps, s.fade_seconds),
         "-r", str(s.fps), "-t", f"{seg.duration_s:.3f}",
-        "-c:v", "libx264", "-preset", s.preset, "-crf", str(s.crf), "-tune", "stillimage",
+        "-c:v", "libx264", "-preset", s.preset, "-crf", str(getattr(s, "video_crf", s.crf)), "-tune", "stillimage",
         "-g", str(s.fps * 4), "-pix_fmt", "yuv420p", "-an",
         str(dest),
     )
@@ -159,8 +159,12 @@ def check_video(path: Path, expected_s: float, s, images: list[Path]) -> tuple[b
                 reasons.append(f"audio is near-silent around {at / 60:.0f} min ({vol:.0f} dB)")
                 break
     dark = [p.name for p in images if ImageStat.Stat(Image.open(p).convert("L")).mean[0] < 6]
-    if dark:
-        reasons.append(f"{len(dark)} image(s) are almost completely black")
+    # One dark scene (real night footage: stars, snow at night) is normal for sleep videos;
+    # only hold the video when most of what viewers would see is black.
+    if dark and len(dark) * 2 > len(images):
+        reasons.append(f"{len(dark)} of {len(images)} scene(s) are almost completely black")
+    elif dark:
+        logger.info(f"Quality check: {len(dark)} of {len(images)} scene(s) are very dark (allowed)")
     return (not reasons), reasons
 
 
@@ -183,8 +187,10 @@ def build_scene_loop(scene_clips: list[tuple[Path, float]], dest: Path, work: Pa
     for i, (src, start, dur) in enumerate(plan):
         seg = seg_dir / f"part_{i:02d}.mp4"
         if not seg.exists():
+            # Scale to the chosen resolution (animated scenes are painted at 1080p).
             _ffmpeg("-stream_loop", "-1", "-i", str(src), "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-an",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", str(seg))
+                    "-vf", f"scale={s.width}:{s.height}:flags=lanczos,fps={s.fps},format=yuv420p",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "15", "-pix_fmt", "yuv420p", str(seg))
         segs.append((seg, dur))
     inputs: list[str] = []
     for seg, _ in segs:
@@ -195,9 +201,12 @@ def build_scene_loop(scene_clips: list[tuple[Path, float]], dest: Path, work: Pa
         prev = f"[x{i}]"
         length += segs[i][1] - xfade_s
     chain.append(f"{prev}format=yuv420p[v]")
+    crf = s.video_crf if hasattr(s, "video_crf") else min(s.crf, 21)
+    # 4K at "medium" takes hours on a desktop CPU; "faster" keeps quality via the lower CRF.
+    preset = "medium" if s.height <= 1440 else "faster"
     _ffmpeg(*inputs, "-filter_complex", ";".join(chain), "-map", "[v]", "-c:v", "libx264",
-            "-preset", "medium", "-crf", str(min(s.crf, 21)), "-tune", "film", "-g", str(s.fps * 4),
-            "-r", str(s.fps), "-movflags", "+faststart", str(dest))
+            "-preset", preset, "-crf", str(crf), "-tune", "film", "-g", str(s.fps * 2),
+            "-bf", "2", "-profile:v", "high", "-r", str(s.fps), "-movflags", "+faststart", str(dest))
     return length
 
 

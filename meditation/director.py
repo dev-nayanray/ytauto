@@ -43,11 +43,33 @@ THEME_SCENES: dict[str, list[str]] = {
     "ocean_waves": ["sunset_ocean", "moonlit_lake", "aurora"],
     "forest_focus": ["misty_forest", "rain_window", "lotus_pond"],
     "chakra_healing": ["lotus_pond", "cosmic", "aurora", "candle_glow"],
+    "heavy_rain_thunder": ["rain_window", "misty_forest"],
+    "cozy_fireplace": ["candle_glow", "rain_window"],
+    "night_sky": ["cosmic", "aurora", "moonlit_lake"],
+    "waterfall_stream": ["misty_forest", "lotus_pond"],
+    "scenic_4k": ["sunset_ocean", "misty_forest", "aurora"],
+    "healing_frequency": ["lotus_pond", "cosmic", "sunset_ocean"],
 }
+
+# What the top channels of each niche do (YouTube Data API research, Dec 2026).
+NICHE_INSIGHTS = (
+    "What works for the top channels in these niches:\n"
+    "- Rain (Relaxing White Noise 4.6M subs, The Relaxed Guy 1.6M, Ambient Renders 416K): very long videos "
+    "(8-48 h), one clear setting per video (storm outside a window, rain on a cabin, fireplace + night rain); "
+    "titles like 'Heavy Rain for Deep Sleep TONIGHT | 10 Hours', '(No Ads)', 'Black Screen'.\n"
+    "- Ocean & nature films (Scenic Relaxation 1.8M, Nature Relaxation Films 1.1M, 4K Relaxation Channel 1M, "
+    "LoungeV 512K): real 4K filmed landscapes, aerials and waterfalls with calming music or nature sounds; "
+    "titles name the place or subject + '4K' ('Iran 4K - Scenic Relaxation Film with Calming Music').\n"
+    "- Night sky: '8 HOURS of NIGHTSCAPES (4K) AstroLapse + Relaxing Music for Deep Sleep'.\n"
+    "- Deep sleep / frequencies (Soothing Relaxation 12M, Meditative Mind 6.5M, Yellow Brick Cinema 6.5M): "
+    "'Ocean Waves & Piano at Sunset', '432Hz ... [No Ads]', 3-12 h, calm benefit wording.\n"
+    "Rotate between these proven formats; each video must look and sound clearly different from the last ones."
+)
 
 SYSTEM = (
     "You are the creative director of a faceless YouTube channel that publishes long, calm meditation, "
-    "sleep and focus videos: slow animated nature scenes with ambient music, no voice. Your goals are "
+    "sleep and focus videos: real filmed nature footage (or slow animated scenes) with ambient music, "
+    "no voice. Your goals are "
     "videos people search for, click, keep playing for the whole length and come back to. Never make "
     "medical or health claims (no 'cure', 'treat', 'heal anxiety/depression/insomnia', no therapy "
     "replacement). Answer only with the requested JSON."
@@ -62,7 +84,7 @@ def claude_status(s=None) -> tuple[bool, str]:
     if s is not None and not getattr(s, "use_claude", True):
         return False, "Claude disabled in meditation settings"
     if not ANTHROPIC_API_KEY:
-        return False, "ANTHROPIC_API_KEY is not set in .env"
+        return False, "ANTHROPIC_API_KEY is not set — add it in ⚙ Settings"
     try:
         from cost_tracker import is_anthropic_known_exhausted
         if is_anthropic_known_exhausted():
@@ -128,6 +150,16 @@ def _ask(s, schema: dict, prompt: str, slug: str, stage: str, web_search: bool =
     return None
 
 
+def _identity() -> str:
+    """The meditation channel's identity (Settings → Channel identity), for prompts."""
+    try:
+        import channels
+        brief = channels.profile_brief("meditation")
+        return f"Channel identity (stay consistent with it - language, tone, audience):\n{brief}\n\n" if brief else ""
+    except Exception:
+        return ""
+
+
 def _log_usage(stage: str, resp, slug: str) -> None:
     try:
         from cost_tracker import log_usage
@@ -191,10 +223,12 @@ def research(s, recent: list[dict], slug: str, theme: str | None = None,
     trend_txt = "\n".join(f"- {t}" for t in trends) if trends else "(not available)"
     prompt = (
         f"Plan the next video for this channel. Length: {minutes:.0f} minutes.\n\n"
+        f"{_identity()}"
         f"Themes you can choose from:\n{catalog}\n\n"
         f"{'The theme is fixed: ' + theme + '. Choose the angle within it.' if theme else 'Choose the theme.'}\n\n"
         f"Recent videos on the channel (do not repeat an angle; vary themes):\n{history}\n\n"
         f"Most-viewed long meditation videos on YouTube in the last 30 days:\n{trend_txt}\n\n"
+        f"{NICHE_INSIGHTS}\n\n"
         + ("Use web search (a few queries) to check what calm/sleep/meditation content people are looking "
            "for right now, seasonal moments, and title wording that works. " if s.web_research else "")
         + "Pick one concrete angle with strong search demand that fits the channel. working_title is a draft "
@@ -227,8 +261,9 @@ def _script_schema() -> dict:
                     "scene": {"type": "string", "enum": sorted(SCENE_INFO)},
                     "variant": {"type": "string"},
                     "minutes_on_screen": {"type": "number"},
+                    "footage_query": {"type": "string"},
                 },
-                "required": ["scene", "variant", "minutes_on_screen"],
+                "required": ["scene", "variant", "minutes_on_screen", "footage_query"],
                 "additionalProperties": False,
             }},
             "music": {
@@ -258,19 +293,35 @@ def _script_schema() -> dict:
 def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str]:
     th = THEMES[concept["theme"]]
     scenes_txt = "\n".join(f"- {k}: {d}. variants: {', '.join(VARIANTS[k])}" for k, d in SCENE_INFO.items())
+    try:
+        from meditation.footage import load_used
+        recent_q = [q for q in load_used()["queries"] if q][-24:]
+    except Exception:
+        recent_q = []
+    footage_txt = (
+        f"\nReal-footage ideas for THIS theme (its own visual world): {', '.join(th.get('footage') or [])}.\n"
+        f"Footage searches already used by recent videos - do NOT reuse or closely repeat them: "
+        f"{', '.join(recent_q) if recent_q else '(none yet)'}.\n"
+        "Every scene of this video must show a DIFFERENT real subject (e.g. not two rain-on-glass shots).\n"
+        f"Animated scenes that suit this theme (use these for the 'scene' field): "
+        f"{', '.join(THEME_SCENES.get(concept['theme'], list(SCENE_INFO)))}.\n")
     prompt = (
         f"Write the production script for this video.\n\nConcept: {json.dumps(concept, ensure_ascii=False)}\n"
         f"Length: {minutes:.0f} minutes. Theme sound defaults: root {th['base_hz']} Hz, chord {th['chord']} "
         f"semitones, binaural beat {th.get('beat_hz')} Hz, textures {th.get('textures')}, bowls/min {th.get('bowls')}.\n\n"
         f"Animated scenes you can use (each is a seamless loop; the sequence repeats for the whole video):\n"
-        f"{scenes_txt}\n\n"
+        f"{scenes_txt}\n{footage_txt}\n"
         f"Rules:\n- choose {s.scenes_per_video} scenes (2-5) that match the concept, each with one of its variants;"
         " minutes_on_screen 1.5-4 per scene before it cross-fades to the next.\n"
         "- music: base_hz 60-300, chord = 2-5 semitone offsets from the root (-12..24), beat_hz 0.5-16 "
         "(delta 1-4 sleep, theta 4-8 meditation, alpha 8-12 relaxation, 12-15 focus), textures 0-0.8 "
         "(0 = off), bowls_per_minute 0-4.\n"
-        "- thumbnail_text: 1-3 calm, big words (max 20 characters); thumbnail_sub: max 24 characters, "
-        "e.g. the length or the sound.\n"
+        "- footage_query: for each scene, a 2-5 word search for REAL filmed stock video (Pexels) that matches "
+        "the scene and the concept, e.g. 'rain on window night', 'cozy fireplace cabin', 'snow falling pine "
+        "forest', 'misty mountain lake'. Landscape, no people, no city traffic, no text; calm, slow subjects.\n"
+        "- thumbnail_text: 1-3 big words in the style of top sleep channels (max 20 characters), e.g. "
+        "'RAIN & PIANO', 'DEEP SLEEP MUSIC'; thumbnail_sub: max 40 characters, a short benefit line, e.g. "
+        "'Rain Sounds + Piano for Relaxation'.\n"
         f"- chapters: 3-6 chapters across the {minutes:.0f} minutes, first at minute 0, describing the "
         "listening journey (e.g. 'Settle in', 'Deep rest').\n- creative_notes: one or two sentences on the idea."
     )
@@ -293,13 +344,17 @@ def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
     """Validate and clamp Claude's script. Returns None if nothing usable is left."""
     th = THEMES[concept["theme"]]
     scenes = []
-    for it in (data.get("scenes") or [])[:5]:
+    suited = THEME_SCENES.get(concept["theme"]) or list(SCENE_INFO)
+    for k, it in enumerate((data.get("scenes") or [])[:5]):
         name = it.get("scene")
         if name not in SCENE_INFO:
             continue
+        if name not in suited:                   # keep the animated fallback on-theme too
+            name = suited[k % len(suited)]
         variant = it.get("variant") if it.get("variant") in VARIANTS[name] else next(iter(VARIANTS[name]))
         scenes.append({"scene": name, "variant": variant,
-                       "seconds": round(_clamp(it.get("minutes_on_screen"), 1.5, 4, 2.5) * 60)})
+                       "seconds": round(_clamp(it.get("minutes_on_screen"), 1.5, 4, 2.5) * 60),
+                       "footage_query": " ".join(str(it.get("footage_query") or "").split()[:6])[:60]})
     if len(scenes) < 2:
         return None
     m = data.get("music") or {}
@@ -315,7 +370,7 @@ def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
              "bowls": round(_clamp(m.get("bowls_per_minute"), 0, 4, th.get("bowls") or 0), 2)}
     return {"scenes": scenes, "music": music,
             "thumbnail_text": (str(data.get("thumbnail_text") or th["label"]).strip()[:20] or th["label"]),
-            "thumbnail_sub": str(data.get("thumbnail_sub") or "").strip()[:24],
+            "thumbnail_sub": str(data.get("thumbnail_sub") or "").strip()[:40],
             "chapters": clean_chapters(data.get("chapters") or [], minutes),
             "creative_notes": str(data.get("creative_notes") or "")[:500]}
 
@@ -397,6 +452,7 @@ def write_seo(base: dict, theme: dict, minutes: float, slug: str, s=None, concep
         "draft_title": base["title"],
     }
     prompt = (
+        f"{_identity()}"
         f"Write the YouTube metadata for this finished video. Facts: {json.dumps(facts, ensure_ascii=False)}\n\n"
         f"Rules: title under 90 characters and it must contain '{length_text}'; lead with the main search "
         "phrase; no emojis in the title. description: 3-5 calm sentences for the top of the description "

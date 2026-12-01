@@ -29,15 +29,25 @@ router = APIRouter()
 
 @router.get("/api/status")
 async def get_status() -> JSONResponse:
+    from upload import secrets_ready
     stype = _core._secrets_type()
     token_ok = YOUTUBE_TOKEN_FILE.exists()
-    secrets_ok = stype == "installed"
+    try:
+        from jsonio import read_json
+        from meditation import settings as _ms
+        med_ok = _ms.load().token_path.exists()
+        import channels as _ch
+        med_channel = _ch.channel_title("meditation")
+    except Exception:
+        med_ok, med_channel = False, None
     return JSONResponse({
         "running":       _core._running,
         "videos":        _core._scan_videos(),
         "token_ok":      token_ok,
-        "secrets_ok":    secrets_ok,
+        "secrets_ok":    secrets_ready(),
         "secrets_type":  stype,
+        "meditation_connected": med_ok,
+        "meditation_channel":   med_channel if med_ok else None,
     })
 
 
@@ -63,8 +73,12 @@ async def youtube_reauth() -> JSONResponse:
 
 @router.post("/api/youtube/connect")
 async def youtube_connect() -> JSONResponse:
+    from upload import oauth_client_info
     if not YOUTUBE_CLIENT_SECRETS.exists():
         return JSONResponse({"error": "client_secrets.json not found"}, status_code=400)
+    info = oauth_client_info()
+    if not info["ok"]:
+        return JSONResponse({"error": info["message"]}, status_code=400)
     if _core._oauth_running:
         return JSONResponse({"error": "OAuth already in progress"}, status_code=409)
     _core._oauth_running = True
@@ -78,6 +92,7 @@ async def _oauth_task() -> None:
                           "text": "Opening browser for YouTube OAuth consent..."})
         await asyncio.to_thread(_run_blocking_oauth)
         info = await asyncio.to_thread(_core._fetch_channel_info)
+
         await _core._broadcast({
             "type":     "youtube_connected",
             "success":  True,
@@ -95,25 +110,40 @@ async def _oauth_task() -> None:
 
 
 def _run_blocking_oauth() -> None:
-    from google_auth_oauthlib.flow import InstalledAppFlow
-    from upload import SCOPES
-    flow = InstalledAppFlow.from_client_secrets_file(str(YOUTUBE_CLIENT_SECRETS), SCOPES)
-    creds = flow.run_local_server(port=0)
-    YOUTUBE_TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
+    # Full-access login (uploads + Analytics + Drive) for the main pipeline; the channel picked on
+    # Google's screen is registered under its own id and assigned to the main pipeline (token.json).
+    import channels
+    channels.connect_new(role="main", full=True)
+
+
+def _resolve_channel(channel: str | None) -> tuple[str, bool]:
+    """(channel key for channels.*, is_main_pipeline_channel). Empty/"main" = the main pipeline's channel."""
+    import channels
+    key = (channel or "main").strip()
+    main_id = channels.resolve("main")
+    is_main = key == "main" or (main_id is not None and key == main_id)
+    return ("main" if is_main else key), is_main
 
 
 @router.get("/api/youtube/analytics")
-async def get_youtube_analytics() -> JSONResponse:
-    if not YOUTUBE_TOKEN_FILE.exists():
-        return JSONResponse({"connected": False, "reason": "no_token"})
+async def get_youtube_analytics(channel: str = "main") -> JSONResponse:
+    import channels
+    key, is_main = _resolve_channel(channel)
+    if not channels.is_connected(key):
+        return JSONResponse({"connected": False, "reason": "This channel is not connected — Account page → YouTube channels"})
     try:
-        data = await asyncio.to_thread(_fetch_full_analytics)
-        _core._cached_analytics = {"connected": True, **data}
-        asyncio.create_task(_growth._agent_learn_task())
-        asyncio.create_task(asyncio.to_thread(_growth._run_goal_check))
-        return JSONResponse(_core._cached_analytics)
+        data = await asyncio.to_thread(_fetch_full_analytics, key)
+        result = {"connected": True, "channel_key": channel or "main", **data}
+        if is_main:
+            _core._cached_analytics = result
+            asyncio.create_task(_growth._agent_learn_task())
+            asyncio.create_task(asyncio.to_thread(_growth._run_goal_check))
+        return JSONResponse(result)
     except Exception as exc:
-        return JSONResponse({"connected": False, "reason": str(exc)})
+        msg = str(exc)
+        if "invalid_grant" in msg:
+            msg = "The channel's login expired — reconnect it on the Account page."
+        return JSONResponse({"connected": False, "reason": msg})
 
 
 @router.post("/api/sync-all")
@@ -254,14 +284,96 @@ async def sync_all() -> JSONResponse:
     return JSONResponse(result)
 
 
-def _fetch_full_analytics() -> dict:
+def _local_video_map(key: str) -> dict:
+    """{YouTube video id: local folder} for videos this app made for the channel's pipeline(s)."""
+    import channels
+    cid = channels.resolve(key) or key
+    roles = ["main"] if key == "main" else channels.roles_of(cid)
+    roots = []
+    if "main" in roles:
+        roots.append(OUTPUT_DIR)
+    if "meditation" in roles:
+        from meditation import settings as _ms
+        roots.append(_ms.load().out_root)
+    out = {}
+    for root in roots:
+        if not root.exists():
+            continue
+        for d in root.iterdir():
+            f = d / "uploaded.txt"
+            if d.is_dir() and f.exists():
+                vid = f.read_text(encoding="utf-8").strip()
+                if vid:
+                    out[vid] = d
+    return out
+
+
+def _quick_seo(title: str, description: str, tags: list) -> dict:
+    """A fast metadata check for any video (no AI): score 0-100 + what to fix."""
+    issues, score = [], 100
+    tl = len(title or "")
+    if tl < 30:
+        issues.append("Title is short — aim for 40-70 characters with the main search phrase first"); score -= 15
+    elif tl > 90:
+        issues.append("Title is very long — YouTube cuts it after ~70 characters in search"); score -= 8
+    dl = len(description or "")
+    if dl < 200:
+        issues.append("Description is thin — write 200+ characters; the first 2 lines show in search"); score -= 20
+    if not tags:
+        issues.append("No tags"); score -= 15
+    elif len(tags) < 5:
+        issues.append(f"Only {len(tags)} tags — add 8-15 relevant search phrases"); score -= 8
+    if "#" not in (description or ""):
+        issues.append("No hashtags in the description (add 2-3)"); score -= 7
+    import re as _re
+    if dl > 0 and not _re.search(r"(?m)^\s*0?0:00\b", description or ""):
+        issues.append("No chapters (0:00 …) — chapters help long videos rank"); score -= 5
+    return {"score": max(0, score), "issues": issues}
+
+
+def _channel_uploads(yt, limit: int = 50) -> list[dict]:
+    """The channel's latest uploads with stats (2 quota units per 50 videos)."""
+    ch = yt.channels().list(part="contentDetails", mine=True).execute().get("items") or []
+    if not ch:
+        return []
+    uploads = ch[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    ids: list[str] = []
+    token = None
+    while len(ids) < limit:
+        resp = yt.playlistItems().list(part="contentDetails", playlistId=uploads, maxResults=50,
+                                       pageToken=token).execute()
+        ids += [x["contentDetails"]["videoId"] for x in resp.get("items", [])]
+        token = resp.get("nextPageToken")
+        if not token:
+            break
+    out = []
+    for i in range(0, len(ids[:limit]), 50):
+        resp = yt.videos().list(part="snippet,statistics,contentDetails,status", id=",".join(ids[i:i + 50])).execute()
+        for v in resp.get("items", []):
+            sn, st = v.get("snippet", {}), v.get("statistics", {})
+            dur = _parse_iso_duration(v.get("contentDetails", {}).get("duration", ""))
+            out.append({
+                "id": v["id"], "title": sn.get("title", ""), "published": sn.get("publishedAt", ""),
+                "thumbnail": sn.get("thumbnails", {}).get("medium", {}).get("url"),
+                "views": int(st.get("viewCount", 0) or 0), "likes": int(st.get("likeCount", 0) or 0),
+                "comments": int(st.get("commentCount", 0) or 0), "duration_s": dur,
+                "is_short": 0 < dur <= 180 and ("#short" in (sn.get("title", "") + sn.get("description", "")).lower()
+                                                or dur <= 60),
+                "privacy": v.get("status", {}).get("privacyStatus"),
+                "publish_at": v.get("status", {}).get("publishAt"),
+                "seo": _quick_seo(sn.get("title", ""), sn.get("description", ""), sn.get("tags") or []),
+            })
+    out.sort(key=lambda x: x["published"], reverse=True)
+    return out
+
+
+def _fetch_full_analytics(key: str = "main") -> dict:
     import logging as _log
     from datetime import date, timedelta
-    from upload import get_youtube_service, SCOPES
-    from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
+    import channels
 
-    yt = get_youtube_service()
+    yt = channels.youtube(key)
     ch_resp = yt.channels().list(part="snippet,statistics", mine=True).execute()
     if not ch_resp.get("items"):
         return {"channel": None, "videos": [], "channel_analytics": {}}
@@ -279,93 +391,62 @@ def _fetch_full_analytics() -> dict:
         "hidden_subs": bool(stats.get("hiddenSubscriberCount", False)),
     }
 
-    # YouTube Analytics API — watch time, CTR, views (last 28 days)
-    # NOTE: "impressions" / "impressionClickThroughRate" are NOT queryable via
-    # this API at all, for any channel — verified live against the real API,
-    # which returns a hard 400 ("Unknown identifier (impressions) given in
-    # field parameters.metrics"), not a permissions error. This isn't a YPP/
-    # monetization gate as previously assumed; YouTube simply doesn't expose
-    # these metrics outside the Studio UI. See youtube_analytics.py's module
-    # docstring for the full story. Not attempting that call anymore — it
-    # always failed, it just failed silently.
+    # YouTube Analytics API — watch time, views, avg duration, subs (last 28 days).
+    # Needs the yt-analytics scope ("full access" login); YouTube-only logins skip it.
+    # ("impressions"/CTR are not queryable through this API for any channel.)
     channel_analytics: dict = {}
-    try:
-        creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
-        ya = build("youtubeAnalytics", "v2", credentials=creds)
-        end_date   = date.today()
-        start_date = end_date - timedelta(days=28)
+    analytics_note = None
+    if "https://www.googleapis.com/auth/yt-analytics.readonly" in channels.scopes(key):
+        try:
+            from upload import load_credentials
+            creds = load_credentials(channels.token_path(key))
+            ya = build("youtubeAnalytics", "v2", credentials=creds)
+            end_date   = date.today()
+            start_date = end_date - timedelta(days=28)
+            ya_resp = ya.reports().query(
+                ids="channel==MINE", startDate=start_date.isoformat(), endDate=end_date.isoformat(),
+                metrics="views,estimatedMinutesWatched,averageViewDuration,subscribersGained",
+            ).execute()
+            if ya_resp.get("rows"):
+                headers = [h["name"] for h in ya_resp["columnHeaders"]]
+                channel_analytics = dict(zip(headers, ya_resp["rows"][0]))
+        except Exception as exc:
+            _log.getLogger(__name__).warning(f"YouTube Analytics API: {exc}")
+            analytics_note = f"YouTube Analytics unavailable: {str(exc)[:160]}"
+    else:
+        analytics_note = ("Watch time and 28-day stats need a full-access login — Account page → "
+                          "'＋ Connect with full access' and pick this channel.")
 
-        ya_resp = ya.reports().query(
-            ids="channel==MINE",
-            startDate=start_date.isoformat(),
-            endDate=end_date.isoformat(),
-            metrics="views,estimatedMinutesWatched,averageViewDuration,subscribersGained",
-        ).execute()
-        if ya_resp.get("rows"):
-            headers = [h["name"] for h in ya_resp["columnHeaders"]]
-            channel_analytics = dict(zip(headers, ya_resp["rows"][0]))
-
-    except Exception as exc:
-        _log.getLogger(__name__).warning(f"YouTube Analytics API: {exc}")
-
-    # Monetization progress tracker
-    total_views = channel_data["total_views"]
     subscribers = channel_data["subscribers"]
-
-    # YouTube Partner Program thresholds
     monetization = {
-        "subscribers_goal": 1000,
-        "subscribers_current": subscribers,
+        "subscribers_goal": 1000, "subscribers_current": subscribers,
         "subscribers_pct": min(100, round(subscribers / 1000 * 100, 1)),
         "watch_hours_goal": 4000,
         "watch_hours_current": round(channel_analytics.get("estimatedMinutesWatched", 0) / 60, 1),
-        "watch_hours_pct": min(100, round(
-            (channel_analytics.get("estimatedMinutesWatched", 0) / 60) / 4000 * 100, 2
-        )),
-        "eligible": subscribers >= 1000,  # simplified check
+        "watch_hours_pct": min(100, round((channel_analytics.get("estimatedMinutesWatched", 0) / 60) / 4000 * 100, 2)),
+        "eligible": subscribers >= 1000,
     }
 
+    local = _local_video_map(key)
     video_stats: list[dict] = []
-    for d in sorted(OUTPUT_DIR.iterdir(), reverse=True):
-        if not d.is_dir():
-            continue
-        uploaded_file = d / "uploaded.txt"
-        if not uploaded_file.exists():
-            continue
-        video_id = uploaded_file.read_text(encoding="utf-8").strip()
-        if not video_id:
-            continue
-        try:
-            v_resp = yt.videos().list(part="statistics,snippet", id=video_id).execute()
-            if v_resp.get("items"):
-                v = v_resp["items"][0]
-                vstats = v.get("statistics", {})
-                video_stats.append({
-                    "id":        video_id,
-                    "slug":      d.name,
-                    "title":     v["snippet"]["title"],
-                    "published": v["snippet"].get("publishedAt", ""),
-                    "thumbnail": v["snippet"].get("thumbnails", {}).get("medium", {}).get("url"),
-                    "views":     int(vstats.get("viewCount", 0)),
-                    "likes":     int(vstats.get("likeCount", 0)),
-                    "comments":  int(vstats.get("commentCount", 0)),
-                    "drive_id":  (d / "drive_id.txt").read_text(encoding="utf-8").strip()
-                                  if (d / "drive_id.txt").exists() else None,
-                })
-        except Exception:
-            pass
-    # Normalised summary used by dashboard + Telegram bot
+    try:
+        for v in _channel_uploads(yt, 50):
+            d = local.get(v["id"])
+            v["slug"] = d.name if d else ""
+            v["made_by_app"] = bool(d)
+            video_stats.append(v)
+    except Exception as exc:
+        _log.getLogger(__name__).warning(f"channel uploads: {exc}")
+
     watch_hours = round(channel_analytics.get("estimatedMinutesWatched", 0) / 60, 1)
-    ctr_raw     = channel_analytics.get("impressionClickThroughRate", 0) or 0
     avg_dur_s   = int(channel_analytics.get("averageViewDuration", 0) or 0)
     avg_dur_str = f"{avg_dur_s // 60}m {avg_dur_s % 60}s" if avg_dur_s else "—"
-
     summary = {
         "total_views":       channel_analytics.get("views", 0) or channel_data["total_views"],
         "watch_hours":       watch_hours,
         "subscribers":       channel_data["subscribers"],
         "estimated_revenue": round(channel_analytics.get("estimatedRevenue", 0.0) or 0.0, 2),
-        "ctr":               round(ctr_raw * 100, 1),
+        "ctr":               0.0,
         "avg_view_duration": avg_dur_str,
     }
     ypp = {
@@ -375,92 +456,57 @@ def _fetch_full_analytics() -> dict:
         "subscribers":      channel_data["subscribers"],
         "subscribers_pct":  min(100.0, round(channel_data["subscribers"] / 1000 * 100, 1)),
     }
-
-    # Add per-video fields the frontend expects
     for v in video_stats:
         slug = v.get("slug", "")
-        v["keyword"]       = slug.replace("_", " ")
-        v["drive_backed_up"] = (OUTPUT_DIR / slug / "drive_id.txt").exists() if slug else False
-        v["watch_minutes"] = None   # per-video watch data requires Analytics API per-video query
-        v["ctr"]           = None
+        root = local[v["id"]].parent if v["id"] in local else OUTPUT_DIR
+        v["keyword"]         = slug.replace("_", " ") if slug else v["title"]
+        v["drive_backed_up"] = bool(slug) and (root / slug / "drive_id.txt").exists()
+        v["watch_minutes"]   = None
+        v["ctr"]             = None
         v["estimated_revenue"] = None
-        v["short_url"]     = (f"https://youtube.com/shorts/{(OUTPUT_DIR / slug / 'short' / 'uploaded.txt').read_text().strip()}"
-                               if slug and (OUTPUT_DIR / slug / "short" / "uploaded.txt").exists() else None)
+        su = root / slug / "short" / "uploaded.txt" if slug else None
+        v["short_url"] = f"https://youtube.com/shorts/{su.read_text().strip()}" if su and su.exists() else None
 
     return {
-        "channel":          channel_data,
-        "videos":           video_stats,
-        "channel_analytics": channel_analytics,
-        "monetization":     monetization,
-        "summary":          summary,
-        "ypp":              ypp,
+        "channel": channel_data, "videos": video_stats, "channel_analytics": channel_analytics,
+        "monetization": monetization, "summary": summary, "ypp": ypp,
+        "analytics_available": bool(channel_analytics), "analytics_note": analytics_note,
     }
 
 
 @router.get("/api/analytics/per-video")
-async def get_per_video_analytics() -> JSONResponse:
-    """
-    Fetch view/like/comment counts for all uploaded videos using
-    YouTube Data API v3 (no Analytics API needed — just YOUTUBE_API_KEY).
-    """
-    vids = _core._scan_videos()
-    uploaded = [(v["slug"], v["video_id"]) for v in vids if v.get("video_id")]
-    if not uploaded:
-        return JSONResponse({"videos": []})
-
-    from config import YOUTUBE_API_KEY
-    if not YOUTUBE_API_KEY:
-        return JSONResponse({"videos": [], "error": "YOUTUBE_API_KEY not set"})
-
+async def get_per_video_analytics(channel: str = "main") -> JSONResponse:
+    """Every recent upload of a channel with views/likes/comments, duration and a quick SEO score."""
+    import channels
+    key, _ = _resolve_channel(channel)
+    if not channels.is_connected(key):
+        return JSONResponse({"videos": [], "error": "This channel is not connected"})
     try:
-        from googleapiclient.discovery import build
-        yt = build("youtube", "v3", developerKey=YOUTUBE_API_KEY)
-        id_to_slug = {vid_id: slug for slug, vid_id in uploaded}
-        all_video_ids = list(id_to_slug.keys())
-        result = []
-        for i in range(0, len(all_video_ids), 50):
-            batch = all_video_ids[i:i + 50]
-            resp  = yt.videos().list(
-                part="statistics,snippet,contentDetails", id=",".join(batch)
-            ).execute()
-            for item in resp.get("items", []):
-                vid_id = item["id"]
-                slug   = id_to_slug.get(vid_id, "")
-                s      = item.get("statistics", {})
-                dur    = item.get("contentDetails", {}).get("duration", "")
-                # Parse ISO 8601 duration to seconds
-                dur_s  = _parse_iso_duration(dur)
-                # Count replied comments
+        def _load() -> list[dict]:
+            yt = channels.youtube(key)
+            local = _local_video_map(key)
+            rows = []
+            for v in _channel_uploads(yt, 100):
+                d = local.get(v["id"])
+                slug = d.name if d else ""
                 replies = 0
-                rf = OUTPUT_DIR / slug / "replied_comments.json"
-                if rf.exists():
+                if d and (d / "replied_comments.json").exists():
                     try:
-                        replies = len(json.loads(rf.read_text(encoding="utf-8")))
+                        replies = len(json.loads((d / "replied_comments.json").read_text(encoding="utf-8")))
                     except Exception:
                         pass
-                result.append({
-                    "slug":          slug,
-                    "video_id":      vid_id,
-                    "title":         item["snippet"].get("title", ""),
-                    "published_at":  item["snippet"].get("publishedAt", ""),
-                    "thumbnail":     (item["snippet"].get("thumbnails", {})
-                                      .get("medium", {}).get("url")),
-                    "views":         int(s.get("viewCount", 0)),
-                    "likes":         int(s.get("likeCount", 0)),
-                    "comments":      int(s.get("commentCount", 0)),
-                    "duration_s":    dur_s,
-                    "has_short":     (OUTPUT_DIR / slug / "short" / "video.mp4").exists(),
-                    "short_id":      ((OUTPUT_DIR / slug / "short" / "uploaded.txt")
-                                       .read_text(encoding="utf-8").strip()
-                                       if (OUTPUT_DIR / slug / "short" / "uploaded.txt").exists()
-                                       else None),
-                    "drive_backed_up": (OUTPUT_DIR / slug / "drive_id.txt").exists(),
-                    "replies":       replies,
-                })
-        result.sort(key=lambda x: x.get("views", 0), reverse=True)
-        return JSONResponse({"videos": result})
+                rows.append({**v, "slug": slug, "video_id": v["id"], "published_at": v["published"],
+                             "made_by_app": bool(d),
+                             "has_short": bool(d) and (d / "short" / "video.mp4").exists(),
+                             "short_id": ((d / "short" / "uploaded.txt").read_text(encoding="utf-8").strip()
+                                          if d and (d / "short" / "uploaded.txt").exists() else None),
+                             "drive_backed_up": bool(d) and (d / "drive_id.txt").exists(),
+                             "replies": replies})
+            rows.sort(key=lambda x: x.get("views", 0), reverse=True)
+            return rows
+        return JSONResponse({"videos": await asyncio.to_thread(_load), "channel": channel})
     except Exception as exc:
-        _core.logger.warning(f"per-video analytics failed: {exc}")
+        _core.logger.warning(f"per-video analytics failed ({channel}): {exc}")
         return JSONResponse({"videos": [], "error": str(exc)})
 
 
