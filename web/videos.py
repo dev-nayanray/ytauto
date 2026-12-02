@@ -121,6 +121,74 @@ async def save_settings_endpoint(request: Request) -> JSONResponse:
     return JSONResponse({"status": "saved"})
 
 
+@router.get("/api/settings/keys")
+async def get_api_keys() -> JSONResponse:
+    """Which API keys are set (masked — secrets never leave the server)."""
+    import api_keys
+    return JSONResponse(api_keys.status())
+
+
+@router.post("/api/settings/keys")
+async def save_api_keys(request: Request) -> JSONResponse:
+    """Save keys to .env and apply them live. Body: {"values": {...}, "clear": [...]}."""
+    import api_keys
+    data = await request.json()
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "expected a JSON object"}, status_code=400)
+    values = data.get("values") if isinstance(data.get("values"), dict) else {}
+    clear = data.get("clear") if isinstance(data.get("clear"), list) else []
+    try:
+        result = await asyncio.to_thread(api_keys.save, values, clear)
+    except OSError as exc:
+        return JSONResponse({"error": f"Could not write .env: {exc}"}, status_code=500)
+    if result["errors"]:
+        return JSONResponse({**result, **api_keys.status()}, status_code=400)
+    await _core._broadcast({"type": "log", "level": "INFO",
+                            "text": "API keys updated: " + ", ".join(result["saved"] + result["cleared"])})
+    if any(n.startswith("TELEGRAM_") for n in result["saved"] + result["cleared"]) and _core._restart_telegram:
+        await _core._restart_telegram()          # pick up the new bot token / chat id now
+        await asyncio.sleep(1.5)                 # let it say hello to Telegram before we report status
+    return JSONResponse({**result, **api_keys.status()})
+
+
+@router.get("/api/settings/telegram")
+async def telegram_status() -> JSONResponse:
+    """Is the bot listening, and which chats messaged it without being TELEGRAM_CHAT_ID?"""
+    import telegram_commands as tc
+    from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+    chat = str(TELEGRAM_CHAT_ID).strip()
+    chat_ok, chat_error = None, None
+    if TELEGRAM_BOT_TOKEN and chat:
+        def _check() -> tuple[bool, str | None]:
+            import requests
+            try:
+                r = requests.get(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getChat",
+                                 params={"chat_id": chat}, timeout=10).json()
+            except Exception as exc:
+                return False, f"could not reach Telegram ({type(exc).__name__})"
+            if r.get("ok"):
+                return True, None
+            desc = r.get("description") or "unknown error"
+            if "chat not found" in desc.lower():
+                return False, "chat not found"
+            return False, desc
+        chat_ok, chat_error = await asyncio.to_thread(_check)
+    bot = tc.listener_state.get("bot")
+    return JSONResponse({**tc.listener_state, "chat_id_set": bool(chat), "chat_ok": chat_ok,
+                         "chat_error": chat_error, "bot_link": f"https://t.me/{bot}" if bot else None,
+                         "unknown_chats": [{"id": k, **v} for k, v in tc.recent_unknown_chats.items()]})
+
+
+@router.post("/api/settings/keys/test")
+async def test_api_key(request: Request) -> JSONResponse:
+    """Check one key against its provider (the typed value, or the saved one)."""
+    import api_keys
+    data = await request.json()
+    name = str((data or {}).get("name", ""))
+    ok, message = await asyncio.to_thread(api_keys.test, name, str((data or {}).get("value") or ""))
+    return JSONResponse({"name": name, "ok": ok, "message": message})
+
+
 @router.get("/api/auto-reply/stats")
 async def get_auto_reply_stats() -> JSONResponse:
     stats: dict[str, int] = {}

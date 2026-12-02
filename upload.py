@@ -69,27 +69,163 @@ SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
 ]
 
+# Google rejects some clients' logins that mix YouTube scopes with Drive/Sheets scopes
+# ("This request contains scopes that cannot be requested together"). So channel logins
+# ask only for YouTube permissions, and Drive backups + Sheets sync use their own login.
+YOUTUBE_FULL_SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube",
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
+]
+WORKSPACE_SCOPES = [
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/spreadsheets",
+]
+WORKSPACE_TOKEN_FILE = Path(__file__).resolve().parent / "token_google.json"
+
+
+def load_credentials(token_file: Path):
+    """
+    Load a saved login WITH THE SCOPES IT WAS GRANTED (read from the file).
+
+    Passing a bigger scope list than the login has (e.g. the full SCOPES for a
+    YouTube-only login) makes Google reject the hourly token refresh — every
+    call then fails once the first access token expires. A refreshed token is
+    saved back so other processes don't refresh again.
+    """
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    creds = Credentials.from_authorized_user_file(str(token_file))
+    if not creds.valid and creds.refresh_token:
+        creds.refresh(Request())
+        try:
+            Path(token_file).write_text(creds.to_json(), encoding="utf-8")
+        except OSError:
+            pass
+    return creds
+
+
+def workspace_token_file() -> Path | None:
+    """Login used for Google Drive backups and Sheets sync (separate from channel logins)."""
+    import json as _json
+    for f in (WORKSPACE_TOKEN_FILE, YOUTUBE_TOKEN_FILE):            # legacy: an old 5-scope token.json
+        try:
+            granted = set(_json.loads(Path(f).read_text(encoding="utf-8")).get("scopes") or [])
+        except (OSError, ValueError):
+            continue
+        if set(WORKSPACE_SCOPES) <= granted:
+            return Path(f)
+    return None
+
 
 # ── Auth ───────────────────────────────────────────────────────────────────────
 
-def _check_secrets_type() -> None:
-    """Raise a clear error if client_secrets.json is 'web' type instead of 'installed'."""
+WEB_CLIENT_REDIRECT = "http://localhost:8090/"
+
+
+def _loopback_redirect(uris) -> tuple[str, int, bool] | None:
+    """(host, port, trailing_slash) of the first http://localhost|127.0.0.1:<port> redirect URI."""
+    from urllib.parse import urlparse
+    for uri in uris or []:
+        try:
+            u = urlparse(str(uri))
+        except Exception:
+            continue
+        if u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1") and u.port                 and u.path in ("", "/"):
+            return u.hostname, u.port, str(uri).endswith("/")
+    return None
+
+
+def oauth_client_info(data: dict | None = None) -> dict:
+    """
+    Check a Google OAuth client JSON (the parsed file, or client_secrets.json).
+
+    'Desktop app' clients ("installed") always work. 'Web application'
+    clients work too when one of their Authorized redirect URIs is a
+    localhost URL with a port — the login then listens on that port.
+    Returns {"ok", "kind", "message", "redirect": (host, port, slash) | None}.
+    """
     import json as _json
-    raw = _json.loads(YOUTUBE_CLIENT_SECRETS.read_text(encoding="utf-8"))
-    if "web" in raw and "installed" not in raw:
-        raise ValueError(
-            "client_secrets.json is a 'Web Application' credential.\n"
-            "YouTube OAuth from a desktop app requires an 'Desktop App' credential.\n\n"
-            "Fix:\n"
-            "  1. Go to https://console.cloud.google.com/apis/credentials\n"
-            "  2. Click '+ CREATE CREDENTIALS' → 'OAuth client ID'\n"
-            "  3. Application type: 'Desktop app'\n"
-            "  4. Download the JSON and save it as client_secrets.json\n"
-            "     (replacing the current Web Application file)"
+    if data is None:
+        if not YOUTUBE_CLIENT_SECRETS.exists():
+            return {"ok": False, "kind": None, "redirect": None,
+                    "message": f"{YOUTUBE_CLIENT_SECRETS.name} is missing"}
+        try:
+            data = _json.loads(YOUTUBE_CLIENT_SECRETS.read_text(encoding="utf-8"))
+        except Exception:
+            return {"ok": False, "kind": None, "redirect": None, "message": "the file is not valid JSON"}
+    if not isinstance(data, dict):
+        return {"ok": False, "kind": None, "redirect": None, "message": "the file is not a Google OAuth client JSON"}
+    kind = "installed" if "installed" in data else ("web" if "web" in data else None)
+    if kind is None:
+        return {"ok": False, "kind": None, "redirect": None,
+                "message": "not a Google OAuth client file — download it from Google Cloud Console → "
+                           "APIs & Services → Credentials (OAuth 2.0 Client IDs → ⬇ Download JSON)"}
+    inner = data[kind] if isinstance(data[kind], dict) else {}
+    if not inner.get("client_id") or not inner.get("client_secret"):
+        return {"ok": False, "kind": kind, "redirect": None, "message": "the file has no client_id / client_secret"}
+    if kind == "installed":
+        return {"ok": True, "kind": kind, "redirect": None, "needs_redirect_setup": False,
+                "console_url": None, "message": "ready (Desktop app client)"}
+    console_url = ("https://console.cloud.google.com/apis/credentials/oauthclient/"
+                   f"{inner['client_id']}" + (f"?project={inner['project_id']}" if inner.get("project_id") else ""))
+    redirect = _loopback_redirect(inner.get("redirect_uris"))
+    if redirect is None:
+        # The JSON lists no localhost redirect. Google only checks its own copy of the
+        # client, so adding WEB_CLIENT_REDIRECT there is enough — no re-download needed.
+        return {"ok": True, "kind": kind, "redirect": ("localhost", 8090, True),
+                "needs_redirect_setup": True, "console_url": console_url,
+                "message": (f"Web client saved. One step left in Google Cloud: add {WEB_CLIENT_REDIRECT} "
+                            "under 'Authorized redirect URIs' of this client and press Save.")}
+    return {"ok": True, "kind": kind, "redirect": redirect, "needs_redirect_setup": False,
+            "console_url": console_url,
+            "message": f"ready (Web client, login via http://{redirect[0]}:{redirect[1]}/)"}
+
+
+def _check_secrets_type() -> dict:
+    """Raise a clear error if client_secrets.json can't be used for a local login."""
+    info = oauth_client_info()
+    if not info["ok"]:
+        raise ValueError(f"client_secrets.json: {info['message']}")
+    return info
+
+
+# The meditation channel only uploads videos/thumbnails and reads its own channel:
+# one YouTube scope covers that. Asking for fewer scopes also avoids Google's
+# "scopes that cannot be requested together" error on restricted OAuth clients.
+MEDITATION_SCOPES = ["https://www.googleapis.com/auth/youtube"]
+
+
+def secrets_ready() -> bool:
+    """client_secrets.json exists and can be used for a local login (Desktop or Web client)."""
+    try:
+        return oauth_client_info()["ok"]
+    except Exception:
+        return False
+
+
+def run_login(scopes: list):
+    """Open the Google consent page in the browser and return the new credentials."""
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    if not YOUTUBE_CLIENT_SECRETS.exists():
+        raise FileNotFoundError(
+            f"client_secrets.json not found at {YOUTUBE_CLIENT_SECRETS}. "
+            "Download it from Google Cloud Console → APIs & Services → Credentials."
         )
+    info = _check_secrets_type()
+    logger.info("Opening browser for YouTube OAuth consent…")
+    flow = InstalledAppFlow.from_client_secrets_file(str(YOUTUBE_CLIENT_SECRETS), scopes)
+    # Always show Google's account / brand-channel picker. Without it Google silently reuses the
+    # account that is already signed in, so "connect another channel" connected the same one again.
+    extra = {"prompt": "select_account consent", "access_type": "offline"}
+    if info["redirect"]:      # Web client: must use its registered redirect URI exactly
+        host, port, slash = info["redirect"]
+        return flow.run_local_server(host=host, port=port, redirect_uri_trailing_slash=slash,
+                                     open_browser=True, timeout_seconds=180, **extra)
+    return flow.run_local_server(port=0, timeout_seconds=180, **extra)
 
 
-def get_youtube_service(token_file: Optional[Path] = None):
+def get_youtube_service(token_file: Optional[Path] = None, scopes: Optional[list] = None):
     """Return an authenticated YouTube API service object.
 
     *token_file* selects the channel: the default is the main channel's
@@ -105,7 +241,8 @@ def get_youtube_service(token_file: Optional[Path] = None):
     creds = None
 
     if token_path.exists():
-        creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
+        # the login's own granted scopes — never request more on refresh
+        creds = Credentials.from_authorized_user_file(str(token_path))
 
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
@@ -117,12 +254,7 @@ def get_youtube_service(token_file: Optional[Path] = None):
                     f"client_secrets.json not found at {YOUTUBE_CLIENT_SECRETS}. "
                     "Download it from Google Cloud Console → APIs & Services → Credentials."
                 )
-            _check_secrets_type()
-            logger.info("Opening browser for YouTube OAuth consent…")
-            flow = InstalledAppFlow.from_client_secrets_file(
-                str(YOUTUBE_CLIENT_SECRETS), SCOPES
-            )
-            creds = flow.run_local_server(port=0)
+            creds = run_login(scopes or SCOPES)
 
         token_path.write_text(creds.to_json(), encoding="utf-8")
         logger.info(f"Credentials saved → {token_path}")

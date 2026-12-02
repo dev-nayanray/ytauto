@@ -80,13 +80,12 @@ def _build_service():
     if not YOUTUBE_TOKEN_FILE.exists():
         return None
     try:
-        creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-            try:   # keep the refreshed token so other processes don't refresh again
-                YOUTUBE_TOKEN_FILE.write_text(creds.to_json(), encoding="utf-8")
-            except Exception:
-                pass
+        from upload import load_credentials
+        creds = load_credentials(YOUTUBE_TOKEN_FILE)        # its own granted scopes; saved when refreshed
+        if "https://www.googleapis.com/auth/yt-analytics.readonly" not in (creds.scopes or []):
+            logger.info("YouTube Analytics: the main channel's login has no Analytics permission "
+                        "(reconnect it with full access on the Account page)")
+            return None
         return build("youtubeAnalytics", "v2", credentials=creds)
     except Exception as exc:
         logger.debug(f"youtubeAnalytics auth failed: {exc}")

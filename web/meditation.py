@@ -6,7 +6,9 @@ render can take a while and must never block the web server.
 """
 import asyncio
 import json
+import os
 import sys
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,8 @@ from web import core as _core
 
 router = APIRouter()
 
-_proc: dict[str, Any] = {"running": False}
+_proc: dict[str, Any] = {"running": False, "log": deque(maxlen=300)}
+_CHANNEL_FILE = _core.BASE / "data" / "meditation_channel.json"
 
 
 def _s():
@@ -56,16 +59,38 @@ def _videos(limit: int = 50) -> list[dict]:
         held = read_json(d / "held_for_review.json", default=None)
         vid = (d / "uploaded.txt").read_text().strip() if (d / "uploaded.txt").exists() else None
         st = states.get(d.name, {})
+        plan = read_json(d / "plan.json", default={}) or {}
+        prog = read_json(d / "progress.json", default={}) or {}
+        scene_dir = d / "work" / "scenes"
+        foot_dir = d / "work" / "footage"
+        previews = (sorted(foot_dir.glob("*_loop_*.jpg"))[:6] if foot_dir.exists() else []) or                    (sorted(scene_dir.glob("*.jpg"))[:6] if scene_dir.exists() else [])
         out.append({
             "slug": d.name, "title": seo.get("title") or d.name, "theme": man.get("theme"),
             "minutes": man.get("minutes") or seo.get("minutes"), "video_id": vid,
             "state": st.get("state"), "last_error": st.get("last_error"),
             "held_reasons": (held or {}).get("reasons") if held else None,
             "rejected": (d / "rejected.json").exists(),
+            "uploading": d.name in _uploading,
+            "upload_error": ((d / "last_upload_error.txt").read_text(encoding="utf-8", errors="replace").strip()
+                             if (d / "last_upload_error.txt").exists() and not vid else None),
             "publish_at": (d / "publish_at.txt").read_text().strip() if (d / "publish_at.txt").exists() else None,
             "thumbnail": f"/output_meditation/{d.name}/thumbnail.jpg" if (d / "thumbnail.jpg").exists() else None,
             "has_video": (d / "video.mp4").exists(),
             "image_sources": sorted(set(man.get("image_sources") or [])),
+            "resolution": man.get("resolution") or (f"{man['height']}p" if man.get("height") else None),
+            "video_url": f"/output_meditation/{d.name}/video.mp4" if (d / "video.mp4").exists() else None,
+            "angle": (plan.get("concept") or {}).get("angle") or man.get("angle"),
+            "trend_notes": (plan.get("concept") or {}).get("trend_notes"),
+            "scenes": (plan.get("plan") or {}).get("scenes") or man.get("scenes") or [],
+            "chapters": (plan.get("plan") or {}).get("chapters") or [],
+            "creative_notes": (plan.get("plan") or {}).get("creative_notes"),
+            "planned_by": man.get("planned_by") or {"research": plan.get("concept_by"),
+                                                    "script": plan.get("plan_by"),
+                                                    "seo": seo.get("written_by")},
+            "previews": [f"/output_meditation/{d.name}/work/{p.parent.name}/{p.name}" for p in previews],
+            "run_state": prog.get("state"),
+            "description": seo.get("description"),
+            "tags": seo.get("tags") or [],
         })
     return out
 
@@ -80,15 +105,26 @@ async def meditation_status() -> JSONResponse:
     s = _s()
     ai = "openai" if os.environ.get("OPENAI_API_KEY") else ("stability" if os.environ.get("STABILITY_API_KEY") else None)
     sched = (read_json(_core.BASE / "schedule.json", default={}) or {}).get("meditation", {})
+    from meditation.director import claude_status
+    claude_ok, claude_why = claude_status(s)
+    current = read_json(s.out_root / "_current_run.json", default=None)
     return JSONResponse({
         "settings": med_settings.as_dict(s),
         "problems": s.validate(),
         "themes": {k: {"label": v["label"], "purpose": v["purpose"]} for k, v in THEMES.items()},
         "channel_connected": s.token_path.exists(),
+        "channel": __import__("channels").channel_title("meditation"),
+        "claude": {"ok": claude_ok, "reason": claude_why, "model": s.claude_model},
+        "client_secrets": _client_secrets_status(),
+        "youtube_trends": bool(os.environ.get("YOUTUBE_API_KEY")),
+        "current_run": current,
+        "log_tail": list(_proc["log"])[-150:],
         "running": _proc["running"] or bool(runcontrol.lock_holder(runcontrol.MEDITATION_LOCK_FILE)),
         "library_tracks": [p.name for p in library_tracks(s.music_path)][:200],
         "ai_provider": ai,
         "pexels": bool(os.environ.get("PEXELS_API_KEY")),
+        "disk_free_gb": round(__import__("meditation.pipeline", fromlist=["free_gb"]).free_gb(s.out_root), 1),
+        "typical_mbps": __import__("meditation.pipeline", fromlist=["TYPICAL_MBPS"]).TYPICAL_MBPS,
         "schedule": sched,
         "videos": await asyncio.to_thread(_videos),
     })
@@ -104,6 +140,7 @@ async def meditation_settings_save(request: Request) -> JSONResponse:
 
 async def _run_task(count: int, minutes: float | None, theme: str | None, dry_run: bool) -> None:
     _proc["running"] = True
+    _proc["log"].clear()
     try:
         cmd = [sys.executable, "-u", "-m", "meditation", "run", "--count", str(count)]
         if minutes:
@@ -119,7 +156,9 @@ async def _run_task(count: int, minutes: float | None, theme: str | None, dry_ru
             text = raw.decode("utf-8", errors="replace").rstrip()
             if text:
                 level = "ERROR" if "[ERROR]" in text else ("WARNING" if "[WARNING]" in text else "INFO")
+                _proc["log"].append({"level": level, "text": text})
                 await _core._broadcast({"type": "log", "level": level, "text": f"[meditation] {text}"})
+                await _core._broadcast({"type": "meditation_log", "level": level, "text": text})
         await proc.wait()
         await _core._broadcast({"type": "meditation_end", "exit_code": proc.returncode})
     finally:
@@ -155,43 +194,225 @@ async def meditation_stop() -> JSONResponse:
     return JSONResponse({"status": "stop_requested"})
 
 
+_connecting = {"busy": False}
+
+
 @router.post("/api/meditation/connect")
 async def meditation_connect() -> JSONResponse:
-    """Open the Google login in a browser on this PC and save the meditation channel's token."""
-    from meditation.publish import connect_channel
+    """Open the Google login on this PC, add the picked channel and make Meditation upload to it."""
+    import channels
+    sec = _client_secrets_status()
+    if not sec["ok"]:
+        return JSONResponse({"ok": False, "error": sec["message"]}, status_code=400)
+    if _connecting["busy"]:
+        return JSONResponse({"ok": False, "error": "A Google login is already open — finish it in your browser "
+                                                   "(or wait up to 3 minutes for it to expire), then try again."},
+                            status_code=409)
+    _connecting["busy"] = True
     try:
-        title = await asyncio.to_thread(connect_channel, _s())
-        return JSONResponse({"ok": True, "channel": title})
+        result = await asyncio.to_thread(channels.connect_new, "meditation", False)
+        title = result["title"]
     except Exception as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+        msg = str(exc) or type(exc).__name__
+        if sec.get("needs_redirect_setup") and ("mismatch" in msg or "authorization_response" in msg
+                                                 or "NoneType" in msg or "timed out" in msg.lower()):
+            msg = (f"Google did not send the login back (redirect_uri_mismatch). Open {sec.get('console_url')} , "
+                   f"add exactly {sec.get('redirect_uri')} (with the / at the end) under 'Authorized redirect URIs', "
+                   "Save, wait ~5 minutes, then press Connect channel again.")
+        elif "Address already in use" in msg or "10048" in msg:
+            msg = "Port 8090 is busy (another login window still open?). Close it and try again."
+        elif "access_denied" in msg or "403" in msg:
+            msg += (" - In Google Cloud Console > OAuth consent screen, add your Google account under "
+                    "'Test users' (or publish the app), then try again.")
+        return JSONResponse({"ok": False, "error": msg}, status_code=500)
+    finally:
+        _connecting["busy"] = False
+    return JSONResponse({"ok": True, "channel": title})
+
+
+def _client_secrets_status() -> dict:
+    from config import YOUTUBE_CLIENT_SECRETS
+    from upload import WEB_CLIENT_REDIRECT, oauth_client_info
+    p = YOUTUBE_CLIENT_SECRETS
+    if not p.exists():
+        return {"ok": False, "present": False, "path": p.name, "kind": None,
+                "message": f"{p.name} is missing. Create an OAuth client in Google Cloud Console "
+                           "(APIs & Services > Credentials), download the JSON and upload it here."}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {"ok": False, "present": True, "path": p.name, "kind": None, "message": f"{p.name} is not valid JSON"}
+    info = oauth_client_info(data)
+    return {"ok": info["ok"], "present": True, "path": p.name, "kind": info["kind"], "message": info["message"],
+            "needs_redirect_setup": info.get("needs_redirect_setup", False),
+            "console_url": info.get("console_url"), "redirect_uri": WEB_CLIENT_REDIRECT}
+
+
+@router.post("/api/meditation/client-secrets")
+async def meditation_client_secrets(request: Request) -> JSONResponse:
+    """Save the Google OAuth client JSON (Desktop app, or Web app with a localhost redirect URI)."""
+    from config import YOUTUBE_CLIENT_SECRETS
+    from upload import oauth_client_info
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "send the downloaded JSON file"}, status_code=400)
+    info = oauth_client_info(body)
+    if not info["ok"]:
+        return JSONResponse({"ok": False, "error": info["message"]}, status_code=400)
+    atomic_write_json(YOUTUBE_CLIENT_SECRETS, body)
+    return JSONResponse({"ok": True, "status": _client_secrets_status()})
+
+
+_uploading: set[str] = set()
 
 
 @router.post("/api/meditation/{slug}/approve")
 async def meditation_approve(slug: str) -> JSONResponse:
     d = _safe_dir(slug)
     if d is None or not (d / "video.mp4").exists() or not (d / "seo.json").exists():
-        return JSONResponse({"error": "video not found or not finished"}, status_code=404)
+        return JSONResponse({"error": "video not found or not finished yet"}, status_code=404)
+    if (d / "uploaded.txt").exists():
+        return JSONResponse({"status": "already_uploaded",
+                             "video_id": (d / "uploaded.txt").read_text(encoding="utf-8").strip()})
+    if slug in _uploading:
+        return JSONResponse({"error": "this video is already uploading"}, status_code=409)
+    if (d / "rejected.json").exists():
+        return JSONResponse({"error": "this video was rejected — it can't be uploaded"}, status_code=409)
+    s = _s()
+    if not s.token_path.exists():
+        sec = _client_secrets_status()
+        step = "upload client_secrets.json (step 2), then " if not sec["ok"] else ""
+        return JSONResponse({"error": f"Meditation channel is not connected — {step}press "
+                                      "'Connect channel' (step 3) in Setup above."}, status_code=409)
+    try:
+        json.loads((d / "seo.json").read_text(encoding="utf-8"))["title"]
+    except Exception:
+        return JSONResponse({"error": "seo.json is missing a title — regenerate this video"}, status_code=400)
+
+    _uploading.add(slug)
+    (d / "last_upload_error.txt").unlink(missing_ok=True)
 
     async def _task() -> None:
         from meditation.publish import upload_meditation
         try:
+            await _core._broadcast({"type": "log", "level": "INFO", "text": f"[meditation] Uploading {slug}…"})
             meta = json.loads((d / "seo.json").read_text(encoding="utf-8"))
             vid = await asyncio.to_thread(upload_meditation, d / "video.mp4", d / "thumbnail.jpg",
                                           meta, d, _s(), True)
             held = d / "held_for_review.json"
             if held.exists():
                 held.rename(d / "approved_for_review.json")
-            import db as _db
-            pa = d / "publish_at.txt"
-            _db.set_video_state(slug, "scheduled", video_id=vid,
-                                publish_at=pa.read_text().strip() if pa.exists() else None)
-            await _core._broadcast({"type": "log", "level": "INFO", "text": f"[meditation] Uploaded {slug} → {vid}"})
-        except Exception as exc:
-            (d / "last_upload_error.txt").write_text(str(exc), encoding="utf-8")
-            await _core._broadcast({"type": "log", "level": "ERROR", "text": f"[meditation] Upload failed: {exc}"})
+            try:
+                import db as _db
+                pa = d / "publish_at.txt"
+                _db.set_video_state(slug, "scheduled", video_id=vid,
+                                    publish_at=pa.read_text().strip() if pa.exists() else None)
+            except Exception:
+                pass
+            await _core._broadcast({"type": "log", "level": "INFO", "text": f"[meditation] Uploaded {slug} → https://youtu.be/{vid}"})
+            await _core._broadcast({"type": "meditation_upload", "slug": slug, "ok": True, "video_id": vid})
+        except BaseException as exc:
+            msg = str(exc) or type(exc).__name__
+            if "invalid_grant" in msg or "Token has been expired or revoked" in msg:
+                msg = "The channel login expired — press 'Disconnect' then 'Connect channel' again."
+            elif "quotaExceeded" in msg:
+                msg = "YouTube daily upload quota is used up — try again tomorrow."
+            elif "uploadLimitExceeded" in msg:
+                msg = "YouTube's upload limit for this channel was reached — try again in 24 hours."
+            (d / "last_upload_error.txt").write_text(msg, encoding="utf-8")
+            await _core._broadcast({"type": "log", "level": "ERROR", "text": f"[meditation] Upload failed: {msg}"})
+            await _core._broadcast({"type": "meditation_upload", "slug": slug, "ok": False, "error": msg})
+            if not isinstance(exc, Exception):
+                raise
+        finally:
+            _uploading.discard(slug)
 
     asyncio.create_task(_task())
     return JSONResponse({"status": "upload_started"})
+
+
+@router.post("/api/meditation/disconnect")
+async def meditation_disconnect() -> JSONResponse:
+    """Stop Meditation from uploading to its channel (the channel stays connected on the Account page)."""
+    import channels
+    await asyncio.to_thread(channels.assign, "meditation", None)
+    return JSONResponse({"ok": True})
+
+
+@router.get("/api/meditation/{slug}/upload-kit")
+async def meditation_upload_kit(slug: str) -> JSONResponse:
+    """Everything needed to upload a finished video by hand in YouTube Studio."""
+    import channels
+    d = _safe_dir(slug)
+    if d is None or not (d / "video.mp4").exists() or not (d / "seo.json").exists():
+        return JSONResponse({"error": "video not found or not finished yet"}, status_code=404)
+    meta = json.loads((d / "seo.json").read_text(encoding="utf-8"))
+    from upload import sanitize_metadata
+    title, description, tags = sanitize_metadata(meta["title"], meta.get("description", ""), meta.get("tags", []))
+    s = _s()
+    cid = channels.resolve("meditation")
+    return JSONResponse({
+        "slug": slug, "title": title, "description": description, "tags": ", ".join(tags),
+        "video_path": str(d / "video.mp4"), "folder": str(d),
+        "size_gb": round((d / "video.mp4").stat().st_size / 1e9, 2),
+        "thumbnail_url": f"/output_meditation/{d.name}/thumbnail.jpg" if (d / "thumbnail.jpg").exists() else None,
+        "category": "Music" if str(s.category_id) == "10" else s.category_id,
+        "channel": channels.channel_title("meditation"), "channel_id": cid,
+        "upload_url": (f"https://studio.youtube.com/channel/{cid}/videos/upload?d=ud" if cid
+                       else "https://www.youtube.com/upload"),
+        "uploaded": (d / "uploaded.txt").exists(),
+    })
+
+
+@router.post("/api/meditation/{slug}/open-folder")
+async def meditation_open_folder(slug: str) -> JSONResponse:
+    """Open the video's folder in the file manager on this PC (the dashboard runs locally)."""
+    d = _safe_dir(slug)
+    if d is None or not d.exists():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(d))                                   # noqa: S606 — local folder of our own output
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(d)])
+    except Exception as exc:
+        return JSONResponse({"error": f"could not open the folder: {exc}", "folder": str(d)}, status_code=500)
+    return JSONResponse({"ok": True, "folder": str(d)})
+
+
+_YT_ID = __import__("re").compile(r"(?:youtu\.be/|v=|/shorts/|/video/|/videos/)([A-Za-z0-9_-]{11})|^([A-Za-z0-9_-]{11})$")
+
+
+@router.post("/api/meditation/{slug}/mark-uploaded")
+async def meditation_mark_uploaded(slug: str, request: Request) -> JSONResponse:
+    """After a manual upload: record the YouTube link so the video counts as uploaded (never re-uploaded)."""
+    d = _safe_dir(slug)
+    if d is None or not (d / "video.mp4").exists():
+        return JSONResponse({"error": "video not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    m = _YT_ID.search(str((body or {}).get("url", "")).strip())
+    if not m:
+        return JSONResponse({"error": "paste the YouTube link of the uploaded video (e.g. https://youtu.be/abc123XYZ_0)"},
+                            status_code=400)
+    vid = m.group(1) or m.group(2)
+    (d / "uploaded.txt").write_text(vid, encoding="utf-8")
+    (d / "last_upload_error.txt").unlink(missing_ok=True)
+    held = d / "held_for_review.json"
+    if held.exists():
+        held.replace(d / "approved_for_review.json")
+    try:
+        import db as _db
+        _db.set_video_state(slug, "uploaded", video_id=vid)
+    except Exception:
+        pass
+    await _core._broadcast({"type": "log", "level": "INFO",
+                            "text": f"[meditation] {slug} marked as uploaded manually → https://youtu.be/{vid}"})
+    return JSONResponse({"ok": True, "video_id": vid})
 
 
 @router.post("/api/meditation/{slug}/reject")

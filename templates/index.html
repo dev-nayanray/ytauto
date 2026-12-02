@@ -399,6 +399,11 @@
       transition: border-color .2s;
     }
     .input-field:focus { outline: none; border-color: rgba(99,102,241,0.4); }
+    /* Native dropdown lists ignore the page's dark styles (white list + light text = unreadable). */
+    select, select.input-field { color-scheme: dark; }
+    select option, select optgroup { background-color: #16161f; color: #e5e7eb; }
+    select option:checked { background-color: #4f46e5; color: #fff; }
+    select optgroup { color: #a78bfa; font-weight: 600; }
 
     /* ── LOG TERMINAL ── */
     #log-box {
@@ -481,39 +486,123 @@
      x-transition:leave-end="opacity-0"
      class="fixed inset-0 z-[100] flex items-center justify-center modal-backdrop"
      @click.self="showSettings = false">
-  <div class="glass rounded-2xl p-8 w-full max-w-lg mx-4 shadow-2xl"
-       style="border-color: var(--border-2);"
+  <div class="glass rounded-2xl w-full max-w-xl mx-4 shadow-2xl flex flex-col"
+       style="border-color: var(--border-2); max-height: 90vh;"
        x-transition:enter="transition ease-out duration-200"
        x-transition:enter-start="opacity-0 scale-95"
        x-transition:enter-end="opacity-100 scale-100">
-    <div class="flex items-center justify-between mb-6">
+    <div class="flex items-center justify-between px-6 pt-6 pb-4">
       <div class="flex items-center gap-3">
         <div class="w-8 h-8 rounded-xl flex items-center justify-center text-white text-sm btn-primary">⚙</div>
         <div>
           <h2 class="text-sm font-semibold" style="color: var(--text-1);">Settings</h2>
-          <p class="text-xs" style="color: var(--text-3);">API keys &amp; configuration</p>
+          <p class="text-xs" style="color: var(--text-3);">API keys — saved to <span class="mono">.env</span> and applied right away, no restart</p>
         </div>
       </div>
       <button @click="showSettings = false"
               class="w-8 h-8 rounded-xl flex items-center justify-center text-lg leading-none transition hover:bg-white/5"
               style="color: var(--text-3);">&times;</button>
     </div>
-    <div class="space-y-4">
-      <template x-for="key in ['ANTHROPIC_API_KEY','PEXELS_API_KEY','YOUTUBE_API_KEY','TTS_VOICE']" :key="key">
+
+    <!-- setup progress -->
+    <div class="mx-6 mb-3 rounded-xl px-4 py-3 text-xs"
+         :style="keysMissingRequired().length ? 'background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.25);color:#fbbf24;' : 'background:rgba(52,211,153,.08);border:1px solid rgba(52,211,153,.25);color:#34d399;'">
+      <span x-show="keysLoading">Loading…</span>
+      <span x-show="!keysLoading && keysMissingRequired().length"
+            x-text="'Setup: ' + keysMissingRequired().length + ' required key(s) missing — paste them below and press Save.'"></span>
+      <span x-show="!keysLoading && !keysMissingRequired().length">✓ All required keys are set. You're ready to create videos.</span>
+    </div>
+
+    <div class="px-6 overflow-y-auto flex-1 space-y-5 pb-2">
+      <template x-for="group in keyGroups()" :key="group">
         <div>
-          <label class="block text-xs mb-1.5 font-medium mono" style="color: var(--text-2);" x-text="key"></label>
-          <input type="text"
-                 :value="settingsData[key] || ''"
-                 @input="settingsData[key] = $event.target.value"
-                 :placeholder="key === 'TTS_VOICE' ? 'e.g. en-US-GuyNeural' : 'Enter value…'"
-                 class="w-full rounded-xl px-4 py-2.5 text-sm focus:outline-none transition mono"
-                 style="background: rgba(255,255,255,0.04); border: 1px solid var(--border); color: var(--text-1);">
+          <div class="text-[11px] font-semibold uppercase tracking-wider mb-2" style="color: var(--text-3);" x-text="group"></div>
+          <div class="space-y-3">
+            <template x-for="k in keysList.filter(x => x.group === group)" :key="k.name">
+              <div class="rounded-xl p-3" style="background: rgba(255,255,255,0.025); border: 1px solid var(--border);">
+                <div class="flex items-center gap-2 mb-1">
+                  <span class="text-sm font-medium" style="color: var(--text-1);" x-text="k.label"></span>
+                  <span x-show="k.required" class="text-[10px] px-1.5 py-0.5 rounded" style="background:rgba(139,92,246,.15);color:#a78bfa;">required</span>
+                  <span class="ml-auto text-[11px]"
+                        :style="keyTest[k.name]?.ok === false ? 'color:#f87171' : (k.is_set ? 'color:#34d399' : (k.placeholder_value ? 'color:#fbbf24' : 'color:var(--text-3)'))"
+                        x-text="keyTest[k.name]?.ok === false ? '✗ not working' : (keyTest[k.name]?.ok ? '✓ working' : (k.is_set ? '✓ saved' : (k.placeholder_value ? '⚠ sample value — replace' : 'not set')))"></span>
+                </div>
+                <p class="text-[11px] mb-2" style="color: var(--text-3);" x-show="k.help">
+                  <span x-text="k.help"></span>
+                  <a x-show="k.url" :href="k.url" target="_blank" rel="noopener" class="underline ml-1" style="color:#a78bfa;">Get key ↗</a>
+                </p>
+                <div class="flex gap-2">
+                  <div class="relative flex-1">
+                    <input :type="k.secret && !keyReveal[k.name] ? 'password' : 'text'"
+                           autocomplete="off" spellcheck="false"
+                           :value="keyInputs[k.name] ?? ''"
+                           @input="keyInputs[k.name] = $event.target.value; delete keyErrors[k.name]; delete keyTest[k.name]"
+                           @keydown.enter="saveSettings()"
+                           :placeholder="k.secret && k.is_set ? ('Saved (' + k.hint + ') — paste a new key to replace') : k.placeholder"
+                           class="w-full rounded-lg px-3 py-2 text-sm focus:outline-none transition mono"
+                           :style="'background: rgba(255,255,255,0.04); color: var(--text-1); border: 1px solid ' + (keyErrors[k.name] ? '#f87171' : 'var(--border)') + ';' + (k.secret ? 'padding-right:2.5rem;' : '')">
+                    <button x-show="k.secret" type="button" @click="keyReveal[k.name] = !keyReveal[k.name]"
+                            class="absolute right-2 top-1/2 -translate-y-1/2 text-xs px-1" style="color: var(--text-3);"
+                            :title="keyReveal[k.name] ? 'Hide' : 'Show'" x-text="keyReveal[k.name] ? '🙈' : '👁'"></button>
+                  </div>
+                  <button x-show="k.testable" type="button" @click="testKey(k.name)"
+                          :disabled="keyTest[k.name]?.busy || (!k.is_set && !(keyInputs[k.name]||'').trim())"
+                          class="px-3 rounded-lg text-xs btn-ghost disabled:opacity-40"
+                          x-text="keyTest[k.name]?.busy ? '…' : 'Test'"></button>
+                  <button x-show="k.is_set" type="button" @click="clearKey(k.name)"
+                          class="px-2 rounded-lg text-xs btn-ghost" title="Remove this key" style="color: var(--text-3);">✕</button>
+                </div>
+                <p x-show="keyErrors[k.name]" class="text-[11px] mt-1.5" style="color:#f87171;" x-text="keyErrors[k.name]"></p>
+                <p x-show="keyTest[k.name]?.message && !keyErrors[k.name]" class="text-[11px] mt-1.5"
+                   :style="keyTest[k.name]?.ok ? 'color:#34d399' : 'color:#f87171'" x-text="keyTest[k.name]?.message"></p>
+              </div>
+            </template>
+          </div>
         </div>
       </template>
+
+      <!-- Telegram bot helper -->
+      <div x-show="keysList.length" class="rounded-xl p-3 text-xs" style="background: rgba(56,189,248,.05); border: 1px solid rgba(56,189,248,.2);">
+        <div class="flex items-center gap-2 mb-1">
+          <span class="font-semibold text-sm" style="color: var(--text-1);">🤖 Telegram bot</span>
+          <span class="ml-auto" :style="tgStatus.running ? 'color:#34d399' : 'color:#fbbf24'"
+                x-text="tgStatus.running ? ('listening as @' + tgStatus.bot) : (tgStatus.error || 'not running')"></span>
+          <button @click="loadTelegramStatus()" class="px-2 rounded btn-ghost" title="Re-check">🔄</button>
+        </div>
+        <div x-show="tgStatus.running && tgStatus.chat_ok === false" class="rounded-lg p-2 mb-2"
+             style="background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.3);color:#fca5a5;">
+          <b>Telegram can't reach your chat ID</b> (<span x-text="tgStatus.chat_error"></span>). A bot can only message you
+          after you start it: <a :href="tgStatus.bot_link" target="_blank" rel="noopener" class="underline" style="color:#a78bfa;"
+          x-text="'open @' + tgStatus.bot"></a>, press <b>Start</b>, send any message, then press 🔄 here.
+          If your chat then appears below with a different number, click <b>Use this ID</b>.
+        </div>
+        <div x-show="tgStatus.running && tgStatus.chat_ok === true" class="mb-2" style="color:#34d399;">
+          ✓ Connected to your chat — try /status in Telegram.
+        </div>
+        <ol class="list-decimal ml-4 space-y-0.5" style="color: var(--text-3);">
+          <li>In Telegram open <a href="https://t.me/BotFather" target="_blank" rel="noopener" class="underline" style="color:#a78bfa;">@BotFather</a> → <span class="mono">/newbot</span> → copy the token into <b>Telegram bot token</b> above → Save.</li>
+          <li>Open your new bot in Telegram, press <b>Start</b> and send it any message.</li>
+          <li>Press 🔄 — your chat appears below. Click <b>Use this ID</b>, then Save.</li>
+        </ol>
+        <template x-for="c in (tgStatus.unknown_chats || [])" :key="c.id">
+          <div class="flex items-center gap-2 mt-2 rounded-lg px-2 py-1.5" style="background: rgba(255,255,255,.04);">
+            <span class="mono" x-text="c.id"></span>
+            <span style="color: var(--text-3);" x-text="(c.name ? '@' + c.name : '') + ' · ' + (c.type || '')"></span>
+            <button @click="keyInputs['TELEGRAM_CHAT_ID'] = c.id; keyInputs = { ...keyInputs }; saveSettings()"
+                    class="ml-auto px-2 py-0.5 rounded btn-primary">Use this ID</button>
+          </div>
+        </template>
+      </div>
     </div>
-    <div class="flex gap-3 mt-6 pt-5" style="border-top: 1px solid var(--border);">
-      <button @click="saveSettings()" class="flex-1 py-2.5 rounded-xl font-semibold text-sm active:scale-95 btn-primary">Save Settings</button>
-      <button @click="showSettings = false" class="px-5 py-2.5 rounded-xl text-sm btn-ghost">Cancel</button>
+
+    <div class="px-6 py-4 mt-2" style="border-top: 1px solid var(--border);">
+      <p x-show="keysMessage" class="text-xs mb-3" :style="keysMessageOk ? 'color:#34d399' : 'color:#f87171'" x-text="keysMessage"></p>
+      <div class="flex gap-3">
+        <button @click="saveSettings()" :disabled="keysSaving"
+                class="flex-1 py-2.5 rounded-xl font-semibold text-sm active:scale-95 btn-primary disabled:opacity-60"
+                x-text="keysSaving ? 'Saving…' : 'Save Settings'"></button>
+        <button @click="showSettings = false" class="px-5 py-2.5 rounded-xl text-sm btn-ghost">Close</button>
+      </div>
     </div>
   </div>
 </div>
@@ -774,7 +863,7 @@
       <div class="nav-item" :class="activeSection==='account' ? 'active' : ''" @click="navTo('account')">
         <span class="nav-icon">🔗</span>
         <span class="nav-label">Account</span>
-        <span x-show="!tokenOk" class="nav-badge badge-red">!</span>
+        <span x-show="!tokenOk && !medConnected" class="nav-badge badge-red">!</span>
       </div>
 
       <div class="nav-item" :class="activeSection==='calendar' ? 'active' : ''" @click="navTo('calendar')">
@@ -811,6 +900,11 @@
         <span x-show="reviewQueue.length > 0" class="nav-badge badge-red" x-text="reviewQueue.length"></span>
       </div>
 
+      <div class="nav-item" :class="activeSection==='tutorial' ? 'active' : ''" @click="navTo('tutorial')">
+        <span class="nav-icon">🎓</span>
+        <span class="nav-label">Tutorial Studio</span>
+        <span x-show="tut.running" class="nav-badge badge-live">LIVE</span>
+      </div>
       <div class="nav-item" :class="activeSection==='meditation' ? 'active' : ''" @click="navTo('meditation')">
         <span class="nav-icon">🧘</span>
         <span class="nav-label">Meditation</span>
@@ -928,6 +1022,10 @@
                       style="background:rgba(16,185,129,0.12);color:#10b981;border:1px solid rgba(16,185,129,0.2);">
                   ● Connected
                 </span>
+                <span x-show="accChannels.length > 1" class="text-xs px-2 py-0.5 rounded-full flex-shrink-0"
+                      style="background:rgba(99,102,241,0.12);color:#a5b4fc;border:1px solid rgba(99,102,241,0.25);">
+                  ▶ Main pipeline channel · KPIs below are for this channel
+                </span>
               </div>
               <div class="flex items-center gap-4 mt-1.5 flex-wrap">
                 <span class="text-xs" style="color:var(--text-3);">
@@ -973,6 +1071,94 @@
                    x-text="channelHealthScore>=80?'Excellent':channelHealthScore>=60?'Good':channelHealthScore>=40?'Growing':'Starting'"></div>
             </div>
 
+          </div>
+        </div>
+
+        <!-- ── ALL CHANNELS ─────────────────────────────────────────── -->
+        <div x-show="accChannels.length" class="mb-5">
+          <div class="flex items-center gap-3 mb-3 flex-wrap">
+            <div class="text-sm font-semibold" style="color:var(--text-1);">📺 Your channels</div>
+            <span class="text-xs px-2 py-0.5 rounded-full bg-white/5" style="color:var(--text-2);"
+                  x-text="(chOverview?.totals?.channels ?? accChannels.length) + ' connected'"></span>
+            <span x-show="chOverview?.totals" class="text-xs" style="color:var(--text-3);"
+                  x-text="'Combined: ' + (chOverview?.totals?.subscribers||0).toLocaleString() + ' subscribers · ' +
+                          (chOverview?.totals?.views||0).toLocaleString() + ' views · ' + (chOverview?.totals?.videos||0).toLocaleString() + ' videos'"></span>
+            <div class="ml-auto flex gap-2">
+              <span class="text-[11px]" style="color:var(--text-4);" x-show="chOverview?.updated_at"
+                    x-text="'updated ' + (chOverview?.updated_at||'').slice(11,16)"></span>
+              <button @click="loadChannelsOverview(true)" :disabled="chOverviewLoading" class="h-7 px-2 rounded-lg text-xs btn-ghost">
+                <span :class="chOverviewLoading ? 'spin-slow' : ''">↺</span></button>
+              <button @click="navTo('account')" class="h-7 px-3 rounded-lg text-xs btn-ghost">＋ Add / manage</button>
+            </div>
+          </div>
+          <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr));">
+            <template x-for="ch in (chOverview?.channels || [])" :key="ch.id">
+              <div class="glass rounded-2xl p-4 flex flex-col gap-3">
+                <div class="flex items-center gap-3">
+                  <template x-if="ch.live?.thumbnail"><img :src="ch.live.thumbnail" class="w-11 h-11 rounded-xl object-cover" alt=""></template>
+                  <template x-if="!ch.live?.thumbnail"><div class="w-11 h-11 rounded-xl flex items-center justify-center text-lg" style="background:rgba(99,102,241,.15);">📺</div></template>
+                  <div class="flex-1 min-w-0">
+                    <div class="text-sm font-bold truncate" style="color:var(--text-1);" x-text="ch.live?.title || ch.title"></div>
+                    <div class="flex gap-1 flex-wrap mt-0.5">
+                      <template x-for="r in ch.roles" :key="r">
+                        <span class="text-[10px] px-1.5 py-0.5 rounded"
+                              :style="r==='meditation' ? 'background:rgba(139,92,246,.15);color:#c4b5fd' : 'background:rgba(99,102,241,.15);color:#a5b4fc'"
+                              x-text="r==='meditation' ? '🧘 Meditation Studio' : '▶ Main pipeline'"></span>
+                      </template>
+                      <span x-show="!ch.roles.length" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5" style="color:var(--text-3);">not used by a pipeline</span>
+                      <span x-show="ch.live?.handle" class="text-[10px]" style="color:var(--text-4);" x-text="ch.live?.handle"></span>
+                    </div>
+                  </div>
+                  <span :style="ch.error ? 'color:#f87171' : 'color:#34d399'" class="text-xs" x-text="ch.error ? '● issue' : '● live'"></span>
+                </div>
+                <div x-show="ch.error" class="text-xs rounded-lg px-2 py-1.5" style="background:rgba(248,113,113,.08);color:#fca5a5;"
+                     x-text="ch.error"></div>
+                <div class="grid grid-cols-3 gap-2 text-center" x-show="ch.live">
+                  <div class="rounded-xl py-2" style="background:rgba(255,255,255,.03);">
+                    <div class="text-base font-bold mono" style="color:var(--text-1);" x-text="(ch.live?.subscribers||0).toLocaleString()"></div>
+                    <div class="text-[10px]" style="color:var(--text-3);">subscribers</div></div>
+                  <div class="rounded-xl py-2" style="background:rgba(255,255,255,.03);">
+                    <div class="text-base font-bold mono" style="color:var(--text-1);" x-text="(ch.live?.views||0).toLocaleString()"></div>
+                    <div class="text-[10px]" style="color:var(--text-3);">views</div></div>
+                  <div class="rounded-xl py-2" style="background:rgba(255,255,255,.03);">
+                    <div class="text-base font-bold mono" style="color:var(--text-1);" x-text="(ch.live?.videos||0).toLocaleString()"></div>
+                    <div class="text-[10px]" style="color:var(--text-3);">videos</div></div>
+                </div>
+                <template x-for="(p, role) in ch.pipelines" :key="role">
+                  <div class="flex items-center gap-2 text-xs flex-wrap" style="color:var(--text-3);">
+                    <span x-text="(role==='meditation' ? '🧘' : '▶') + ' Pipeline:'"></span>
+                    <span x-text="p.made + ' made'"></span>·
+                    <span :style="p.waiting ? 'color:#fbbf24' : ''" x-text="p.waiting + ' waiting for approval'"></span>·
+                    <span x-text="p.scheduled + ' scheduled'"></span>·
+                    <span x-text="p.uploaded + ' uploaded'"></span>
+                  </div>
+                </template>
+                <div x-show="ch.live?.recent?.length" class="space-y-1">
+                  <div class="text-[11px] font-semibold" style="color:var(--text-3);">Latest uploads</div>
+                  <template x-for="v in (ch.live?.recent || []).slice(0, 4)" :key="v.id">
+                    <a :href="'https://youtu.be/' + v.id" target="_blank" rel="noopener"
+                       class="flex items-center gap-2 text-xs rounded-lg px-2 py-1 hover:bg-white/5">
+                      <span class="truncate flex-1" style="color:var(--text-2);" x-text="v.title"></span>
+                      <span x-show="v.privacy && v.privacy !== 'public'" class="text-[10px] px-1 rounded bg-white/5" style="color:var(--text-3);"
+                            x-text="v.publish_at ? 'scheduled' : v.privacy"></span>
+                      <span class="mono" style="color:var(--text-3);" x-text="v.views.toLocaleString() + ' 👁'"></span>
+                    </a>
+                  </template>
+                </div>
+                <div x-show="ch.live && !ch.live.recent?.length" class="text-xs" style="color:var(--text-3);">No uploads yet.</div>
+                <div class="flex gap-1 flex-wrap mt-auto pt-1">
+                  <a :href="'https://www.youtube.com/channel/' + ch.id" target="_blank" rel="noopener" class="h-7 px-2 rounded-lg text-xs btn-ghost flex items-center">YouTube ↗</a>
+                  <a :href="'https://studio.youtube.com/channel/' + ch.id" target="_blank" rel="noopener" class="h-7 px-2 rounded-lg text-xs btn-ghost flex items-center">Studio ↗</a>
+                  <button @click="seoChannel = ch.id; navTo('channel_seo')" class="h-7 px-2 rounded-lg text-xs btn-ghost">🔍 SEO</button>
+                  <button @click="idChannel = ch.id; navTo('settings')" class="h-7 px-2 rounded-lg text-xs btn-ghost">🎯 Identity</button>
+                  <button x-show="ch.roles.includes('meditation')" @click="navTo('meditation')" class="h-7 px-2 rounded-lg text-xs btn-ghost">🧘 Studio</button>
+                  <button x-show="ch.roles.includes('main')" @click="navTo('pipeline')" class="h-7 px-2 rounded-lg text-xs btn-ghost">▶ Pipeline</button>
+                </div>
+              </div>
+            </template>
+            <template x-if="chOverviewLoading && !chOverview">
+              <div class="glass rounded-2xl p-4 text-xs" style="color:var(--text-3);"><span class="spin-slow">◉</span> Loading channels…</div>
+            </template>
           </div>
         </div>
 
@@ -1735,6 +1921,81 @@
           <span class="text-xs px-2.5 py-0.5 rounded-full badge-brand" x-text="videos.length + ' videos'"></span>
         </div>
 
+        <!-- channel switcher (multi-channel) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+          <span x-show="chVideosLoading" class="text-xs ml-2" style="color:var(--text-3);"><span class="spin-slow">◉</span> loading…</span>
+        </div>
+
+        <div x-show="!isMainView()" class="space-y-4">
+          <template x-if="isMedView()">
+            <div class="glass rounded-2xl p-4">
+              <div class="flex items-center gap-2 mb-3">
+                <div class="text-sm font-semibold" style="color:var(--text-1);">🧘 Made by Meditation Studio</div>
+                <span class="text-xs px-2 py-0.5 rounded-full bg-white/5" style="color:var(--text-2);" x-text="(med.videos||[]).length + ' videos'"></span>
+                <button @click="navTo('meditation')" class="ml-auto h-7 px-3 rounded-lg text-xs btn-ghost">Open Meditation Studio →</button>
+              </div>
+              <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(230px,1fr));">
+                <template x-for="v in (med.videos||[])" :key="v.slug">
+                  <div class="rounded-xl overflow-hidden" style="background:rgba(255,255,255,.03);border:1px solid var(--border);">
+                    <img x-show="v.thumbnail" :src="v.thumbnail" class="w-full aspect-video object-cover" alt="">
+                    <div class="p-2 text-xs space-y-1">
+                      <div class="font-semibold line-clamp-2" style="color:var(--text-1);" x-text="v.title"></div>
+                      <div class="flex gap-1 flex-wrap">
+                        <span class="text-[10px] px-1.5 py-0.5 rounded"
+                              :style="v.video_id ? 'background:rgba(52,211,153,.12);color:#34d399' : (v.held_reasons ? 'background:rgba(251,191,36,.12);color:#fbbf24' : 'background:rgba(255,255,255,.06);color:var(--text-3)')"
+                              x-text="v.video_id ? 'uploaded' : (v.rejected ? 'rejected' : (v.held_reasons ? 'waiting for approval' : (v.state || 'made')))"></span>
+                        <span x-show="v.minutes" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5" style="color:var(--text-3);" x-text="v.minutes + ' min'"></span>
+                        <span x-show="v.resolution" class="text-[10px] px-1.5 py-0.5 rounded bg-white/5" style="color:var(--text-3);" x-text="v.resolution"></span>
+                      </div>
+                      <div class="flex gap-1 pt-1">
+                        <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" class="h-6 px-2 rounded-lg btn-ghost flex items-center">YouTube ↗</a>
+                        <button x-show="v.video_url" @click="medPlayer = v; navTo('meditation')" class="h-6 px-2 rounded-lg btn-ghost">▶ Watch</button>
+                        <button x-show="v.has_video && !v.video_id && !v.rejected" @click="navTo('meditation'); openUploadKit(v.slug)" class="h-6 px-2 rounded-lg btn-ghost">📋 Upload</button>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+              <div x-show="!(med.videos||[]).length" class="text-xs" style="color:var(--text-3);">No meditation videos yet.</div>
+            </div>
+          </template>
+          <div class="glass rounded-2xl p-4">
+            <div class="flex items-center gap-2 mb-3">
+              <div class="text-sm font-semibold" style="color:var(--text-1);">📺 On YouTube</div>
+              <span class="text-xs px-2 py-0.5 rounded-full bg-white/5" style="color:var(--text-2);" x-text="viewVideos().length + ' latest uploads'"></span>
+              <a :href="'https://studio.youtube.com/channel/' + viewChannelId() + '/videos'" target="_blank" class="ml-auto h-7 px-3 rounded-lg text-xs btn-ghost flex items-center">YouTube Studio ↗</a>
+            </div>
+            <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(230px,1fr));">
+              <template x-for="v in viewVideos()" :key="v.id">
+                <a :href="'https://youtu.be/' + v.id" target="_blank" rel="noopener" class="rounded-xl overflow-hidden block hover:opacity-90"
+                   style="background:rgba(255,255,255,.03);border:1px solid var(--border);">
+                  <img x-show="v.thumbnail" :src="v.thumbnail" class="w-full aspect-video object-cover" alt="">
+                  <div class="p-2 text-xs space-y-1">
+                    <div class="font-semibold line-clamp-2" style="color:var(--text-1);" x-text="v.title"></div>
+                    <div class="flex gap-2" style="color:var(--text-3);">
+                      <span x-text="v.views.toLocaleString() + ' views'"></span>
+                      <span x-text="v.likes.toLocaleString() + ' 👍'"></span>
+                      <span x-show="v.privacy && v.privacy !== 'public'" x-text="v.publish_at ? 'scheduled' : v.privacy"></span>
+                      <span x-show="v.is_short">Short</span>
+                    </div>
+                  </div>
+                </a>
+              </template>
+            </div>
+            <div x-show="!viewVideos().length && !chVideosLoading" class="text-xs" style="color:var(--text-3);">No uploads on this channel yet.</div>
+          </div>
+        </div>
+
+        <div x-show="isMainView()">
+
         <!-- Search + filter bar -->
         <div class="flex flex-wrap items-center gap-3 mb-5">
           <div class="relative flex-1" style="min-width:200px; max-width:360px;">
@@ -1877,6 +2138,7 @@
           </div>
         </div>
 
+              </div><!-- /main-only -->
       </div>
 
       <!-- ══════════════════════ OPTIMIZER ══════════════════════ -->
@@ -1885,6 +2147,49 @@
           <div class="section-icon">📊</div>
           <h2>Channel Optimizer</h2>
         </div>
+
+        <!-- channel switcher (multi-channel) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+          <span x-show="chVideosLoading" class="text-xs ml-2" style="color:var(--text-3);"><span class="spin-slow">◉</span> loading…</span>
+        </div>
+
+        <div class="glass rounded-2xl p-4 mb-4">
+          <div class="flex items-center gap-2 mb-1 flex-wrap">
+            <div class="text-sm font-semibold" style="color:var(--text-1);">🩺 Video SEO check</div>
+            <span class="text-xs" style="color:var(--text-3);" x-text="'— ' + (accChannels.find(c => c.id === viewChannelId())?.title || 'channel') + ', ' + viewVideos().length + ' latest uploads'"></span>
+            <span x-show="viewVideos().length" class="text-xs px-2 py-0.5 rounded-full"
+                  :style="seoAvg() >= 85 ? 'background:rgba(52,211,153,.12);color:#34d399' : (seoAvg() >= 65 ? 'background:rgba(251,191,36,.12);color:#fbbf24' : 'background:rgba(248,113,113,.12);color:#f87171')"
+                  x-text="'average ' + seoAvg() + '/100'"></span>
+            <button @click="seoChannel = viewChannelId(); navTo('channel_seo')" class="ml-auto h-7 px-3 rounded-lg text-xs btn-ghost">🔍 Channel SEO →</button>
+          </div>
+          <div class="text-[11px] mb-3" style="color:var(--text-4);">Checks title length, description, tags, hashtags and chapters of each video. Fix them in YouTube Studio (✎ opens the video).</div>
+          <div class="space-y-1.5 max-h-[520px] overflow-auto">
+            <template x-for="v in [...viewVideos()].sort((a, b) => a.seo.score - b.seo.score)" :key="v.id">
+              <div class="flex items-start gap-3 rounded-xl px-3 py-2" style="background:rgba(255,255,255,.03);">
+                <div class="w-10 text-center font-bold mono text-sm flex-shrink-0"
+                     :style="v.seo.score >= 85 ? 'color:#34d399' : (v.seo.score >= 65 ? 'color:#fbbf24' : 'color:#f87171')" x-text="v.seo.score"></div>
+                <div class="flex-1 min-w-0 text-xs">
+                  <div class="font-semibold truncate" style="color:var(--text-1);" x-text="v.title"></div>
+                  <div style="color:var(--text-3);" x-text="v.views.toLocaleString() + ' views · ' + (v.published||'').slice(0,10)"></div>
+                  <div x-show="v.seo.issues.length" class="mt-0.5" style="color:#fbbf24;" x-text="v.seo.issues.join(' · ')"></div>
+                  <div x-show="!v.seo.issues.length" class="mt-0.5" style="color:#34d399;">✓ Metadata looks good</div>
+                </div>
+                <a :href="'https://studio.youtube.com/video/' + v.id + '/edit'" target="_blank" rel="noopener" class="h-7 px-2 rounded-lg text-xs btn-ghost flex items-center flex-shrink-0">✎ Studio</a>
+              </div>
+            </template>
+            <div x-show="!viewVideos().length && !chVideosLoading" class="text-xs" style="color:var(--text-3);">No uploads on this channel yet.</div>
+          </div>
+        </div>
+
+        <div x-show="isMainView()">
 
         <div class="optimizer-card rounded-2xl overflow-hidden">
           <div class="optimizer-header flex items-center gap-3">
@@ -1994,6 +2299,7 @@
             </div>
           </template>
         </div>
+              </div><!-- /main-only -->
       </div>
 
       <!-- ══════════════════════ ANALYTICS ══════════════════════ -->
@@ -2016,12 +2322,31 @@
               <span :class="perVideoLoading ? 'spin' : ''">📊</span>
               <span class="hidden sm:inline">Per-Video</span>
             </button>
-            <button @click="fetchAnalytics()" :disabled="analyticsLoading"
+            <button @click="loadChannelAnalytics(true)" :disabled="analyticsLoading"
                     class="h-8 px-3 rounded-lg text-xs btn-ghost flex items-center gap-1.5"
                     :class="analyticsLoading ? 'opacity-50 cursor-wait' : ''">
               <span :class="analyticsLoading ? 'spin' : ''">&#8635;</span>
             </button>
           </div>
+        </div>
+
+        <!-- channel switcher (multi-channel) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+          <span x-show="chVideosLoading" class="text-xs ml-2" style="color:var(--text-3);"><span class="spin-slow">◉</span> loading…</span>
+        </div>
+
+        <div x-show="anv && anv.connected !== false && anv.analytics_note" class="rounded-2xl p-3 mb-4 text-xs"
+             style="background:rgba(251,191,36,.06);border:1px solid rgba(251,191,36,.25);color:var(--text-2);">
+          ℹ️ <span x-text="anv?.analytics_note"></span>
+          <button class="underline ml-1" style="color:#a78bfa;" @click="navTo('account')">Account page →</button>
         </div>
 
         <!-- Analytics tabs -->
@@ -2049,17 +2374,17 @@
         </div>
 
         <!-- Not connected notice (shown in all tabs) -->
-        <template x-if="!analytics || analytics.connected === false">
+        <template x-if="!anv || anv.connected === false">
           <div class="glass rounded-2xl p-8 text-center">
             <div class="text-3xl mb-3">📈</div>
             <div class="text-sm font-medium mb-1" style="color: var(--text-2);">Analytics not available</div>
-            <div class="text-xs mb-4" style="color: var(--text-3);" x-text="analytics?.reason || 'Connect YouTube to see channel analytics'"></div>
+            <div class="text-xs mb-4" style="color: var(--text-3);" x-text="anv?.reason || 'Connect YouTube to see channel anv'"></div>
             <button @click="navTo('account')" class="btn-primary h-9 px-5 rounded-xl text-sm">Connect YouTube →</button>
           </div>
         </template>
 
         <!-- ── OVERVIEW TAB ── -->
-        <div x-show="analyticsTab==='overview' && analytics && analytics.connected !== false">
+        <div x-show="analyticsTab==='overview' && anv && anv.connected !== false">
           <div class="space-y-6">
 
             <!-- 5 metric cards -->
@@ -2067,32 +2392,32 @@
               <div class="glass rounded-2xl p-4 stat-accent stat-accent-sky card-hover">
                 <div class="text-xs mb-1" style="color: var(--text-3);">Total Views</div>
                 <div class="font-bold mono text-2xl mb-0.5" style="color: var(--text-1);"
-                     x-text="analytics?.summary?.total_views?.toLocaleString() || '—'"></div>
+                     x-text="anv?.summary?.total_views?.toLocaleString() || '—'"></div>
                 <div class="text-xs" style="color: var(--text-4);">last 28 days</div>
               </div>
               <div class="glass rounded-2xl p-4 stat-accent stat-accent-emerald card-hover">
                 <div class="text-xs mb-1" style="color: var(--text-3);">Watch Hours</div>
                 <div class="font-bold mono text-2xl mb-0.5" style="color: var(--text-1);"
-                     x-text="analytics?.summary?.watch_hours != null ? analytics.summary.watch_hours.toLocaleString() + 'h' : '—'"></div>
+                     x-text="anv?.summary?.watch_hours != null ? anv.summary.watch_hours.toLocaleString() + 'h' : '—'"></div>
                 <div class="text-xs" style="color: var(--text-4);">last 28 days</div>
               </div>
               <div class="glass rounded-2xl p-4 stat-accent stat-accent-amber card-hover">
                 <div class="text-xs mb-1" style="color: var(--text-3);">Subscribers</div>
                 <div class="font-bold mono text-2xl mb-0.5" style="color: var(--text-1);"
-                     x-text="analytics?.summary?.subscribers?.toLocaleString() || '—'"></div>
+                     x-text="anv?.summary?.subscribers?.toLocaleString() || '—'"></div>
                 <div class="text-xs" style="color: var(--text-4);">total</div>
               </div>
               <div class="glass rounded-2xl p-4 stat-accent stat-accent-rose card-hover">
                 <div class="text-xs mb-1" style="color: var(--text-3);">Est. Revenue</div>
                 <div class="font-bold mono text-2xl mb-0.5" style="color: var(--text-1);"
-                     x-text="analytics?.summary?.estimated_revenue != null ? '$' + analytics.summary.estimated_revenue.toFixed(2) : '—'"></div>
+                     x-text="anv?.summary?.estimated_revenue != null ? '$' + anv.summary.estimated_revenue.toFixed(2) : '—'"></div>
                 <div class="text-xs" style="color: var(--text-4);">last 28 days</div>
               </div>
               <div class="glass rounded-2xl p-4 stat-accent stat-accent-indigo card-hover">
                 <div class="text-xs mb-1" style="color: var(--text-3);">CTR</div>
                 <div class="font-bold mono text-2xl mb-0.5" style="color: var(--text-1);"
-                     x-text="analytics?.summary?.ctr != null ? analytics.summary.ctr.toFixed(1) + '%' : '—'"></div>
-                <div class="text-xs" style="color: var(--text-4);">avg view duration: <span x-text="analytics?.summary?.avg_view_duration || '—'"></span></div>
+                     x-text="anv?.summary?.ctr != null ? anv.summary.ctr.toFixed(1) + '%' : '—'"></div>
+                <div class="text-xs" style="color: var(--text-4);">avg view duration: <span x-text="anv?.summary?.avg_view_duration || '—'"></span></div>
               </div>
             </div>
 
@@ -2174,7 +2499,7 @@
         </div>
 
         <!-- ── PER VIDEO TAB ── -->
-        <div x-show="analyticsTab==='videos' && analytics && analytics.connected !== false">
+        <div x-show="analyticsTab==='videos' && anv && anv.connected !== false">
           <template x-if="perVideoData.length === 0">
             <div class="glass rounded-2xl p-8 text-center">
               <div class="text-3xl mb-3">📊</div>
@@ -2282,11 +2607,11 @@
         </div>
 
         <!-- ── GROWTH & YPP TAB ── -->
-        <div x-show="analyticsTab==='growth' && analytics && analytics.connected !== false">
+        <div x-show="analyticsTab==='growth' && anv && anv.connected !== false">
           <div class="space-y-5">
 
             <!-- YPP eligibility banner -->
-            <template x-if="analytics?.ypp?.eligible">
+            <template x-if="anv?.ypp?.eligible">
               <div class="glass rounded-2xl p-5 flex items-center gap-4"
                    style="border: 1px solid rgba(16,185,129,0.3); background: rgba(16,185,129,0.06);">
                 <span class="text-3xl">🏆</span>
@@ -2308,26 +2633,26 @@
                 </div>
                 <div class="text-right">
                   <div class="text-2xl font-bold mono" style="color: var(--text-1);"
-                       x-text="analytics?.ypp?.watch_hours?.toLocaleString() || '0'"></div>
+                       x-text="anv?.ypp?.watch_hours?.toLocaleString() || '0'"></div>
                   <div class="text-xs" style="color: var(--text-3);">of 4,000 hours</div>
                 </div>
               </div>
               <div class="w-full h-4 rounded-full overflow-hidden" style="background: rgba(255,255,255,0.07);">
                 <div class="h-full rounded-full transition-all duration-1000 relative"
                      style="background: linear-gradient(90deg, #10b981, #34d399);"
-                     :style="'width:' + Math.min(100, analytics?.ypp?.watch_hours_pct || 0) + '%'">
+                     :style="'width:' + Math.min(100, anv?.ypp?.watch_hours_pct || 0) + '%'">
                   <div class="absolute inset-0 flex items-center justify-end pr-2">
                     <span class="text-xs font-bold text-white"
-                          x-show="(analytics?.ypp?.watch_hours_pct || 0) > 10"
-                          x-text="(analytics?.ypp?.watch_hours_pct || 0).toFixed(1) + '%'"></span>
+                          x-show="(anv?.ypp?.watch_hours_pct || 0) > 10"
+                          x-text="(anv?.ypp?.watch_hours_pct || 0).toFixed(1) + '%'"></span>
                   </div>
                 </div>
               </div>
-              <template x-if="(analytics?.ypp?.watch_hours_pct || 0) < 100">
+              <template x-if="(anv?.ypp?.watch_hours_pct || 0) < 100">
                 <div class="mt-3 text-xs" style="color: var(--text-4);">
-                  <span x-text="Math.max(0, 4000 - (analytics?.ypp?.watch_hours || 0)).toLocaleString()"></span> hours remaining
-                  <template x-if="(analytics?.summary?.watch_hours || 0) > 0">
-                    <span> · Est. <span x-text="Math.ceil((4000 - (analytics?.ypp?.watch_hours||0)) / Math.max(analytics?.summary?.watch_hours||1, 0.1) * 28)"></span> days at current rate</span>
+                  <span x-text="Math.max(0, 4000 - (anv?.ypp?.watch_hours || 0)).toLocaleString()"></span> hours remaining
+                  <template x-if="(anv?.summary?.watch_hours || 0) > 0">
+                    <span> · Est. <span x-text="Math.ceil((4000 - (anv?.ypp?.watch_hours||0)) / Math.max(anv?.summary?.watch_hours||1, 0.1) * 28)"></span> days at current rate</span>
                   </template>
                 </div>
               </template>
@@ -2342,24 +2667,24 @@
                 </div>
                 <div class="text-right">
                   <div class="text-2xl font-bold mono" style="color: var(--text-1);"
-                       x-text="(analytics?.ypp?.subscribers || 0).toLocaleString()"></div>
+                       x-text="(anv?.ypp?.subscribers || 0).toLocaleString()"></div>
                   <div class="text-xs" style="color: var(--text-3);">of 1,000 subscribers</div>
                 </div>
               </div>
               <div class="w-full h-4 rounded-full overflow-hidden" style="background: rgba(255,255,255,0.07);">
                 <div class="h-full rounded-full transition-all duration-1000 relative"
                      style="background: linear-gradient(90deg, #818cf8, #c084fc);"
-                     :style="'width:' + Math.min(100, analytics?.ypp?.subscribers_pct || 0) + '%'">
+                     :style="'width:' + Math.min(100, anv?.ypp?.subscribers_pct || 0) + '%'">
                   <div class="absolute inset-0 flex items-center justify-end pr-2">
                     <span class="text-xs font-bold text-white"
-                          x-show="(analytics?.ypp?.subscribers_pct || 0) > 10"
-                          x-text="(analytics?.ypp?.subscribers_pct || 0).toFixed(1) + '%'"></span>
+                          x-show="(anv?.ypp?.subscribers_pct || 0) > 10"
+                          x-text="(anv?.ypp?.subscribers_pct || 0).toFixed(1) + '%'"></span>
                   </div>
                 </div>
               </div>
               <div class="mt-3 text-xs" style="color: var(--text-4);"
-                   x-show="(analytics?.ypp?.subscribers_pct || 0) < 100">
-                <span x-text="Math.max(0, 1000 - (analytics?.ypp?.subscribers || 0)).toLocaleString()"></span> subscribers remaining
+                   x-show="(anv?.ypp?.subscribers_pct || 0) < 100">
+                <span x-text="Math.max(0, 1000 - (anv?.ypp?.subscribers || 0)).toLocaleString()"></span> subscribers remaining
               </div>
             </div>
 
@@ -2390,7 +2715,7 @@
         </div>
 
         <!-- ── AUTO-REPLY TAB ── -->
-        <div x-show="analyticsTab==='autoreply' && analytics && analytics.connected !== false">
+        <div x-show="analyticsTab==='autoreply' && anv && anv.connected !== false">
           <div class="space-y-5">
 
             <!-- Auto-reply controls -->
@@ -2477,6 +2802,39 @@
           <span class="text-xs px-2.5 py-0.5 rounded-full badge-brand"
                 x-text="shortsCount + ' generated'"></span>
         </div>
+
+        <!-- channel switcher (multi-channel) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+          <span x-show="chVideosLoading" class="text-xs ml-2" style="color:var(--text-3);"><span class="spin-slow">◉</span> loading…</span>
+        </div>
+
+        <div x-show="!isMainView()" class="glass rounded-2xl p-4 space-y-3">
+          <div class="text-xs" style="color:var(--text-3);">
+            Shorts are generated from main-pipeline videos. Here are the Shorts already on
+            <b x-text="accChannels.find(c => c.id === viewChannelId())?.title"></b>.
+          </div>
+          <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr));">
+            <template x-for="v in viewVideos().filter(x => x.is_short)" :key="v.id">
+              <a :href="'https://youtube.com/shorts/' + v.id" target="_blank" rel="noopener" class="rounded-xl overflow-hidden block"
+                 style="background:rgba(255,255,255,.03);border:1px solid var(--border);">
+                <img x-show="v.thumbnail" :src="v.thumbnail" class="w-full aspect-video object-cover" alt="">
+                <div class="p-2 text-xs"><div class="line-clamp-2" style="color:var(--text-1);" x-text="v.title"></div>
+                  <div style="color:var(--text-3);" x-text="v.views.toLocaleString() + ' views'"></div></div>
+              </a>
+            </template>
+          </div>
+          <div x-show="!viewVideos().filter(x => x.is_short).length && !chVideosLoading" class="text-xs" style="color:var(--text-3);">No Shorts on this channel yet.</div>
+        </div>
+
+        <div x-show="isMainView()">
 
         <!-- Summary row -->
         <div class="grid gap-4 mb-6" style="grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));">
@@ -2614,6 +2972,7 @@
             to your bot to generate a Short remotely.
           </div>
         </div>
+              </div><!-- /main-only -->
       </div>
 
       <!-- ══════════════════════ SCHEDULE ══════════════════════ -->
@@ -2623,10 +2982,37 @@
           <h2>Auto-Schedule</h2>
         </div>
 
+        <div class="glass rounded-2xl p-6 max-w-lg mb-4">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <div class="text-sm font-semibold" style="color: var(--text-1);">🧘 Meditation daily schedule</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-3);"
+                   x-text="'Makes 1 meditation video a day and uploads it to ' + (accChannels.find(c => c.id === accAssign.meditation)?.title || '(no channel assigned)')"></div>
+            </div>
+            <button @click="medSched.enabled = !medSched.enabled" role="switch"
+                    class="relative w-11 h-6 rounded-full transition flex-shrink-0"
+                    :style="medSched.enabled ? 'background:#10b981' : 'background:rgba(255,255,255,0.15)'">
+              <span class="absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all" :style="medSched.enabled ? 'left:22px' : 'left:2px'"></span>
+            </button>
+          </div>
+          <div class="flex items-center gap-3 mb-4 text-xs">
+            <label style="color: var(--text-3);">Start time</label>
+            <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
+            <label style="color: var(--text-3);">Length</label>
+            <span class="font-semibold" style="color: var(--text-1);" x-text="(medSet.target_minutes || 60) + ' min'"></span>
+            <span style="color: var(--text-4);">(change in Meditation Studio)</span>
+          </div>
+          <div class="text-[11px] mb-3" style="color: var(--text-4);">The PC and the dashboard must be on at that time. Until the YouTube API audit passes, automatic uploads arrive as private videos.</div>
+          <button @click="saveMedSchedule()" class="h-9 px-5 rounded-xl text-xs font-semibold btn-primary">Save meditation schedule</button>
+          <span class="text-xs ml-2" style="color:#34d399;" x-text="medSchedMsg"></span>
+        </div>
+
         <div class="glass rounded-2xl p-6 max-w-lg">
           <div class="flex items-center justify-between mb-6">
             <div>
-              <div class="text-sm font-semibold" style="color: var(--text-1);">Daily Pipeline Schedule</div>
+              <div class="text-sm font-semibold" style="color: var(--text-1);">▶ Main pipeline daily schedule</div>
+              <div class="text-xs mt-0.5" style="color: var(--text-3);"
+                   x-text="'Uploads to ' + (accChannels.find(c => c.id === accAssign.main)?.title || '(no channel assigned)')"></div>
               <div class="text-xs mt-0.5" style="color: var(--text-3);">Automatically run the pipeline every day</div>
             </div>
             <div class="toggle-track" :class="scheduleEnabled ? 'on' : ''" @click="scheduleEnabled = !scheduleEnabled">
@@ -2709,61 +3095,74 @@
 
         <div class="grid gap-4 max-w-2xl">
 
-          <!-- YouTube connection -->
+          <!-- YouTube channels (multi-account) -->
           <div class="glass rounded-2xl p-6">
             <div class="flex items-start gap-4">
               <div class="w-10 h-10 rounded-xl flex items-center justify-center text-xl flex-shrink-0"
                    style="background: rgba(239,68,68,0.1);">▶</div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 mb-1">
-                  <div class="text-sm font-semibold" style="color: var(--text-1);">YouTube</div>
-                  <span class="text-xs px-2 py-0.5 rounded-full font-medium"
-                        :class="tokenOk ? 'bg-emerald-400/10 text-emerald-400' : 'bg-red-400/10 text-red-400'"
-                        x-text="tokenOk ? '✓ Connected' : '✗ Not connected'"></span>
+                  <div class="text-sm font-semibold" style="color: var(--text-1);">YouTube channels</div>
+                  <span class="text-xs px-2 py-0.5 rounded-full font-medium bg-white/5" style="color: var(--text-2);"
+                        x-text="accChannels.length + ' connected'"></span>
+                  <button @click="loadAccChannels()" class="ml-auto text-xs btn-ghost h-7 px-2 rounded-lg">↺</button>
+                </div>
+                <div class="text-xs mb-3" style="color: var(--text-3);">
+                  Connect as many channels as you like. Choose which channel each pipeline uploads to — you can switch any time
+                  without logging in again.
+                </div>
+                <div x-show="!secretsOk" class="text-xs mb-3" style="color:#fbbf24;">
+                  First upload client_secrets.json in Meditation → Setup step 2.
                 </div>
 
-                <!-- Channel info -->
-                <template x-if="channel">
-                  <div class="flex items-center gap-2 mb-3">
-                    <template x-if="channel.thumbnail">
-                      <img :src="channel.thumbnail" class="w-8 h-8 rounded-full" style="border: 1px solid var(--border);" alt="">
-                    </template>
-                    <div>
-                      <div class="text-xs font-medium" style="color: var(--text-2);" x-text="channel.title"></div>
-                      <div class="text-xs" style="color: var(--text-3);">
-                        <span x-text="channel.subscriberCount ? parseInt(channel.subscriberCount).toLocaleString() + ' subscribers' : ''"></span>
+                <div class="space-y-2 mb-3">
+                  <template x-for="ch in accChannels" :key="ch.id">
+                    <div class="rounded-xl p-3" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border);">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span :style="ch.connected ? 'color:#34d399' : 'color:#f87171'" x-text="ch.connected ? '●' : '○'"></span>
+                        <span class="text-sm font-semibold" style="color: var(--text-1);" x-text="ch.title"></span>
+                        <span class="text-[10px] mono" style="color: var(--text-4);" x-text="ch.id"></span>
+                        <span class="text-[10px] px-1.5 py-0.5 rounded"
+                              :style="ch.full_access ? 'background:rgba(52,211,153,.12);color:#34d399' : 'background:rgba(255,255,255,.06);color:var(--text-3)'"
+                              :title="ch.full_access ? 'Uploads, SEO, Analytics and Drive backups' : 'Uploads and Channel SEO (no Analytics / Drive)'"
+                              x-text="ch.full_access ? 'full access' : 'YouTube access'"></span>
+                      </div>
+                      <div class="flex items-center gap-2 flex-wrap mt-2">
+                        <span class="text-xs" style="color: var(--text-3);">Uploads from:</span>
+                        <template x-for="role in [['main','▶ Main pipeline'],['meditation','🧘 Meditation']]" :key="role[0]">
+                          <button @click="toggleChannelRole(ch, role[0])" :disabled="accBusy"
+                                  class="h-7 px-3 rounded-lg text-xs"
+                                  :class="(ch.roles||[]).includes(role[0]) ? 'btn-primary' : 'btn-ghost'"
+                                  x-text="((ch.roles||[]).includes(role[0]) ? '✓ ' : '') + role[1]"></button>
+                        </template>
+                        <div class="ml-auto flex gap-1">
+                          <button @click="seoChannel = ch.id; navTo('channel_seo')" class="h-7 px-2 rounded-lg text-xs btn-ghost">🔍 SEO</button>
+                          <button @click="idChannel = ch.id; navTo('settings')" class="h-7 px-2 rounded-lg text-xs btn-ghost">🎯 Identity</button>
+                          <button @click="disconnectChannel(ch)" :disabled="accBusy" class="h-7 px-2 rounded-lg text-xs btn-ghost" style="color:#f87171;">Disconnect</button>
+                        </div>
+                      </div>
+                      <div x-show="(ch.roles||[]).includes('main') && !ch.full_access" class="text-[11px] mt-2" style="color:#fbbf24;">
+                        Main pipeline uploads work. For YouTube Analytics stats, reconnect this channel with
+                        <button class="underline" @click="addChannel('main', true)">full access</button>.
                       </div>
                     </div>
-                  </div>
-                </template>
-
-                <div class="text-xs mb-4" style="color: var(--text-3);">
-                  <template x-if="!secretsOk">
-                    <span>client_secrets.json not found. Add it to connect YouTube OAuth.</span>
                   </template>
-                  <template x-if="secretsOk && !tokenOk">
-                    <span>OAuth credentials ready. Click Connect to authorize.</span>
-                  </template>
-                  <template x-if="tokenOk">
-                    <span>YouTube OAuth active. Uploads and analytics are enabled.</span>
-                  </template>
+                  <div x-show="!accChannels.length" class="text-xs py-2" style="color: var(--text-3);">No channels connected yet.</div>
                 </div>
 
-                <div class="flex flex-wrap gap-2">
-                  <template x-if="!tokenOk && secretsOk">
-                    <button @click="connectYouTube()" :disabled="oauthInProgress"
-                            class="h-9 px-4 rounded-xl text-xs font-semibold btn-primary"
-                            :class="oauthInProgress ? 'opacity-60 cursor-wait' : ''">
-                      <span x-text="oauthInProgress ? '🔑 Connecting…' : '🔑 Connect YouTube'"></span>
-                    </button>
-                  </template>
-                  <template x-if="tokenOk">
-                    <button @click="reAuth()" :disabled="oauthInProgress"
-                            class="h-9 px-4 rounded-xl text-xs btn-ghost"
-                            :class="oauthInProgress ? 'opacity-60 cursor-wait' : ''">
-                      <span x-text="oauthInProgress ? 'Reconnecting…' : '↺ Re-authorize'"></span>
-                    </button>
-                  </template>
+                <div class="flex flex-wrap gap-2 items-center">
+                  <button @click="addChannel(null, false)" :disabled="accBusy || !secretsOk"
+                          class="h-9 px-4 rounded-xl text-xs font-semibold btn-primary">＋ Connect a channel</button>
+                  <button @click="addChannel(null, true)" :disabled="accBusy || !secretsOk"
+                          class="h-9 px-4 rounded-xl text-xs btn-ghost"
+                          title="Also asks for YouTube Analytics (needed by the main pipeline's stats)">
+                    ＋ Connect with full access</button>
+                  <span class="text-xs" style="color: var(--text-3);" x-show="accBusy">A Google login opened in your browser — pick the channel there…</span>
+                </div>
+                <div x-show="accMsg" class="text-xs mt-2" :style="accMsgOk ? 'color:#34d399' : 'color:#f87171'" x-text="accMsg"></div>
+                <div class="text-[11px] mt-2" style="color: var(--text-4);">
+                  Google always asks which account to use: to add a <b>different</b> channel, choose the other Google
+                  account or the brand channel there. Drive backups and Sheets sync use their own login (card below).
                 </div>
               </div>
             </div>
@@ -2830,14 +3229,27 @@
               <div class="w-10 h-10 rounded-xl flex items-center justify-center text-xl flex-shrink-0"
                    style="background: rgba(99,102,241,0.1);">☁</div>
               <div class="flex-1 min-w-0">
-                <div class="text-sm font-semibold mb-1" style="color: var(--text-1);">Google Drive</div>
-                <div class="text-xs mb-4" style="color: var(--text-3);">
-                  Back up video files to Google Drive. Uses the same YouTube OAuth token.
+                <div class="flex items-center gap-2 mb-1">
+                  <div class="text-sm font-semibold" style="color: var(--text-1);">Google Drive &amp; Sheets</div>
+                  <span class="text-xs px-2 py-0.5 rounded-full font-medium"
+                        :class="gwStatus.connected ? 'bg-emerald-400/10 text-emerald-400' : 'bg-amber-400/10 text-amber-400'"
+                        x-text="gwStatus.connected ? '✓ Connected' : '⚠ Not connected'"></span>
                 </div>
-                <button @click="driveBackupAll()"
-                        class="h-9 px-4 rounded-xl text-xs btn-ghost flex items-center gap-1.5">
-                  ☁ Backup All to Drive
-                </button>
+                <div class="text-xs mb-4" style="color: var(--text-3);">
+                  Back up video files to Drive and sync stats to a Google Sheet. This uses its own Google login,
+                  separate from your YouTube channels (Google doesn't allow both in one login for this app).
+                </div>
+                <div class="flex flex-wrap gap-2">
+                  <button @click="connectWorkspace()" :disabled="gwBusy || !secretsOk"
+                          class="h-9 px-4 rounded-xl text-xs flex items-center gap-1.5"
+                          :class="gwStatus.connected ? 'btn-ghost' : 'btn-primary'"
+                          x-text="gwBusy ? 'Waiting for Google login…' : (gwStatus.connected ? '↺ Reconnect Drive & Sheets' : '🔑 Connect Drive & Sheets')"></button>
+                  <button @click="driveBackupAll()" :disabled="!gwStatus.connected"
+                          class="h-9 px-4 rounded-xl text-xs btn-ghost flex items-center gap-1.5">
+                    ☁ Backup All to Drive
+                  </button>
+                </div>
+                <div x-show="gwMsg" class="text-xs mt-2" :style="gwStatus.connected ? 'color:#34d399' : 'color:#f87171'" x-text="gwMsg"></div>
               </div>
             </div>
           </div>
@@ -3829,13 +4241,25 @@
             <p class="text-xs mt-0.5" style="color:var(--text-3);">
               Reads your live YouTube channel → AI analyzes → generates + applies full SEO optimization
             </p>
+            <div class="flex gap-2 mt-2 flex-wrap">
+              <template x-for="ch in seoChannels" :key="ch.id">
+                <button @click="switchSeoChannel(ch.id)" class="h-7 px-3 rounded-lg text-xs flex items-center gap-1.5"
+                        :class="seoChannel===ch.id ? 'btn-primary' : 'btn-ghost'">
+                  <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+                  <span x-text="ch.title"></span>
+                  <span class="text-[10px]" style="opacity:.75" x-show="(ch.roles||[]).length"
+                        x-text="'(' + (ch.roles||[]).map(r => r === 'main' ? 'main' : 'meditation').join(', ') + ')'"></span>
+                  <span :style="ch.connected ? 'color:#34d399' : 'color:#f87171'" x-text="ch.connected ? '●' : '○'"></span>
+                </button>
+              </template>
+            </div>
           </div>
           <div class="ml-auto flex gap-2">
             <button @click="loadChannelSeo()" :disabled="seoFetching"
                     class="h-8 px-3 rounded-xl text-xs btn-ghost flex items-center gap-1.5">
               <span :class="seoFetching?'spin-slow':''">↺</span> Refresh
             </button>
-            <button @click="runFullSeoOptimize()" :disabled="seoFetching||seoAnalyzing||seoGenerating||!tokenOk"
+            <button @click="runFullSeoOptimize()" :disabled="seoFetching||seoAnalyzing||seoGenerating||!seoConnected()"
                     class="h-8 px-4 rounded-xl text-xs flex items-center gap-1.5 font-semibold"
                     style="background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;border:none;cursor:pointer;">
               <span x-show="!seoFetching&&!seoAnalyzing&&!seoGenerating">✨ Analyze &amp; Optimize</span>
@@ -3847,15 +4271,15 @@
         </div>
 
         <!-- Not connected warning -->
-        <div x-show="!tokenOk" class="glass rounded-2xl p-5 mb-4 text-center">
+        <div x-show="!seoConnected()" class="glass rounded-2xl p-5 mb-4 text-center">
           <div class="text-2xl mb-2">🔗</div>
-          <div class="text-sm font-semibold mb-1" style="color:var(--text-1);">YouTube Not Connected</div>
-          <div class="text-xs mb-3" style="color:var(--text-3);">Connect your YouTube account to read and optimize your channel SEO.</div>
-          <button @click="navTo('account')" class="btn-primary h-9 px-5 rounded-xl text-sm">Connect YouTube →</button>
+          <div class="text-sm font-semibold mb-1" style="color:var(--text-1);">No connected channel selected</div>
+          <div class="text-xs mb-3" style="color:var(--text-3);">Connect a YouTube channel on the Account page, then pick it above.</div>
+          <button @click="navTo('account')" class="btn-primary h-9 px-5 rounded-xl text-sm">Connect a channel →</button>
         </div>
 
         <!-- Error banner -->
-        <div x-show="tokenOk && seoCurrentError" x-transition
+        <div x-show="seoConnected() && seoCurrentError" x-transition
              class="flex items-start gap-3 rounded-2xl p-4 mb-4"
              style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.25);">
           <span style="color:#ef4444;font-size:1.1rem;flex-shrink:0;">⚠</span>
@@ -3872,7 +4296,7 @@
         </div>
 
         <!-- ── STEP PROGRESS BAR ── -->
-        <div x-show="tokenOk" class="glass rounded-2xl p-4 mb-4">
+        <div x-show="seoConnected()" class="glass rounded-2xl p-4 mb-4">
           <div class="flex items-center gap-0">
             <!-- Step 1 -->
             <div class="flex items-center gap-2 flex-1">
@@ -3941,7 +4365,7 @@
         </div>
 
         <!-- ── BEFORE / AFTER COMPARISON ── -->
-        <div x-show="tokenOk" class="grid gap-4 mb-4" style="grid-template-columns:1fr 1fr;">
+        <div x-show="seoConnected()" class="grid gap-4 mb-4" style="grid-template-columns:1fr 1fr;">
 
           <!-- BEFORE — Current channel state -->
           <div class="space-y-3">
@@ -4174,7 +4598,7 @@
 
             <!-- Apply button -->
             <div x-show="seoDesc">
-              <button @click="applyChannelSeo()" :disabled="seoApplying || !tokenOk"
+              <button @click="applyChannelSeo()" :disabled="seoApplying || !seoConnected()"
                       class="w-full h-11 rounded-2xl font-bold text-sm flex items-center justify-center gap-2"
                       style="background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none;cursor:pointer;">
                 <span x-show="!seoApplying">🚀 Apply to YouTube Channel</span>
@@ -4189,7 +4613,7 @@
                 <span x-show="seoApplyResult?.ok">✅ Channel SEO is now LIVE on YouTube! Description + keywords updated.</span>
                 <span x-show="!seoApplyResult?.ok" x-text="'❌ '+seoApplyResult?.error"></span>
               </div>
-              <button x-show="seoData?.history?.length" @click="revertChannelSeo()" :disabled="seoApplying || !tokenOk"
+              <button x-show="seoData?.history?.length" @click="revertChannelSeo()" :disabled="seoApplying || !seoConnected()"
                       class="mt-2 text-xs btn-ghost h-7 px-3 rounded-lg">
                 ↩️ Undo last apply (restore the previous description + keywords)
               </button>
@@ -4266,110 +4690,577 @@
 
       </div><!-- /channel_seo section -->
 
-      <!-- ── Meditation channel ───────────────────────────────────────────── -->
-      <div x-show="activeSection==='meditation'" class="slide-in">
+      <!-- ── Meditation studio ─────────────────────────────────────────────── -->
+        <!-- manual upload kit -->
+      <div x-show="uploadKit" x-transition.opacity @keydown.escape.window="uploadKit=null"
+           style="position:fixed;inset:0;z-index:85;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:24px;"
+           @click.self="uploadKit=null">
+        <div class="glass rounded-2xl p-5 text-xs space-y-3" style="width:min(760px,100%);max-height:92vh;overflow:auto;">
+          <template x-if="uploadKit">
+            <div class="space-y-3">
+              <div class="flex items-center gap-2">
+                <div class="text-base font-semibold flex-1" style="color:var(--text-1);">📋 Upload manually to <span x-text="uploadKit.channel || 'your channel'"></span></div>
+                <button @click="uploadKit=null" class="h-8 px-3 rounded-xl btn-ghost">✕</button>
+              </div>
+              <ol class="list-decimal ml-5 space-y-1" style="color:var(--text-2);">
+                <li><button class="underline" style="color:#a78bfa;" @click="openKitFolder()">Open the video folder</button>
+                    — the file is <span class="mono">video.mp4</span> (<span x-text="uploadKit.size_gb"></span> GB).</li>
+                <li><a :href="uploadKit.upload_url" target="_blank" rel="noopener" class="underline" style="color:#a78bfa;">Open YouTube Studio upload ↗</a>
+                    — check the top-right avatar shows <b x-text="uploadKit.channel"></b>, then drop <span class="mono">video.mp4</span> in.</li>
+                <li>Copy the title, description and tags below into Studio. Thumbnail: upload
+                    <a :href="uploadKit.thumbnail_url" download="thumbnail.jpg" class="underline" style="color:#a78bfa;">thumbnail.jpg</a>.
+                    Category: <b x-text="uploadKit.category"></b>; audience: "No, it's not made for kids".</li>
+                <li>Publish, then paste the video link at the bottom so the dashboard knows it's uploaded.</li>
+              </ol>
+              <template x-for="f in [['Title','title'],['Description','description'],['Tags','tags']]" :key="f[1]">
+                <div>
+                  <div class="flex items-center gap-2 mb-1">
+                    <span class="font-semibold" style="color:var(--text-1);" x-text="f[0]"></span>
+                    <span style="color:var(--text-4);" x-text="(uploadKit[f[1]]||'').length + ' chars'"></span>
+                    <button class="ml-auto h-6 px-2 rounded-lg btn-ghost" @click="copyKit(f[1])"
+                            x-text="kitCopied===f[1] ? '✓ Copied' : '📋 Copy'"></button>
+                  </div>
+                  <textarea readonly class="input-field w-full mono" :rows="f[1]==='description' ? 8 : 2"
+                            style="font-size:11px;line-height:1.45;" :value="uploadKit[f[1]]"></textarea>
+                </div>
+              </template>
+              <div class="flex gap-2 items-center pt-1">
+                <input x-model="kitUrl" class="input-field flex-1" placeholder="Paste the YouTube link after publishing (https://youtu.be/…)">
+                <button @click="markKitUploaded()" :disabled="!kitUrl.trim()" class="h-9 px-4 rounded-xl btn-primary">✓ Mark as uploaded</button>
+              </div>
+              <div x-show="kitMsg" :style="kitMsgOk ? 'color:#34d399' : 'color:#f87171'" x-text="kitMsg"></div>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <!-- ══════════════════════════ TUTORIAL STUDIO ══════════════════════════ -->
+      <div x-show="activeSection==='tutorial'" class="slide-in">
         <div class="section-header">
-          <div class="section-icon" style="background:linear-gradient(135deg,#6366f1,#14b8a6);">🧘</div>
+          <div class="section-icon" style="background:linear-gradient(135deg,#f59e0b,#6366f1);">🎓</div>
           <div>
-            <h2>Meditation Channel</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-3);">Long faceless meditation videos (30–60+ min): images + generated ambient / your music library</p>
+            <h2>Tutorial Studio</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Claude writes the lesson → code on screen step by step, real photos, quiz &amp; practice → professional voice + subtitles (English or বাংলা) → your channel</p>
           </div>
-          <div class="ml-auto flex gap-2">
-            <button @click="loadMeditation()" class="h-8 px-4 rounded-xl text-xs btn-ghost">🔄 Refresh</button>
+          <div class="ml-auto flex flex-wrap gap-2 items-center">
+            <span class="med-pill" :class="tut.claude?.ok ? 'med-claude' : 'med-warn'" :title="tut.claude?.reason"
+                  x-text="tut.claude?.ok ? ('🤖 Claude · ' + (tut.claude?.model||'')) : '🤖 Claude off'"></span>
+            <span class="med-pill" :class="tut.channel_connected ? 'med-ok' : 'med-warn'"
+                  x-text="tut.channel_connected ? ('📺 uploads to ' + (tut.channel || 'main channel')) : '📺 no main channel'"></span>
+            <button @click="loadTutorial()" class="h-8 px-4 rounded-xl text-xs btn-ghost">🔄 Refresh</button>
           </div>
         </div>
 
-        <div class="grid gap-3 mb-3" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));">
-          <!-- Status -->
-          <div class="glass rounded-2xl p-4 text-xs space-y-2">
-            <div class="font-semibold text-sm mb-1">Status</div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">YouTube channel</span>
-              <span x-text="med.channel_connected ? '✅ connected' : '⚠️ not connected'"></span></div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">AI images</span>
-              <span x-text="med.ai_provider ? '✅ ' + med.ai_provider : '— (set OPENAI_API_KEY or STABILITY_API_KEY)'"></span></div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">Pexels photos</span>
-              <span x-text="med.pexels ? '✅ enabled' : '— no PEXELS_API_KEY'"></span></div>
-            <div class="flex justify-between"><span style="color:var(--text-3);">Music library (music/)</span>
-              <span x-text="(med.library_tracks||[]).length + ' track(s) + generated ambient'"></span></div>
-            <div x-show="(med.problems||[]).length" style="color:#f87171;" x-text="'Settings: ' + (med.problems||[]).join('; ')"></div>
-            <button x-show="!med.channel_connected" @click="connectMeditation()" :disabled="medBusy"
-                    class="w-full h-8 mt-2 rounded-xl text-xs btn-primary">🔗 Connect meditation channel (opens Google login)</button>
-            <div x-show="medMsg" class="mt-1" style="color:var(--text-2);" x-text="medMsg"></div>
-          </div>
-
-          <!-- Run -->
-          <div class="glass rounded-2xl p-4 text-xs space-y-2">
-            <div class="font-semibold text-sm mb-1">Make a video now</div>
-            <label class="block" style="color:var(--text-3);">Theme
-              <select x-model="medForm.theme" class="input-field w-full mt-1">
-                <option value="">Rotate automatically</option>
-                <template x-for="(t, key) in (med.themes||{})" :key="key">
-                  <option :value="key" x-text="t.label"></option>
+        <div class="grid gap-3 mb-3" style="grid-template-columns:minmax(300px,1fr) minmax(320px,1.3fr);">
+          <!-- create -->
+          <div class="glass rounded-2xl p-4 text-xs space-y-3">
+            <div class="font-semibold text-sm">Create a tutorial</div>
+            <label class="block" style="color:var(--text-3);">Topic <span style="color:var(--text-4);">(empty = Claude picks a high-demand topic for your channel)</span>
+              <input x-model="tutForm.topic" class="input-field w-full mt-1"
+                     placeholder="e.g. WooCommerce product variations, React useState, PHP login system…">
+            </label>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Language (narration, slides &amp; subtitles)</div>
+              <div class="flex gap-2">
+                <button class="med-len" :class="tutForm.language==='en' ? 'on' : ''" @click="tutForm.language='en'">🇬🇧 English</button>
+                <button class="med-len" :class="tutForm.language==='bn' ? 'on' : ''" @click="tutForm.language='bn'">🇧🇩 বাংলা</button>
+              </div>
+            </div>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Voice</div>
+              <div class="flex gap-2">
+                <button class="med-len" :class="(tutSet.voice_gender||'male')==='male' ? 'on' : ''" @click="saveTutSettings({voice_gender:'male'})"
+                        x-text="tutForm.language==='bn' ? 'Male · Pradeep' : 'Male · Andrew'"></button>
+                <button class="med-len" :class="tutSet.voice_gender==='female' ? 'on' : ''" @click="saveTutSettings({voice_gender:'female'})"
+                        x-text="tutForm.language==='bn' ? 'Female · Nabanita' : 'Female · Ava'"></button>
+              </div>
+            </div>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Length</div>
+              <div class="flex gap-2 flex-wrap items-center">
+                <template x-for="m in [5, 8, 12, 15]" :key="m">
+                  <button class="med-len" :class="tutForm.minutes===m ? 'on' : ''" @click="tutForm.minutes=m" x-text="m + ' min'"></button>
                 </template>
-              </select>
-            </label>
-            <label class="block" style="color:var(--text-3);">Length (minutes)
-              <input type="number" x-model.number="medForm.minutes" min="1" max="600" class="input-field w-full mt-1">
+                <input type="number" x-model.number="tutForm.minutes" min="3" max="25" class="input-field" style="width:70px;height:30px;">
+              </div>
+            </div>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Resolution</div>
+              <div class="flex gap-2">
+                <template x-for="r in [['720p','720p'],['1080p','1080p Full HD'],['1440p','2K']]" :key="r[0]">
+                  <button class="med-len" :class="(tutSet.resolution||'1080p')===r[0] ? 'on' : ''" @click="saveTutSettings({resolution:r[0]})" x-text="r[1]"></button>
+                </template>
+              </div>
+            </div>
+            <label class="flex items-center gap-2" style="color:var(--text-3);">
+              <input type="checkbox" :checked="tutSet.review_before_upload" @change="saveTutSettings({review_before_upload: $event.target.checked})">
+              Review each video before it uploads
             </label>
             <label class="flex items-center gap-2" style="color:var(--text-3);">
-              <input type="checkbox" x-model="medForm.dry_run"> Dry run (render + check, don't upload)
+              <input type="checkbox" x-model="tutForm.dry_run"> Dry run (make &amp; check, don't upload)
             </label>
-            <div class="flex gap-2 pt-1">
-              <button @click="runMeditation()" :disabled="med.running || medBusy" class="flex-1 h-8 rounded-xl text-xs btn-primary"
-                      x-text="med.running ? 'Rendering… (see log)' : '▶ Start'"></button>
-              <button x-show="med.running" @click="stopMeditation()" class="h-8 px-3 rounded-xl text-xs btn-ghost">⏹ Stop</button>
+            <div class="flex gap-2">
+              <button @click="runTutorial()" :disabled="tut.running || tutBusy" class="flex-1 h-10 rounded-xl text-sm font-semibold btn-primary"
+                      x-text="tut.running ? 'Making a tutorial…' : '🎬 Generate tutorial'"></button>
+              <button x-show="tut.running" @click="stopTutorial()" class="h-10 px-4 rounded-xl text-xs btn-ghost">■ Stop</button>
             </div>
+            <div x-show="tutMsg" style="color:var(--text-2);" x-text="tutMsg"></div>
           </div>
 
-          <!-- Schedule + settings -->
-          <div class="glass rounded-2xl p-4 text-xs space-y-2">
-            <div class="font-semibold text-sm mb-1">Daily schedule &amp; settings</div>
-            <label class="flex items-center gap-2" style="color:var(--text-3);">
-              <input type="checkbox" x-model="medSched.enabled"> Run every day at
-              <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
-            </label>
-            <div class="grid grid-cols-2 gap-2">
-              <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Max minutes<input type="number" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Target minutes<input type="number" x-model.number="medSet.target_minutes" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Seconds / image<input type="number" x-model.number="medSet.seconds_per_image" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Motion
-                <select x-model="medSet.motion" class="input-field w-full mt-1"><option value="slow_zoom">Slow zoom</option><option value="static">Static (faster)</option></select></label>
-              <label style="color:var(--text-3);">Images
-                <select x-model="medSet.image_source" class="input-field w-full mt-1">
-                  <option value="auto">AI → Pexels → generated</option><option value="ai">AI only</option>
-                  <option value="pexels">Pexels only</option><option value="generated">Generated art only</option></select></label>
-              <label style="color:var(--text-3);">Uploads / day<input type="number" x-model.number="medSet.uploads_per_day" class="input-field w-full mt-1"></label>
-              <label style="color:var(--text-3);">Channel name<input type="text" x-model="medSet.channel_name" class="input-field w-full mt-1"></label>
+          <!-- progress -->
+          <div class="glass rounded-2xl p-4 text-xs">
+            <div class="flex items-center gap-2 mb-2">
+              <div class="font-semibold text-sm">Progress</div>
+              <span x-show="tut.current_run" class="text-[11px]" style="color:var(--text-3);" x-text="tut.current_run?.slug"></span>
+              <span class="ml-auto med-pill" :class="tut.current_run?.state==='failed' ? 'med-bad' : (tut.current_run?.state==='running' ? 'med-claude' : '')"
+                    x-show="tut.current_run" x-text="tut.current_run?.state"></span>
             </div>
-            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.binaural"> Binaural beat in generated ambient</label>
-            <button @click="saveMeditationSettings()" :disabled="medBusy" class="w-full h-8 rounded-xl text-xs btn-primary">💾 Save</button>
+            <template x-for="st in (tut.current_run?.stages || [])" :key="st.key">
+              <div class="flex items-start gap-2 py-1">
+                <span class="w-5 text-center" x-text="st.status==='done' ? '✅' : st.status==='running' ? '⏳' : st.status==='failed' ? '❌' : st.status==='held' ? '⏸' : st.status==='warning' ? '⚠️' : st.status==='skipped' ? '⏭' : '·'"></span>
+                <span class="w-36 font-semibold" style="color:var(--text-1);" x-text="st.label"></span>
+                <span class="flex-1" style="color:var(--text-3);" x-text="st.detail"></span>
+              </div>
+            </template>
+            <div x-show="!tut.current_run" style="color:var(--text-3);">No tutorial made yet — press Generate.</div>
+            <div x-show="(tut.log_tail||[]).length" class="mt-2 rounded-lg p-2 mono text-[10px] overflow-auto" style="background:rgba(0,0,0,.25);max-height:150px;">
+              <template x-for="(l, i) in (tut.log_tail||[]).slice(-40)" :key="i">
+                <div :style="l.level==='ERROR' ? 'color:#f87171' : (l.level==='WARNING' ? 'color:#fbbf24' : 'color:var(--text-3)')" x-text="l.text"></div>
+              </template>
+            </div>
           </div>
         </div>
 
-        <!-- Videos -->
-        <div x-show="(med.videos||[]).length === 0" class="glass rounded-2xl p-8 text-center text-sm" style="color:var(--text-3);">
-          No meditation videos yet — start one above.
+        <!-- videos -->
+        <div class="flex items-center gap-2 mb-2">
+          <div class="text-sm font-semibold">Tutorials</div>
+          <span class="text-xs px-2 py-0.5 rounded-full bg-white/5" style="color:var(--text-2);" x-text="(tut.videos||[]).length"></span>
         </div>
         <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));">
-          <template x-for="v in (med.videos||[])" :key="v.slug">
-            <div class="glass rounded-2xl overflow-hidden text-xs">
-              <img x-show="v.thumbnail" :src="v.thumbnail" class="w-full" style="aspect-ratio:16/9;object-fit:cover;">
-              <div class="p-3 space-y-1">
-                <div class="font-semibold text-sm" x-text="v.title"></div>
-                <div style="color:var(--text-3);" x-text="(v.minutes ? v.minutes + ' min · ' : '') + (v.state || '—') + (v.image_sources?.length ? ' · images: ' + v.image_sources.join(', ') : '')"></div>
-                <div x-show="v.publish_at" style="color:var(--text-3);" x-text="'Publishes ' + new Date(v.publish_at).toLocaleString()"></div>
-                <div x-show="v.held_reasons" style="color:#f59e0b;" x-text="'Held: ' + (v.held_reasons||[]).join('; ')"></div>
-                <div x-show="v.state==='failed' && v.last_error" style="color:#f87171;" x-text="v.last_error"></div>
-                <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" style="color:var(--brand-lt);">Open on YouTube ↗</a>
-                <div x-show="v.has_video && !v.video_id && !v.rejected" class="flex gap-2 pt-1">
-                  <button @click="approveMeditation(v.slug)" class="flex-1 h-7 rounded-lg text-xs btn-primary">✅ Approve &amp; upload</button>
-                  <button @click="rejectMeditation(v.slug)" class="h-7 px-3 rounded-lg text-xs btn-ghost">🚫 Reject</button>
+          <template x-for="v in (tut.videos||[])" :key="v.slug">
+            <div class="glass rounded-2xl overflow-hidden flex flex-col">
+              <img x-show="v.thumbnail" :src="v.thumbnail + '?t=' + (v.minutes||0)" class="w-full aspect-video object-cover" alt="">
+              <div class="p-3 text-xs flex flex-col gap-1.5 flex-1">
+                <div class="font-semibold text-sm line-clamp-2" style="color:var(--text-1);" x-text="v.title"></div>
+                <div class="flex gap-1 flex-wrap">
+                  <span class="med-pill" style="height:20px;font-size:10px;"
+                        :class="v.video_id ? 'med-ok' : (v.rejected ? 'med-bad' : (v.held_reasons ? 'med-warn' : ''))"
+                        x-text="v.video_id ? 'uploaded' : (v.rejected ? 'rejected' : (v.held_reasons ? 'waiting for approval' : (v.run_state || 'made')))"></span>
+                  <span class="med-pill" style="height:20px;font-size:10px;" x-text="v.language==='bn' ? 'বাংলা' : 'English'"></span>
+                  <span x-show="v.minutes" class="med-pill" style="height:20px;font-size:10px;" x-text="v.minutes + ' min'"></span>
+                  <span x-show="v.level" class="med-pill" style="height:20px;font-size:10px;" x-text="v.level"></span>
+                  <span x-show="v.planned_by==='claude'" class="med-pill med-claude" style="height:20px;font-size:10px;">🤖 Claude</span>
+                </div>
+                <div x-show="v.held_reasons" style="color:#fbbf24;" x-text="(v.held_reasons||[]).join('; ')"></div>
+                <div x-show="v.upload_error && !v.uploading" style="color:#f87171;" x-text="'Upload failed: ' + v.upload_error"></div>
+                <details x-show="(v.outline||[]).length" class="mt-0.5"><summary style="color:var(--text-3);cursor:pointer;" x-text="(v.outline||[]).length + ' segments'"></summary>
+                  <ol class="list-decimal ml-4 mt-1" style="color:var(--text-3);">
+                    <template x-for="(o, i) in v.outline" :key="i"><li x-text="o.kind + ' — ' + (o.heading||'')"></li></template>
+                  </ol>
+                </details>
+                <div class="mt-auto pt-1 flex gap-1.5 flex-wrap">
+                  <button x-show="v.video_url" @click="tutPlayer = v" class="h-7 px-3 rounded-lg btn-ghost">▶ Watch</button>
+                  <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" class="h-7 px-3 rounded-lg btn-ghost flex items-center">YouTube ↗</a>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="approveTutorial(v.slug)" :disabled="v.uploading"
+                          class="flex-1 h-7 rounded-lg btn-primary" x-text="v.uploading ? '⏳ Uploading…' : '✅ Approve & upload'"></button>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="openUploadKit(v.slug, 'tutorial')" class="h-7 px-2 rounded-lg btn-ghost">📋 Manual</button>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="rejectTutorial(v.slug)" class="h-7 px-2 rounded-lg btn-ghost">🚫</button>
                 </div>
               </div>
             </div>
           </template>
         </div>
+        <div x-show="!(tut.videos||[]).length" class="text-xs mt-2" style="color:var(--text-3);">No tutorials yet.</div>
+
+        <!-- player -->
+        <div x-show="tutPlayer" x-transition.opacity @keydown.escape.window="tutPlayer=null"
+             style="position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:24px;"
+             @click.self="tutPlayer=null">
+          <div class="glass rounded-2xl overflow-hidden" style="width:min(1100px,100%);">
+            <template x-if="tutPlayer">
+              <div>
+                <video :src="tutPlayer.video_url" controls autoplay style="width:100%;background:#000;aspect-ratio:16/9;"></video>
+                <div class="p-3 flex items-center gap-2 text-sm">
+                  <div class="font-semibold flex-1" x-text="tutPlayer.title"></div>
+                  <button @click="tutPlayer=null" class="h-8 px-3 rounded-xl btn-ghost text-xs">✕ Close</button>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <div x-show="activeSection==='meditation'" class="slide-in">
+        <style>
+          .med-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--border,rgba(255,255,255,.08));background:rgba(255,255,255,.04)}
+          .med-ok{color:#34d399;border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.08)}
+          .med-warn{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.08)}
+          .med-bad{color:#f87171;border-color:rgba(248,113,113,.35);background:rgba(248,113,113,.08)}
+          .med-claude{color:#e0b3ff;border-color:rgba(192,132,252,.4);background:rgba(192,132,252,.12)}
+          .med-step{display:grid;grid-template-columns:26px 1fr auto;gap:10px;align-items:start;padding:7px 0;border-bottom:1px dashed rgba(255,255,255,.06)}
+          .med-step:last-child{border-bottom:0}
+          .med-dot{width:22px;height:22px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;background:rgba(255,255,255,.06);color:var(--text-3)}
+          .med-dot.running{background:rgba(99,102,241,.25);color:#a5b4fc;animation:medpulse 1.2s ease-in-out infinite}
+          .med-dot.done{background:rgba(52,211,153,.2);color:#34d399}
+          .med-dot.warning,.med-dot.held{background:rgba(251,191,36,.2);color:#fbbf24}
+          .med-dot.failed{background:rgba(248,113,113,.2);color:#f87171}
+          .med-dot.skipped{background:rgba(148,163,184,.15);color:#94a3b8}
+          @keyframes medpulse{0%,100%{box-shadow:0 0 0 0 rgba(99,102,241,.5)}50%{box-shadow:0 0 0 6px rgba(99,102,241,0)}}
+          .med-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;font-size:11px;background:rgba(255,255,255,.06);margin:2px 4px 2px 0}
+          .med-len{height:30px;padding:0 12px;border-radius:10px;font-size:12px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03)}
+          .med-len.on{background:linear-gradient(135deg,#6366f1,#14b8a6);color:#fff;border-color:transparent}
+          .med-log{font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.5;max-height:190px;overflow:auto;background:rgba(0,0,0,.25);border-radius:12px;padding:8px 10px}
+          .med-card-img{position:relative;aspect-ratio:16/9;background:#0b0b14;overflow:hidden;cursor:pointer}
+          .med-card-img img{width:100%;height:100%;object-fit:cover;transition:transform .4s}
+          .med-card-img:hover img{transform:scale(1.04)}
+          .med-play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .2s;background:rgba(0,0,0,.35);font-size:42px}
+          .med-card-img:hover .med-play{opacity:1}
+        </style>
+
+        <!-- header -->
+        <div class="section-header" style="flex-wrap:wrap;gap:10px;">
+          <div class="section-icon" style="background:linear-gradient(135deg,#6366f1,#14b8a6);">🧘</div>
+          <div>
+            <h2>Meditation Studio</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Claude researches &amp; scripts every video → animated scenes + ambient music → SEO → thumbnail → your meditation channel</p>
+          </div>
+          <div class="ml-auto flex flex-wrap gap-2 items-center">
+            <span class="med-pill" :class="med.claude?.ok ? 'med-claude' : 'med-warn'"
+                  :title="med.claude?.reason"
+                  x-text="med.claude?.ok ? ('🤖 Claude · ' + (med.claude?.model||'')) : '🤖 Claude off — set up'"
+                  :style="med.claude?.ok ? '' : 'cursor:pointer;'" @click="!med.claude?.ok && openSettings()"></span>
+            <span class="med-pill" :class="med.channel_connected ? 'med-ok' : 'med-warn'"
+                  x-text="med.channel_connected ? ('📺 ' + (med.channel || 'channel connected')) : '📺 not connected'"></span>
+            <button @click="loadMeditation()" class="h-8 px-4 rounded-xl text-xs btn-ghost">🔄 Refresh</button>
+          </div>
+        </div>
+
+        <!-- setup checklist -->
+        <div x-show="!(med.claude?.ok && med.client_secrets?.ok && med.channel_connected)" class="glass rounded-2xl p-4 mb-3 text-xs">
+          <div class="font-semibold text-sm mb-2">Setup <span style="color:var(--text-3);font-weight:400;">· finish these once</span></div>
+          <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
+            <div class="rounded-xl p-3" style="background:rgba(255,255,255,.03);">
+              <div class="flex items-center gap-2 font-semibold"><span x-text="med.claude?.ok ? '✅' : '1️⃣'"></span> Claude API</div>
+              <div class="mt-1" style="color:var(--text-3);" x-show="!med.claude?.ok">
+                Open <button @click="openSettings()" class="underline" style="color:#a78bfa;">⚙ Settings</button>, paste your Claude key and press Save — it works immediately.
+                Claude picks the topic, scenes, music and writes the title. Status: <span x-text="med.claude?.reason"></span>
+              </div>
+              <div class="mt-1" style="color:#34d399;" x-show="med.claude?.ok" x-text="'Ready · ' + med.claude?.model"></div>
+            </div>
+            <div class="rounded-xl p-3" style="background:rgba(255,255,255,.03);">
+              <div class="flex items-center gap-2 font-semibold"><span x-text="med.client_secrets?.ok ? '✅' : '2️⃣'"></span> Google OAuth client</div>
+              <div class="mt-1" style="color:var(--text-3);" x-show="!med.client_secrets?.ok">
+                Google Cloud Console → enable <b>YouTube Data API v3</b> → Credentials → Create OAuth client ID →
+                <b>Desktop app</b> → Download JSON, then upload it. A <b>Web application</b> client also works if you add
+                <code>http://localhost:8090/</code> under its <i>Authorized redirect URIs</i>.
+              </div>
+              <div class="mt-1" style="color:#f87171;" x-show="!med.client_secrets?.ok && med.client_secrets?.present" x-text="med.client_secrets?.message"></div>
+              <label x-show="!med.client_secrets?.ok" class="mt-2 h-8 rounded-xl text-xs btn-primary flex items-center justify-center cursor-pointer">
+                📄 Upload client_secrets.json
+                <input type="file" accept=".json,application/json" class="hidden" @change="uploadClientSecrets($event)">
+              </label>
+              <div class="mt-1" style="color:#34d399;" x-show="med.client_secrets?.ok && !med.client_secrets?.needs_redirect_setup" x-text="'client_secrets.json ' + (med.client_secrets?.message || 'ready')"></div>
+              <div x-show="med.client_secrets?.needs_redirect_setup" class="mt-2 rounded-lg p-2 space-y-1.5"
+                   style="background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.25);color:#fbbf24;">
+                <div><b>One step left in Google Cloud</b> (your file is a Web client with no redirect URI):</div>
+                <ol class="list-decimal ml-4 space-y-0.5" style="color:var(--text-2);">
+                  <li><a :href="med.client_secrets?.console_url" target="_blank" rel="noopener" class="underline" style="color:#a78bfa;">Open this OAuth client in Google Cloud ↗</a></li>
+                  <li>Under <b>Authorized redirect URIs</b> press <b>+ Add URI</b> and paste:
+                    <span class="inline-flex items-center gap-1 align-middle">
+                      <code class="px-1 rounded" style="background:rgba(0,0,0,.3);" x-text="med.client_secrets?.redirect_uri"></code>
+                      <button @click="navigator.clipboard.writeText(med.client_secrets?.redirect_uri); medMsg = 'Copied ' + med.client_secrets?.redirect_uri"
+                              class="px-1.5 rounded btn-ghost">📋 Copy</button>
+                    </span></li>
+                  <li>It must match <b>exactly</b>, including the <b>/</b> at the end (<code>http://localhost:8090</code> without the slash
+                    gives <i>Error 400: redirect_uri_mismatch</i>; adding both is fine).</li>
+                  <li>Press <b>Save</b>, wait ~5 minutes, then press <b>Connect channel</b> →. No new download needed.</li>
+                </ol>
+                <label class="underline cursor-pointer" style="color:var(--text-3);">or upload a different client_secrets.json
+                  <input type="file" accept=".json,application/json" class="hidden" @change="uploadClientSecrets($event)"></label>
+              </div>
+            </div>
+            <div class="rounded-xl p-3" style="background:rgba(255,255,255,.03);">
+              <div class="flex items-center gap-2 font-semibold"><span x-text="med.channel_connected ? '✅' : '3️⃣'"></span> Connect meditation channel</div>
+              <div class="mt-1" style="color:var(--text-3);" x-show="!med.channel_connected">
+                A Google login opens on this PC. Choose the <b>meditation</b> channel (brand account), not your AI channel.
+                If Google says "access blocked", add your account under OAuth consent screen → Test users.
+              </div>
+              <div x-show="!med.channel_connected && accChannels.length" class="mt-2 flex gap-2 items-center">
+                <select x-model="medPickChannel" class="input-field flex-1" style="height:32px;padding:4px 8px;">
+                  <option value="">Use a connected channel…</option>
+                  <template x-for="c in accChannels" :key="c.id"><option :value="c.id" x-text="c.title"></option></template>
+                </select>
+                <button @click="medPickChannel && toggleChannelRole(accChannels.find(c => c.id === medPickChannel), 'meditation').then(() => loadMeditation())"
+                        :disabled="!medPickChannel || accBusy" class="h-8 px-3 rounded-xl text-xs btn-ghost">Use</button>
+              </div>
+              <button x-show="!med.channel_connected" @click="connectMeditation()" :disabled="medBusy || !med.client_secrets?.ok"
+                      class="w-full h-8 mt-2 rounded-xl text-xs btn-primary" style="opacity:1;"
+                      :style="!med.client_secrets?.ok ? 'opacity:.45' : ''">🔗 Connect channel</button>
+              <div class="mt-1 flex items-center gap-2" x-show="med.channel_connected">
+                <span style="color:#34d399;" x-text="'Connected: ' + (med.channel || 'yes')"></span>
+                <button @click="disconnectMeditation()" class="ml-auto underline" style="color:var(--text-3);">Disconnect</button>
+              </div>
+            </div>
+          </div>
+          <div x-show="medMsg" class="mt-2" style="color:var(--text-2);" x-text="medMsg"></div>
+        </div>
+
+        <div class="grid gap-3 mb-3" style="grid-template-columns:minmax(280px,1fr) minmax(320px,1.4fr);">
+          <!-- create -->
+          <div class="glass rounded-2xl p-4 text-xs space-y-3">
+            <div class="font-semibold text-sm">Create a video</div>
+            <label class="block" style="color:var(--text-3);">Theme
+              <select x-model="medForm.theme" class="input-field w-full mt-1">
+                <option value="">✨ Let Claude research &amp; decide</option>
+                <template x-for="grp in [['sleep','😴 Sleep'],['relaxation','🌿 Relaxation & nature'],['meditation','🧘 Meditation'],['focus','🎯 Focus']]" :key="grp[0]">
+                  <optgroup :label="grp[1]">
+                    <template x-for="[key, t] in Object.entries(med.themes||{}).filter(([k, v]) => v.purpose === grp[0])" :key="key">
+                      <option :value="key" x-text="t.label"></option>
+                    </template>
+                  </optgroup>
+                </template>
+              </select>
+            </label>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Length</div>
+              <div class="flex flex-wrap gap-2">
+                <template x-for="m in [30,60,90,120,180]" :key="m">
+                  <button class="med-len" :class="medForm.minutes===m ? 'on' : ''" @click="medForm.minutes=m"
+                          x-text="m < 60 ? m + ' min' : (m/60) + (m===60 ? ' hour' : ' hours')"></button>
+                </template>
+                <input type="number" x-model.number="medForm.minutes" min="1" max="600" class="input-field" style="width:80px;height:30px;">
+              </div>
+            </div>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Visuals</div>
+              <div class="flex gap-2 flex-wrap">
+                <button class="med-len" :class="(medSet.visual_mode||'footage')==='footage' ? 'on' : ''" @click="setVisualMode('footage')"
+                        title="Real filmed video clips (Pexels) chosen for each scene — most realistic">🎥 Real footage</button>
+                <button class="med-len" :class="medSet.visual_mode==='animated' ? 'on' : ''" @click="setVisualMode('animated')">🎞 Animated scenes</button>
+                <button class="med-len" :class="medSet.visual_mode==='photos' ? 'on' : ''" @click="setVisualMode('photos')">🖼 Photos + zoom</button>
+              </div>
+              <div x-show="(medSet.visual_mode||'footage')==='footage' && !med.pexels" class="mt-1" style="color:#fbbf24;">
+                Real footage needs a Pexels key — add it in <button class="underline" @click="openSettings()">⚙ Settings</button>
+                (until then animated scenes are used).
+              </div>
+            </div>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1">Resolution</div>
+              <div class="flex gap-2 flex-wrap">
+                <template x-for="r in [['720p','720p HD'],['1080p','1080p Full HD'],['1440p','2K 1440p'],['2160p','4K 2160p']]" :key="r[0]">
+                  <button class="med-len" :class="(medSet.resolution||'1080p')===r[0] ? 'on' : ''" @click="setResolution(r[0])" x-text="r[1]"></button>
+                </template>
+              </div>
+              <div class="mt-1" style="color:var(--text-3);"
+                   x-text="({'720p':'Fastest render, smallest upload.','1080p':'Recommended — best balance of quality and render time.','1440p':'Sharper; YouTube gives 2K uploads a higher-quality encode. ~2x render time.','2160p':'4K — sharpest, ~4x render time and large files (needs 4K footage; close clips are upscaled).'})[medSet.resolution||'1080p']"></div>
+              <div class="mt-1" x-show="med.disk_free_gb != null"
+                   :style="medSizeGb() + 2 > med.disk_free_gb ? 'color:#f87171' : 'color:var(--text-3)'"
+                   x-text="'≈ ' + medSizeGb().toFixed(1) + ' GB for ' + (medForm.minutes || medSet.target_minutes) + ' min · ' + med.disk_free_gb + ' GB free on disk'
+                           + (medSizeGb() + 2 > med.disk_free_gb ? ' — not enough space: pick a lower resolution or shorter length' : '')"></div>
+            </div>
+            <label class="flex items-center gap-2" style="color:var(--text-3);">
+              <input type="checkbox" x-model="medForm.dry_run"> Dry run (make &amp; check, don't upload)
+            </label>
+            <div x-show="!medForm.dry_run && !med.channel_connected" style="color:#fbbf24;">
+              Channel not connected: the video will be made and kept for review.
+            </div>
+            <div class="flex gap-2">
+              <button @click="runMeditation()" :disabled="med.running || medBusy"
+                      class="flex-1 h-10 rounded-xl text-sm btn-primary font-semibold"
+                      x-text="med.running ? '⏳ Making your video…' : '▶ Generate video'"></button>
+              <button x-show="med.running" @click="stopMeditation()" class="h-10 px-4 rounded-xl text-xs btn-ghost">⏹ Stop</button>
+            </div>
+            <div x-show="medMsg && med.claude?.ok && med.client_secrets?.ok && med.channel_connected" style="color:var(--text-2);" x-text="medMsg"></div>
+          </div>
+
+          <!-- live pipeline -->
+          <div class="glass rounded-2xl p-4 text-xs">
+            <div class="flex items-center mb-2">
+              <div class="font-semibold text-sm">Pipeline</div>
+              <span class="ml-2 med-pill" x-show="med.current_run"
+                    :class="{'med-ok': ['gate_passed','scheduled'].includes(med.current_run?.state), 'med-warn': ['held','stopped'].includes(med.current_run?.state), 'med-bad': med.current_run?.state==='failed', 'med-claude': med.current_run?.state==='running'}"
+                    x-text="medRunLabel()"></span>
+              <span class="ml-auto" style="color:var(--text-3);" x-text="med.current_run?.slug || ''"></span>
+            </div>
+            <div x-show="!med.current_run" style="color:var(--text-3);" class="py-6 text-center">No run yet. Press <b>Generate video</b>.</div>
+            <template x-for="(st, i) in (med.current_run?.stages || [])" :key="st.key">
+              <div class="med-step">
+                <div class="med-dot" :class="st.status"
+                     x-text="{done:'✓',failed:'✕',warning:'!',held:'⏸',skipped:'–',running:'•'}[st.status] || (i+1)"></div>
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold" :style="st.status==='pending' ? 'color:var(--text-3)' : ''" x-text="st.label"></span>
+                    <span x-show="st.by==='claude'" class="med-pill med-claude" style="height:18px;font-size:10px;padding:0 7px;">🤖 Claude</span>
+                    <span x-show="st.by==='local'" class="med-pill" style="height:18px;font-size:10px;padding:0 7px;">local</span>
+                  </div>
+                  <div style="color:var(--text-3);word-break:break-word;" x-text="st.detail"></div>
+                </div>
+                <div style="color:var(--text-3);" x-text="medDur(st)"></div>
+              </div>
+            </template>
+            <div x-show="(med.log_tail||[]).length" class="med-log mt-3" x-ref="medlog">
+              <template x-for="(l, i) in (med.log_tail||[]).slice(-60)" :key="i">
+                <div :style="l.level==='ERROR' ? 'color:#f87171' : (l.level==='WARNING' ? 'color:#fbbf24' : 'color:var(--text-2)')"
+                     x-text="l.text.replace(/^\d{4}-\d{2}-\d{2} [\d:,]+ \[\w+\] [\w._]+: ?/, '')"></div>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <!-- Claude's plan for the latest video -->
+        <template x-if="medLatest() && medLatest().angle">
+          <div class="glass rounded-2xl p-4 mb-3 text-xs">
+            <div class="flex items-center gap-2 mb-2">
+              <div class="font-semibold text-sm">Plan for the latest video</div>
+              <span x-show="medLatest().planned_by?.script==='claude'" class="med-pill med-claude">🤖 written by Claude</span>
+            </div>
+            <div class="grid gap-3" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
+              <div>
+                <div style="color:var(--text-3);">Idea</div>
+                <div class="text-sm font-semibold" x-text="medLatest().angle"></div>
+                <div class="mt-1" style="color:var(--text-2);" x-text="medLatest().trend_notes"></div>
+                <div class="mt-1" style="color:var(--text-3);" x-text="medLatest().creative_notes"></div>
+              </div>
+              <div>
+                <div style="color:var(--text-3);" class="mb-1">Scenes</div>
+                <div class="flex gap-2 flex-wrap">
+                  <template x-for="(p, i) in (medLatest().previews||[])" :key="p">
+                    <img :src="p" style="width:110px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;">
+                  </template>
+                </div>
+                <div class="mt-1">
+                  <template x-for="sc in (medLatest().scenes||[])" :key="sc.scene + sc.variant">
+                    <span class="med-chip" x-text="sc.scene.replace(/_/g,' ') + ' · ' + sc.variant.replace(/_/g,' ')"></span>
+                  </template>
+                </div>
+              </div>
+              <div x-show="(medLatest().chapters||[]).length">
+                <div style="color:var(--text-3);" class="mb-1">Chapters</div>
+                <template x-for="c in (medLatest().chapters||[])" :key="c.minute">
+                  <div><span style="color:var(--text-3);" x-text="c.minute + ' min'"></span> · <span x-text="c.title"></span></div>
+                </template>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- library -->
+        <div class="flex items-center mb-2">
+          <div class="font-semibold text-sm">Videos</div>
+          <span class="ml-2" style="color:var(--text-3);font-size:12px;" x-text="(med.videos||[]).length + ' total'"></span>
+        </div>
+        <div x-show="(med.videos||[]).length === 0" class="glass rounded-2xl p-8 text-center text-sm mb-3" style="color:var(--text-3);">
+          No meditation videos yet.
+        </div>
+        <div class="grid gap-3 mb-3" style="grid-template-columns:repeat(auto-fill,minmax(290px,1fr));">
+          <template x-for="v in (med.videos||[])" :key="v.slug">
+            <div class="glass rounded-2xl overflow-hidden text-xs flex flex-col">
+              <div class="med-card-img" @click="v.video_url && (medPlayer = v)">
+                <img x-show="v.thumbnail" :src="v.thumbnail + '?t=' + (v.slug)">
+                <div x-show="!v.thumbnail" class="w-full h-full flex items-center justify-center" style="color:var(--text-3);">⏳ in progress</div>
+                <div x-show="v.video_url" class="med-play">▶</div>
+              </div>
+              <div class="p-3 space-y-1.5 flex-1 flex flex-col">
+                <div class="font-semibold text-sm leading-snug" x-text="v.title"></div>
+                <div class="flex flex-wrap gap-1">
+                  <span class="med-pill" style="height:20px;font-size:10px;"
+                        :class="v.video_id ? 'med-ok' : (v.rejected || v.state==='failed' ? 'med-bad' : (v.held_reasons ? 'med-warn' : ''))"
+                        x-text="v.video_id ? 'uploaded' : (v.rejected ? 'rejected' : (v.held_reasons ? 'held' : (v.state || v.run_state || 'new')))"></span>
+                  <span x-show="v.minutes" class="med-pill" style="height:20px;font-size:10px;" x-text="v.minutes + ' min'"></span>
+                  <span x-show="v.planned_by?.script==='claude' || v.planned_by?.research==='claude'" class="med-pill med-claude" style="height:20px;font-size:10px;">🤖 Claude</span>
+                  <span x-show="(v.image_sources||[]).includes('animated')" class="med-pill" style="height:20px;font-size:10px;">🎞 animated</span>
+                  <span x-show="(v.image_sources||[]).includes('pexels_video')" class="med-pill med-ok" style="height:20px;font-size:10px;">🎥 real footage</span>
+                  <span x-show="v.resolution" class="med-pill" style="height:20px;font-size:10px;" x-text="v.resolution"></span>
+                </div>
+                <div x-show="v.angle" style="color:var(--text-3);" x-text="v.angle"></div>
+                <div x-show="v.publish_at" style="color:var(--text-3);" x-text="'Publishes ' + new Date(v.publish_at).toLocaleString()"></div>
+                <div x-show="v.held_reasons" style="color:#fbbf24;" x-text="'Held: ' + (v.held_reasons||[]).join('; ')"></div>
+                <div x-show="v.state==='failed' && v.last_error" style="color:#f87171;" x-text="v.last_error"></div>
+                <div x-show="v.upload_error && !v.uploading" style="color:#f87171;" x-text="'Upload failed: ' + v.upload_error"></div>
+                <div class="mt-auto pt-1 flex gap-2 flex-wrap">
+                  <button x-show="v.video_url" @click="medPlayer = v" class="h-7 px-3 rounded-lg text-xs btn-ghost">▶ Watch</button>
+                  <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" class="h-7 px-3 rounded-lg text-xs btn-ghost flex items-center">YouTube ↗</a>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="approveMeditation(v.slug)"
+                          :disabled="v.uploading || medUploading[v.slug]"
+                          :title="med.channel_connected ? 'Upload to ' + (med.channel || 'the meditation channel') : 'Connect the channel first (Setup step 3)'"
+                          class="flex-1 h-7 rounded-lg text-xs btn-primary disabled:opacity-60"
+                          x-text="(v.uploading || medUploading[v.slug]) ? '⏳ Uploading…' : (med.channel_connected ? (v.upload_error ? '🔁 Retry upload' : '✅ Approve & upload') : '🔗 Connect channel to upload')"></button>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="openUploadKit(v.slug)"
+                          class="h-7 px-3 rounded-lg text-xs btn-ghost" title="Upload it yourself in YouTube Studio (can be public right away)">📋 Upload manually</button>
+                  <button x-show="v.has_video && !v.video_id && !v.rejected" @click="rejectMeditation(v.slug)" class="h-7 px-3 rounded-lg text-xs btn-ghost">🚫</button>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- API upload privacy notice -->
+        <div class="glass rounded-2xl p-3 mb-3 text-xs flex gap-3 items-start"
+             style="border:1px solid rgba(251,191,36,.25);background:rgba(251,191,36,.05);">
+          <span>⚠️</span>
+          <div style="color:var(--text-2);">
+            <b>About "Approve &amp; upload":</b> YouTube keeps videos uploaded through an <b>unverified</b> Google Cloud project
+            <b>private</b> (they can't be made public) until the project passes YouTube's API audit.
+            Until then use <b>📋 Upload manually</b> — the video goes public normally.
+            <a href="https://support.google.com/youtube/contact/yt_api_form" target="_blank" rel="noopener" class="underline" style="color:#a78bfa;">Apply for the API audit ↗</a>
+            · <a href="https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits" target="_blank" rel="noopener" class="underline" style="color:#a78bfa;">what the audit is ↗</a>
+          </div>
+        </div>
+
+        <!-- player -->
+        <div x-show="medPlayer" x-transition.opacity @keydown.escape.window="medPlayer=null"
+             style="position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:24px;"
+             @click.self="medPlayer=null">
+          <div class="glass rounded-2xl overflow-hidden" style="width:min(1100px,100%);max-height:92vh;overflow:auto;">
+            <template x-if="medPlayer">
+              <div>
+                <video :src="medPlayer.video_url" controls autoplay style="width:100%;background:#000;aspect-ratio:16/9;"></video>
+                <div class="p-4 text-xs space-y-2">
+                  <div class="flex items-start gap-2">
+                    <div class="font-semibold text-base flex-1" x-text="medPlayer.title"></div>
+                    <button @click="medPlayer=null" class="h-8 px-3 rounded-xl btn-ghost">✕ Close</button>
+                  </div>
+                  <div>
+                    <template x-for="t in (medPlayer.tags||[]).slice(0,15)" :key="t"><span class="med-chip" x-text="t"></span></template>
+                  </div>
+                  <pre style="white-space:pre-wrap;font-family:inherit;color:var(--text-2);" x-text="medPlayer.description"></pre>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- settings -->
+        <details class="glass rounded-2xl p-4 text-xs" @input="medSetDirty=true" @change="medSetDirty=true">
+          <summary class="font-semibold text-sm cursor-pointer">⚙️ Settings &amp; daily schedule</summary>
+          <div class="grid gap-3 mt-3" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
+            <label class="flex items-center gap-2 col-span-full" style="color:var(--text-3);">
+              <input type="checkbox" x-model="medSched.enabled"> Make &amp; upload one video every day at
+              <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
+            </label>
+            <label style="color:var(--text-3);">Target minutes<input type="number" x-model.number="medSet.target_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Max minutes<input type="number" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Scenes per video<input type="number" min="2" max="5" x-model.number="medSet.scenes_per_video" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Claude model<input type="text" x-model="medSet.claude_model" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Uploads / day<input type="number" x-model.number="medSet.uploads_per_day" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Privacy
+              <select x-model="medSet.privacy" class="input-field w-full mt-1">
+                <option value="scheduled">Scheduled (private → public)</option><option value="public">Public now</option>
+                <option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
+            <label style="color:var(--text-3);">Channel name<input type="text" x-model="medSet.channel_name" class="input-field w-full mt-1"></label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.use_claude"> Use Claude</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.web_research"> Claude web research</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.binaural"> Binaural beat</label>
+            <label style="color:var(--text-3);">Photo mode: images
+              <select x-model="medSet.image_source" class="input-field w-full mt-1">
+                <option value="auto">AI → Pexels → generated</option><option value="ai">AI only</option>
+                <option value="pexels">Pexels only</option><option value="generated">Generated art only</option></select></label>
+            <label style="color:var(--text-3);">Photo mode: seconds / image<input type="number" x-model.number="medSet.seconds_per_image" class="input-field w-full mt-1"></label>
+          </div>
+          <div x-show="(med.problems||[]).length" class="mt-2" style="color:#f87171;" x-text="'Settings: ' + (med.problems||[]).join('; ')"></div>
+          <button @click="saveMeditationSettings()" :disabled="medBusy" class="mt-3 h-8 px-6 rounded-xl text-xs btn-primary">💾 Save settings</button>
+        </details>
       </div>
 
       <div x-show="activeSection==='review'" class="slide-in"
@@ -4458,8 +5349,29 @@
           <div>
             <h2>Competitor Intelligence</h2>
             <p class="text-xs mt-0.5" style="color:var(--text-3);">Tracks channels you choose · flags videos that are actually breaking out</p>
+            <p class="text-[11px] mt-0.5" style="color:var(--text-4);"
+               x-text="compAuto.enabled ? ('Automatic scan ' + (compAuto.next_at ? 'next at ' + new Date(compAuto.next_at).toLocaleString() : 'starts when a channel is tracked') + (compAuto.last_at ? ' · last ' + new Date(compAuto.last_at).toLocaleString() : ''))
+                                        : 'Automatic scan is off' + (compAuto.last_at ? ' · last scan ' + new Date(compAuto.last_at).toLocaleString() : '')"></p>
           </div>
-          <div class="ml-auto flex gap-2">
+          <div class="ml-auto flex gap-2 items-center flex-wrap justify-end">
+            <div class="flex items-center gap-2 h-8 px-3 rounded-xl text-xs" style="background:rgba(255,255,255,0.04);border:1px solid var(--border);"
+                 :title="compAuto.enabled ? 'Automatic scans use YouTube quota and Claude credit' : 'Automatic scans are off — Scan Now still works'">
+              <span style="color:var(--text-3);">Auto-scan</span>
+              <button @click="setAutoScan({ enabled: !compAuto.enabled })" role="switch" :aria-checked="compAuto.enabled"
+                      class="relative w-9 h-5 rounded-full transition"
+                      :style="compAuto.enabled ? 'background:#10b981' : 'background:rgba(255,255,255,0.15)'">
+                <span class="absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all"
+                      :style="compAuto.enabled ? 'left:18px' : 'left:2px'"></span>
+              </button>
+              <span class="font-semibold" :style="compAuto.enabled ? 'color:#34d399' : 'color:var(--text-3)'"
+                    x-text="compAuto.enabled ? 'ON' : 'OFF'"></span>
+              <select x-show="compAuto.enabled" :value="compAuto.interval_hours" @change="setAutoScan({ interval_hours: +$event.target.value })"
+                      class="input-field" style="width:auto;height:24px;padding:0 6px;font-size:11px;">
+                <template x-for="h in [3, 6, 12, 24, 48, 168]" :key="h">
+                  <option :value="h" :selected="h === compAuto.interval_hours" x-text="h === 168 ? 'weekly' : 'every ' + h + ' h'"></option>
+                </template>
+              </select>
+            </div>
             <button @click="scanCompetitors()" :disabled="competitorScanning"
                     class="h-8 px-4 rounded-xl text-xs btn-primary flex items-center gap-1.5">
               <span x-show="!competitorScanning">🔎 Scan Now</span>
@@ -4467,6 +5379,21 @@
             </button>
           </div>
         </div>
+
+        <!-- channel switcher (multi-channel) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+        </div>
+
+        <div x-show="accChannels.length > 1" class="text-xs mb-3" style="color:var(--text-3);"
+             x-text="'Competitors tracked for ' + (accChannels.find(c => c.id === viewChannelId())?.title || 'this channel') + ' — breakout analysis compares them with this channel’s niche (Channel Identity).'"></div>
 
         <div class="glass rounded-2xl p-4 mb-4">
           <div class="text-xs font-semibold mb-2" style="color:var(--text-1);">Tracked channels</div>
@@ -4485,6 +5412,10 @@
               <div class="flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full text-xs" style="background:rgba(255,255,255,0.05);">
                 <span style="color:var(--text-1);" x-text="c.title"></span>
                 <span style="color:var(--text-3);" x-text="'· ' + (c.subscriber_count||0).toLocaleString() + ' subs'"></span>
+                <select x-show="accChannels.length > 1" :value="c.owner" @change="moveCompetitor(c.channel_id, $event.target.value)"
+                        class="input-field" style="width:auto;height:22px;padding:0 4px;font-size:10px;" title="Tracked for which of your channels">
+                  <template x-for="m in accChannels" :key="m.id"><option :value="m.id" :selected="m.id === c.owner" x-text="'for ' + m.title"></option></template>
+                </select>
                 <button @click="removeCompetitor(c.channel_id)" style="color:var(--text-3);">✕</button>
               </div>
             </template>
@@ -4555,6 +5486,50 @@
           </div>
         </div>
 
+        <!-- channel switcher (multi-channel) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+        </div>
+
+        <template x-if="intelSummary && intelSummary.scope === 'channel'">
+          <div class="space-y-3 mb-4">
+            <div class="glass rounded-2xl p-4 text-xs">
+              <div class="font-semibold text-sm mb-1" style="color:var(--text-1);" x-text="'🎯 ' + (intelSummary.channel_title || 'Channel') + ' — identity'"></div>
+              <pre class="whitespace-pre-wrap" style="color:var(--text-2);font-family:inherit;" x-text="intelSummary.identity || 'No identity yet — Settings → Channel Identity.'"></pre>
+            </div>
+            <div class="glass rounded-2xl p-4 text-xs">
+              <div class="font-semibold text-sm mb-2" style="color:var(--text-1);">🏆 Best uploads on this channel</div>
+              <template x-for="(v, i) in (intelSummary.own_top_videos || [])" :key="i">
+                <div class="flex gap-2 py-1" style="border-bottom:1px solid var(--border);">
+                  <span class="w-6 mono" style="color:var(--text-3);" x-text="i + 1"></span>
+                  <span class="flex-1 truncate" style="color:var(--text-1);" x-text="v.title"></span>
+                  <span class="mono" style="color:var(--text-3);" x-text="v.views.toLocaleString() + ' views'"></span>
+                  <span class="mono" :style="v.seo_score >= 85 ? 'color:#34d399' : 'color:#fbbf24'" x-text="'SEO ' + v.seo_score"></span>
+                </div>
+              </template>
+              <div x-show="!(intelSummary.own_top_videos || []).length" style="color:var(--text-3);">No uploads yet.</div>
+            </div>
+            <div class="glass rounded-2xl p-4 text-xs">
+              <div class="font-semibold text-sm mb-2" style="color:var(--text-1);">🚀 Breakout competitor videos (last 7 days)</div>
+              <template x-for="(v, i) in (intelSummary.exploding_competitors || [])" :key="i">
+                <div class="flex gap-2 py-1" style="border-bottom:1px solid var(--border);">
+                  <span class="flex-1 truncate" style="color:var(--text-1);" x-text="v.title"></span>
+                  <span class="mono" style="color:var(--text-3);" x-text="Math.round(v.views_per_hour) + '/h'"></span>
+                </div>
+              </template>
+              <div x-show="!(intelSummary.exploding_competitors || []).length" style="color:var(--text-3);">
+                No competitors tracked for this channel yet — add some on the Competitors page.</div>
+            </div>
+          </div>
+        </template>
+
         <div class="glass rounded-2xl p-4 mb-4">
           <div class="text-xs font-semibold mb-2" style="color:var(--text-1);">Ask a question</div>
           <div class="flex gap-2">
@@ -4571,7 +5546,7 @@
                style="background:rgba(56,189,248,0.06);color:var(--text-2);white-space:pre-wrap;" x-text="intelAnswer"></div>
         </div>
 
-        <template x-if="intelSummary">
+        <template x-if="intelSummary && intelSummary.scope !== 'channel'">
           <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr));">
             <div class="glass rounded-2xl p-4">
               <div class="text-xs mb-1" style="color:var(--text-3);">Publish tomorrow</div>
@@ -4664,6 +5639,22 @@
           </div>
         </div>
 
+        <!-- channel switcher (multi-channel) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+        </div>
+
+        <div x-show="enginesData?.pipelines && accChannels.length > 1" class="text-xs mb-3" style="color:var(--text-3);"
+             x-text="'Showing the engines that work for ' + (accChannels.find(c => c.id === viewChannelId())?.title || 'this channel') +
+                     ' (' + engineRoles().map(r => enginesData.pipelines[r]?.label).filter(Boolean).join(' + ') + ') and the shared ones.'"></div>
+
         <div x-show="enginesData?.account_exhausted" class="glass rounded-2xl p-4 mb-4"
              style="border:1px solid rgba(239,68,68,0.4);background:rgba(239,68,68,0.06);">
           <div class="text-xs font-semibold" style="color:#ef4444;">⚠ Anthropic account out of credits</div>
@@ -4742,50 +5733,89 @@
 
         <div class="grid gap-6" style="grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));">
 
-          <!-- Channel Identity -->
-          <div class="glass rounded-2xl p-5 space-y-4">
-            <div class="flex items-center gap-2 mb-1">
+          <!-- Channel Identity (one profile per channel) -->
+          <div class="glass rounded-2xl p-5 space-y-3" style="grid-column: 1 / -1;">
+            <div class="flex items-center gap-2 flex-wrap">
               <span class="text-lg">🎯</span>
               <div class="text-sm font-semibold" style="color: var(--text-1);">Channel Identity</div>
+              <div class="text-xs" style="color: var(--text-3);">— who each channel is for. Used by Channel SEO, the planners and video descriptions.</div>
+              <div class="ml-auto flex gap-2">
+                <template x-for="ch in (accChannels.length ? accChannels.map(c => [c.id, ((c.roles||[]).includes('meditation') ? '🧘 ' : (c.roles||[]).includes('main') ? '▶ ' : '📺 ') + c.title])
+                                        : [['main','▶ Main pipeline'],['meditation','🧘 Meditation']])" :key="ch[0]">
+                  <button @click="loadIdentity(ch[0])" class="h-7 px-3 rounded-lg text-xs"
+                          :class="idChannel===ch[0] ? 'btn-primary' : 'btn-ghost'" x-text="ch[1]"></button>
+                </template>
+              </div>
             </div>
-            <div>
-              <label class="block text-xs font-medium mb-2" style="color: var(--text-3);">Channel Niche</label>
-              <input type="text" x-model="csNiche"
-                     placeholder="e.g. AI, technology, and productivity tools"
-                     class="input-field w-full">
-              <div class="text-xs mt-1" style="color: var(--text-4);">Describes your channel's topic — used in keyword research and scripts</div>
-            </div>
-            <div>
-              <label class="block text-xs font-medium mb-2" style="color: var(--text-3);">Channel Description</label>
-              <textarea x-model="csDescription" rows="3"
-                        placeholder="Brief description of your channel and what viewers can expect…"
-                        class="input-field w-full resize-none" style="line-height:1.5;"></textarea>
-            </div>
-          </div>
-
-          <!-- Seed Topics -->
-          <div class="glass rounded-2xl p-5 space-y-4">
-            <div class="flex items-center gap-2 mb-1">
-              <span class="text-lg">🌱</span>
-              <div class="text-sm font-semibold" style="color: var(--text-1);">Seed Topics</div>
-            </div>
-            <div class="text-xs" style="color: var(--text-3);">Keyword research starts from these topics. Add your niche's core subjects.</div>
-            <!-- Topic chips -->
-            <div class="flex flex-wrap gap-1.5 min-h-[40px] p-2 rounded-xl" style="background: rgba(0,0,0,0.2); border: 1px solid var(--border);">
-              <template x-for="(topic, idx) in csSeeds" :key="topic">
-                <div class="flex items-center gap-1 px-2 py-1 rounded-full text-xs"
-                     style="background: rgba(99,102,241,0.12); border: 1px solid rgba(99,102,241,0.2); color: var(--brand-lt);">
-                  <span x-text="topic"></span>
-                  <button @click="csSeeds.splice(idx,1)" class="ml-1 opacity-60 hover:opacity-100">✕</button>
+            <div class="text-xs" x-show="idTitle" style="color: var(--text-3);" x-text="'Connected YouTube channel: ' + idTitle"></div>
+            <div class="grid gap-3" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">
+              <div>
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Channel name</label>
+                <input type="text" x-model="idProfile.name" class="input-field w-full" placeholder="e.g. Calm Waves">
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Niche</label>
+                <input type="text" x-model="idProfile.niche" class="input-field w-full"
+                       :placeholder="idChannel==='meditation' ? 'e.g. sleep music & real nature ambience' : 'e.g. AI, technology and productivity tools'">
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Audience</label>
+                <input type="text" x-model="idProfile.audience" class="input-field w-full" placeholder="Who watches, and why">
+              </div>
+              <div style="grid-column: 1 / -1;">
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Description (what viewers can expect)</label>
+                <textarea x-model="idProfile.description" rows="3" class="input-field w-full resize-none" style="line-height:1.5;"></textarea>
+              </div>
+              <div style="grid-column: 1 / -1;">
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Seed topics <span style="color:var(--text-4);">(research starts here)</span></label>
+                <div class="flex flex-wrap gap-1.5 min-h-[36px] p-2 rounded-xl mb-2" style="background: rgba(0,0,0,0.2); border: 1px solid var(--border);">
+                  <template x-for="(topic, idx) in (idProfile.seed_topics || [])" :key="topic + idx">
+                    <div class="flex items-center gap-1 px-2 py-1 rounded-full text-xs"
+                         style="background: rgba(99,102,241,0.12); border: 1px solid rgba(99,102,241,0.2); color: var(--brand-lt);">
+                      <span x-text="topic"></span>
+                      <button @click="idProfile.seed_topics.splice(idx,1)" class="ml-1 opacity-60 hover:opacity-100">✕</button>
+                    </div>
+                  </template>
                 </div>
-              </template>
+                <div class="flex gap-2">
+                  <input type="text" x-model="idSeedInput" placeholder="Add a seed topic…" class="input-field flex-1"
+                         @keydown.enter="if(idSeedInput.trim()){(idProfile.seed_topics ||= []).push(idSeedInput.trim());idSeedInput=''}">
+                  <button @click="if(idSeedInput.trim()){(idProfile.seed_topics ||= []).push(idSeedInput.trim());idSeedInput=''}"
+                          class="h-9 px-3 rounded-xl btn-ghost text-xs">+ Add</button>
+                </div>
+              </div>
+              <div style="grid-column: 1 / -1;">
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Target keywords <span style="color:var(--text-4);">(comma separated — the searches you want to rank for)</span></label>
+                <input type="text" class="input-field w-full" :value="(idProfile.keywords || []).join(', ')"
+                       @change="idProfile.keywords = $event.target.value.split(',').map(x => x.trim()).filter(Boolean)">
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Upload schedule</label>
+                <input type="text" x-model="idProfile.upload_schedule" class="input-field w-full" placeholder="e.g. new video every day">
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Language</label>
+                <input type="text" x-model="idProfile.language" class="input-field w-full" placeholder="English">
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Tone / voice</label>
+                <input type="text" x-model="idProfile.tone" class="input-field w-full" placeholder="e.g. calm, warm, no hype">
+              </div>
+              <div>
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Links <span style="color:var(--text-4);">(one per line)</span></label>
+                <textarea rows="2" class="input-field w-full resize-none" :value="(idProfile.links || []).join('\n')"
+                          @change="idProfile.links = $event.target.value.split('\n').map(x => x.trim()).filter(Boolean)"></textarea>
+              </div>
+              <div style="grid-column: span 2;">
+                <label class="block text-xs font-medium mb-1" style="color: var(--text-3);">Notes for the AI</label>
+                <textarea rows="2" x-model="idProfile.notes" class="input-field w-full resize-none"
+                          placeholder="Anything else Claude should know (things to avoid, brand rules…)"></textarea>
+              </div>
             </div>
-            <div class="flex gap-2">
-              <input type="text" x-model="csSeedInput"
-                     @keydown.enter="if(csSeedInput.trim()){csSeeds.push(csSeedInput.trim());csSeedInput=''}"
-                     placeholder="Add a seed topic…" class="input-field flex-1">
-              <button @click="if(csSeedInput.trim()){csSeeds.push(csSeedInput.trim());csSeedInput=''}"
-                      class="h-9 px-3 rounded-xl btn-ghost text-xs">+ Add</button>
+            <div class="flex items-center gap-3">
+              <button @click="saveIdentity()" :disabled="idSaving" class="h-9 px-5 rounded-xl text-xs font-semibold btn-primary"
+                      x-text="idSaving ? 'Saving…' : ('Save identity of ' + (idProfile.name || idTitle || 'this channel'))"></button>
+              <span class="text-xs" :style="idStatus?.ok ? 'color:#34d399' : 'color:#f87171'" x-text="idStatus?.text || ''"></span>
             </div>
           </div>
 
@@ -4961,10 +5991,14 @@ function dash() {
     csVoiceStyle:        'professional',
     csCaptionStyle:      'classic',
     med: { videos: [], themes: {}, running: false },
-    medForm: { theme: '', minutes: 60, dry_run: false },
+    medForm: { theme: '', minutes: 90, dry_run: false },
+    medPlayer: null,
+    medTimer: null,
+    medSetDirty: false,
     medSet: {},
     medSched: { enabled: false, time: '02:30' },
     medBusy: false,
+    medUploading: {},
     medMsg: '',
     csPublishDelay:      2,
     csAutoShort:         false,
@@ -5005,6 +6039,43 @@ function dash() {
     seoCurrent:       null,
     seoAnalysis:      null,
     seoCurrentError:  null,
+    seoChannel:       'main',
+    accChannels:      [],
+    accAssign:        {},
+    accBusy:          false,
+    accMsg:           '',
+    accMsgOk:         true,
+    medPickChannel:   '',
+    tut:              { videos: [] },
+    tutSet:           {},
+    tutForm:          { topic: '', language: 'en', minutes: 8, dry_run: false },
+    tutBusy:          false,
+    tutMsg:           '',
+    tutPlayer:        null,
+    tutTimer:         null,
+    uploadKit:        null,
+    kitUrl:           '',
+    kitMsg:           '',
+    kitMsgOk:         true,
+    kitCopied:        '',
+    gwStatus:         { connected: false },
+    chOverview:       null,
+    viewChannel:      '',
+    chAnalytics:      {},
+    chVideos:         {},
+    chVideosLoading:  false,
+    medSchedMsg:      '',
+    chOverviewLoading: false,
+    gwBusy:           false,
+    gwMsg:            '',
+    idChannel:        'main',
+    idProfile:        { seed_topics: [], keywords: [], links: [] },
+    idTitle:          '',
+    idRoles:          [],
+    idSeedInput:      '',
+    idSaving:         false,
+    idStatus:         null,
+    seoChannels:      [],
     syncResult:         null,
     goalAnalysisResult: null,
 
@@ -5023,6 +6094,7 @@ function dash() {
     competitorNewInput: '',
     competitorAdding:   false,
     competitorScanning: false,
+    compAuto:           { enabled: true, interval_hours: 12, next_at: null, last_at: null },
     competitorLoading:  false,
     competitorSuggesting:  false,
     competitorSuggestions: [],
@@ -5037,7 +6109,7 @@ function dash() {
     // AI Engines
     enginesData:        null,
     enginesLoading:      false,
-    engineCategories:    ['Content Generation', 'Strategy', 'Intelligence'],
+    engineCategories:    ['Content Generation', 'Tutorial Studio', 'Meditation Studio', 'Channels', 'Strategy', 'Intelligence'],
     audienceRunning:     false,
 
     // Cost Analysis
@@ -5071,6 +6143,8 @@ function dash() {
     shortingSlug:     null,
     sheetUrl:         '',
     telegramOk:       null,
+    medConnected:     false,
+    medChannel:       '',
     syncingSheets:    false,
     secretsType:      'missing',
 
@@ -5080,7 +6154,16 @@ function dash() {
 
     // Settings modal
     showSettings: false,
-    settingsData: {},
+    keysList: [],
+    keysLoading: false,
+    keysSaving: false,
+    keyInputs: {},
+    keyReveal: {},
+    keyErrors: {},
+    keyTest: {},
+    keysMessage: '',
+    keysMessageOk: true,
+    tgStatus: {},
 
     // Optimizer
     optimizerData: {},
@@ -5257,6 +6340,8 @@ function dash() {
       if (section === 'intelligence') this.loadIntelligence();
       if (section === 'engines') this.loadEngines();
       if (section === 'meditation') this.loadMeditation();
+      if (section === 'tutorial') this.loadTutorial();
+      if (['videos', 'optimizer', 'analytics', 'shorts', 'schedule'].includes(section)) this.loadViewData();
     },
 
     // ── Channel ────────────────────────────────────────────────────────────
@@ -5291,22 +6376,116 @@ function dash() {
     // ── Settings modal ─────────────────────────────────────────────────────
     async openSettings() {
       this.showSettings = true;
-      try {
-        const r = await fetch('/api/settings');
-        const d = await r.json();
-        this.settingsData = d;
-      } catch(_) {}
+      this.keysMessage = '';
+      this.keyErrors = {};
+      this.keyTest = {};
+      this.keyInputs = {};
+      await this.loadApiKeys();
+      this.loadTelegramStatus();
     },
 
-    async saveSettings() {
+    async loadTelegramStatus() {
+      try { this.tgStatus = await (await fetch('/api/settings/telegram')).json(); } catch (_) {}
+    },
+
+    async loadApiKeys() {
+      this.keysLoading = true;
       try {
-        await fetch('/api/settings', {
+        const r = await fetch('/api/settings/keys');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        this._applyKeyStatus(await r.json());
+      } catch (e) {
+        this.keysMessageOk = false;
+        this.keysMessage = 'Could not load settings: ' + e.message;
+      }
+      this.keysLoading = false;
+    },
+
+    _applyKeyStatus(d) {
+      this.keysList = d.keys || [];
+      // Non-secret values (voice, chat id) are shown for editing; secrets stay masked.
+      for (const k of this.keysList) {
+        if (!k.secret && this.keyInputs[k.name] === undefined) this.keyInputs[k.name] = k.value || '';
+      }
+    },
+
+    keyGroups() {
+      return [...new Set(this.keysList.map(k => k.group))];
+    },
+
+    keysMissingRequired() {
+      return this.keysList.filter(k => k.required && !k.is_set).map(k => k.name);
+    },
+
+    async saveSettings(clear = []) {
+      const values = {};
+      for (const k of this.keysList) {
+        const v = (this.keyInputs[k.name] ?? '').trim();
+        if (k.secret ? v : (v !== (k.value || ''))) values[k.name] = v;
+        // Emptying a plain setting (e.g. the voice) removes it, back to the default.
+        if (!k.secret && !v && k.is_set && !clear.includes(k.name)) clear.push(k.name);
+      }
+      if (!Object.keys(values).length && !clear.length) {
+        this.keysMessageOk = true;
+        this.keysMessage = 'Nothing changed — paste a key into a field first.';
+        return;
+      }
+      this.keysSaving = true;
+      this.keysMessage = '';
+      this.keyErrors = {};
+      try {
+        const r = await fetch('/api/settings/keys', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(this.settingsData),
+          body: JSON.stringify({ values, clear }),
         });
-      } catch(_) {}
-      this.showSettings = false;
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          this.keyErrors = d.errors || {};
+          this.keysMessageOk = false;
+          this.keysMessage = d.error || 'Some keys look wrong — fix the fields marked in red.';
+        } else {
+          const saved = [...(d.saved || []), ...(d.cleared || [])];
+          for (const k of this.keysList) if (k.secret) this.keyInputs[k.name] = '';
+          this.keyInputs = { ...this.keyInputs };
+          this._applyKeyStatus(d);
+          this.keysMessageOk = true;
+          this.keysMessage = '✓ Saved ' + saved.length + ' setting(s). Active now, no restart needed.';
+          // Check new keys right away so the user knows they actually work.
+          for (const name of d.saved || []) {
+            if (this.keysList.find(k => k.name === name)?.testable) this.testKey(name);
+          }
+          if (typeof this.loadMeditation === 'function') this.loadMeditation();
+          if (saved.some(n => n.startsWith('TELEGRAM_'))) this.loadTelegramStatus();
+        }
+      } catch (e) {
+        this.keysMessageOk = false;
+        this.keysMessage = 'Save failed — is the dashboard still running? (' + e.message + ')';
+      }
+      this.keysSaving = false;
+    },
+
+    async clearKey(name) {
+      if (!confirm('Remove ' + name + ' from .env?')) return;
+      this.keyInputs[name] = '';
+      delete this.keyTest[name];
+      await this.saveSettings([name]);
+    },
+
+    async testKey(name) {
+      this.keyTest = { ...this.keyTest, [name]: { busy: true } };
+      try {
+        const r = await fetch('/api/settings/keys/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, value: (this.keyInputs[name] || '').trim() }),
+        });
+        const d = await r.json();
+        this.keyTest = { ...this.keyTest, [name]: { ok: d.ok, message: d.message } };
+        if (name === 'ANTHROPIC_API_KEY' && d.ok && typeof this.loadMeditation === 'function') this.loadMeditation();
+      } catch (e) {
+        this.keyTest = { ...this.keyTest, [name]: { ok: false, message: 'Test failed: ' + e.message } };
+      }
     },
 
     // ── Schedule ───────────────────────────────────────────────────────────
@@ -5398,7 +6577,7 @@ function dash() {
     async loadPerVideoAnalytics() {
       this.perVideoLoading = true;
       try {
-        const r = await fetch('/api/analytics/per-video');
+        const r = await fetch('/api/analytics/per-video?channel=' + encodeURIComponent(this.viewChannelId() || 'main'));
         const d = await r.json();
         this.perVideoData = d.videos || [];
       } catch(_) {}
@@ -5513,12 +6692,21 @@ function dash() {
     async loadCompetitors() {
       this.competitorLoading = true;
       try {
-        const r = await fetch('/api/competitors');
+        const r = await fetch('/api/competitors?channel=' + encodeURIComponent(this.viewChannelId() || 'all'));
         const d = await r.json();
         this.competitorChannels = d.channels || [];
         this.competitorVideos   = d.top_videos || [];
+        if (d.auto_scan) this.compAuto = d.auto_scan;
       } catch(_) {}
       this.competitorLoading = false;
+    },
+    async setAutoScan(changes) {
+      try {
+        const r = await fetch('/api/competitors/auto-scan', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes) });
+        const d = await r.json();
+        if (r.ok) this.compAuto = d; else alert(d.error || 'Could not change the auto-scan setting');
+      } catch (e) { alert('Could not change the auto-scan setting: ' + e.message); }
     },
     async addCompetitor() {
       if (!this.competitorNewInput.trim()) return;
@@ -5526,12 +6714,17 @@ function dash() {
       try {
         const r = await fetch('/api/competitors/add', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ channel: this.competitorNewInput.trim() }),
+          body: JSON.stringify({ channel: this.competitorNewInput.trim(), for_channel: this.viewChannelId() || null }),
         });
         const d = await r.json();
         if (d.added) { this.competitorNewInput = ''; await this.loadCompetitors(); }
       } catch(_) {}
       this.competitorAdding = false;
+    },
+    async moveCompetitor(channelId, mine) {
+      await fetch('/api/competitors/' + channelId + '/owner', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: mine }) });
+      await this.loadCompetitors();
     },
     async removeCompetitor(channelId) {
       try {
@@ -5542,7 +6735,7 @@ function dash() {
     async suggestCompetitors() {
       this.competitorSuggesting = true;
       try {
-        const r = await fetch('/api/competitors/suggest');
+        const r = await fetch('/api/competitors/suggest?channel=' + encodeURIComponent(this.viewChannelId() || 'main'));
         const d = await r.json();
         this.competitorSuggestions = d.suggestions || [];
       } catch(_) {}
@@ -5568,7 +6761,7 @@ function dash() {
     async loadIntelligence() {
       this.intelLoading = true;
       try {
-        const r = await fetch('/api/intelligence/summary');
+        const r = await fetch('/api/intelligence/summary?channel=' + encodeURIComponent(this.viewChannelId() || 'main'));
         this.intelSummary = await r.json();
       } catch(_) {}
       this.intelLoading = false;
@@ -5580,7 +6773,7 @@ function dash() {
       try {
         const r = await fetch('/api/intelligence/ask', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ question: this.intelQuestion.trim() }),
+          body: JSON.stringify({ question: this.intelQuestion.trim(), channel: this.viewChannelId() || null }),
         });
         const d = await r.json();
         this.intelAnswer = d.answer || '';
@@ -5602,6 +6795,10 @@ function dash() {
     },
 
     // ── AI Engines ────────────────────────────────────────────────────────────
+    engineRoles() {
+      const ch = this.accChannels.find(c => c.id === this.viewChannelId());
+      return ch?.roles?.length ? ch.roles : ['main'];
+    },
     async loadEngines() {
       this.enginesLoading = true;
       try {
@@ -5613,7 +6810,9 @@ function dash() {
     get enginesByCategory() {
       const out = {};
       if (!this.enginesData?.engines) return out;
+      const roles = this.engineRoles();
       for (const [key, e] of Object.entries(this.enginesData.engines)) {
+        if (this.accChannels.length > 1 && e.pipeline !== 'all' && !roles.includes(e.pipeline || 'main')) continue;
         const cat = e.category || 'Other';
         (out[cat] = out[cat] || []).push({ key, ...e });
       }
@@ -5681,10 +6880,35 @@ function dash() {
       return Math.round(diff/3600)+'h ago';
     },
 
+    seoConnected() {
+      return !!this.seoChannelInfo()?.connected;
+    },
+    seoChannelInfo() {
+      return this.seoChannels.find(c => c.id === this.seoChannel);
+    },
+    async loadSeoChannels() {
+      await this.loadAccChannels();
+      // role names ("main"/"meditation") → the channel assigned to that role
+      if (this.accAssign[this.seoChannel]) this.seoChannel = this.accAssign[this.seoChannel];
+      if (!this.seoConnected()) {
+        const first = this.seoChannels.find(c => c.connected);
+        if (first) this.seoChannel = first.id;
+      }
+    },
+    async switchSeoChannel(id) {
+      if (id === this.seoChannel) return;
+      this.seoChannel = id;
+      this.seoCurrent = null; this.seoAnalysis = null; this.seoData = null; this.seoDesc = '';
+      this.seoKeywords = []; this.seoScore = null; this.seoApplyResult = null; this.seoCurrentError = null;
+      this.seoChannelName = ''; this.seoNiche = '';
+      await this.loadChannelSeo();
+    },
+
     async loadChannelSeo() {
+      await this.loadSeoChannels();
       // Load last saved/generated SEO data from disk
       try {
-        const r = await fetch('/api/channel-seo');
+        const r = await fetch('/api/channel-seo?channel=' + this.seoChannel);
         const d = await r.json();
         this.seoData = d;
         if (d.description)  this.seoDesc       = d.description;
@@ -5693,8 +6917,8 @@ function dash() {
         if (d.niche)        this.seoNiche       = d.niche;
         if (this.seoDesc)   await this.scoreChannelSeo();
       } catch(_) {}
-      // Also fetch live channel state if token available
-      if (this.tokenOk && !this.seoCurrent?.connected) {
+      // Also fetch live channel state if this channel is connected
+      if (this.seoConnected() && !this.seoCurrent?.connected) {
         await this.fetchCurrentSeo();
       }
     },
@@ -5703,7 +6927,7 @@ function dash() {
       this.seoFetching     = true;
       this.seoCurrentError = null;
       try {
-        const r   = await fetch('/api/channel-seo/current');
+        const r   = await fetch('/api/channel-seo/current?channel=' + this.seoChannel);
         const txt = await r.text();
         let d;
         try { d = JSON.parse(txt); }
@@ -5724,7 +6948,7 @@ function dash() {
     },
 
     async runFullSeoOptimize() {
-      if (!this.tokenOk) return;
+      if (!this.seoConnected()) return;
       this.seoCurrentError = null;
       // Step 1: Fetch current channel state from YouTube
       const fetchOk = await this.fetchCurrentSeo();
@@ -5740,12 +6964,13 @@ function dash() {
           method:  'POST',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({
+            channel:             this.seoChannel,
             current_description: this.seoCurrent.description || '',
             current_keywords:    this.seoCurrent.keywords    || [],
           }),
         });
-        if (!ar.ok) throw new Error(`Analyze API returned ${ar.status}`);
-        const analysis = await ar.json();
+        const analysis = await ar.json().catch(() => ({}));
+        if (!ar.ok && !analysis.error) throw new Error(`Analyze API returned ${ar.status}`);
         if (analysis.error) throw new Error(analysis.error);
         this.seoAnalysis = analysis;
       } catch(e) {
@@ -5766,10 +6991,10 @@ function dash() {
           method:  'POST',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({
-            niche:                this.seoNiche    || this.csNiche || '',
-            channel_name:         this.seoChannelName || this.seoCurrent?.channel_name || this.analytics?.channel?.title || '',
-            seed_topics:          this.csSeeds     || [],
-            top_videos:           this.agentData?.insights?.top_videos || [],
+            channel:              this.seoChannel,
+            channel_name:         this.seoCurrent?.channel_name || this.seoChannelName || '',
+            top_videos:           (this.seoCurrent?.top_videos?.length ? this.seoCurrent.top_videos
+                                   : (this.seoChannel === 'main' ? (this.agentData?.insights?.top_videos || []) : [])),
             subscriber_count:     this.seoCurrent?.subscribers || this.analytics?.summary?.subscribers || 0,
             video_count:          this.seoCurrent?.video_count || this.videos?.length || 0,
             custom_notes:         this.seoCustomNotes || '',
@@ -5779,7 +7004,7 @@ function dash() {
           }),
         });
         const d = await r.json();
-        if (d.error) { alert('Generate error: ' + d.error); return; }
+        if (d.error) { this.seoCurrentError = 'Generate failed: ' + d.error; this.seoGenerating = false; return; }
         this.seoData     = d;
         this.seoDesc     = d.description || '';
         this.seoKeywords = Array.isArray(d.keywords) ? d.keywords : [];
@@ -5814,6 +7039,7 @@ function dash() {
           method:  'POST',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({
+            channel:     this.seoChannel,
             description: this.seoDesc,
             keywords:    this.seoKeywords,
           }),
@@ -5834,11 +7060,70 @@ function dash() {
     async loadMeditation() {
       try {
         const d = await (await fetch('/api/meditation/status')).json();
+        const keepLog = this.med.running && d.running && (this.med.log_tail || []).length > (d.log_tail || []).length;
+        if (keepLog) d.log_tail = this.med.log_tail;
         this.med = d;
-        this.medSet = { ...(d.settings || {}) };
-        if (!this.medForm.minutes) this.medForm.minutes = d.settings?.target_minutes || 60;
+        if (!this.medSetDirty) this.medSet = { ...(d.settings || {}) };
+        if (!this.medForm.minutes) this.medForm.minutes = d.settings?.target_minutes || 90;
         this.medSched = { enabled: !!d.schedule?.enabled, time: d.schedule?.time || '02:30' };
+        // poll while a run is active and the page is open
+        if (d.running && !this.medTimer) {
+          this.medTimer = setInterval(() => {
+            if (this.activeSection !== 'meditation') return;
+            this.loadMeditation();
+          }, 3000);
+        } else if (!d.running && this.medTimer) {
+          clearInterval(this.medTimer); this.medTimer = null;
+        }
+        this.$nextTick(() => { const el = this.$refs.medlog; if (el) el.scrollTop = el.scrollHeight; });
       } catch (e) { this.medMsg = String(e); }
+    },
+    medLatest() {
+      const slug = this.med.current_run?.slug;
+      const vids = this.med.videos || [];
+      return (slug && vids.find(v => v.slug === slug)) || vids[0] || null;
+    },
+    medRunLabel() {
+      const st = this.med.current_run?.state;
+      return { running: 'running', gate_passed: 'ready (dry run)', scheduled: 'uploaded & scheduled',
+               held: 'held for review', failed: 'failed', stopped: 'stopped' }[st] || st || '';
+    },
+    medDur(st) {
+      if (!st.t0) return '';
+      const end = st.t1 ? new Date(st.t1) : new Date();
+      const s = Math.max(0, Math.round((end - new Date(st.t0)) / 1000));
+      return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's';
+    },
+    medSizeGb() {
+      const mbps = (this.med.typical_mbps || {})[this.medSet.resolution || '1080p'] || 12;
+      const mins = Number(this.medForm.minutes || this.medSet.target_minutes || 60);
+      // final video + temporary loop parts while rendering
+      return mbps * mins * 60 / 8 / 1000 + mbps * 60 / 8 / 1000 * 12 * 2.5;
+    },
+    async setResolution(res) {
+      this.medSet.resolution = res;
+      const d = await (await fetch('/api/meditation/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resolution: res }) })).json();
+      this.medMsg = d.ok ? ('Resolution set to ' + res + ' for the next video.') : ('Check settings: ' + (d.problems || []).join('; '));
+    },
+    async setVisualMode(mode) {
+      this.medSet.visual_mode = mode;
+      await fetch('/api/meditation/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visual_mode: mode }) });
+    },
+    async uploadClientSecrets(ev) {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      let body;
+      try { body = JSON.parse(await f.text()); } catch (e) { this.medMsg = 'That file is not valid JSON.'; return; }
+      let d = {};
+      try {
+        d = await (await fetch('/api/meditation/client-secrets', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+      } catch (e) { d = { ok: false, error: e.message }; }
+      this.medMsg = d.ok ? '✅ client_secrets.json saved. Now press 🔗 Connect channel.' : ('Error: ' + d.error);
+      ev.target.value = '';
+      await this.loadMeditation();
     },
     async runMeditation() {
       this.medBusy = true; this.medMsg = '';
@@ -5846,20 +7131,30 @@ function dash() {
         body: JSON.stringify({ count: 1, minutes: this.medForm.minutes, theme: this.medForm.theme || null,
                                dry_run: this.medForm.dry_run }) });
       const d = await r.json();
-      this.medMsg = d.error || 'Started — follow progress in the live log.';
+      this.medMsg = d.error || 'Started. Claude is planning the video…';
       this.medBusy = false;
-      await this.loadMeditation();
+      this.med.log_tail = [];
+      setTimeout(() => this.loadMeditation(), 800);
     },
     async stopMeditation() {
       await fetch('/api/meditation/stop', { method: 'POST' });
-      this.medMsg = 'Stop requested — it halts after the current segment; run again to resume.';
+      this.medMsg = 'Stop requested. It stops after the current step; press Generate again to resume.';
     },
     async connectMeditation() {
-      this.medBusy = true; this.medMsg = 'A Google login opened in your browser — pick the meditation channel…';
-      const d = await (await fetch('/api/meditation/connect', { method: 'POST' })).json();
-      this.medMsg = d.ok ? ('Connected: ' + d.channel) : ('Error: ' + d.error);
+      this.medBusy = true;
+      this.medMsg = 'A Google login opened in your browser — sign in and pick the meditation channel (brand account). '
+        + (this.med.client_secrets?.needs_redirect_setup
+           ? 'If Google shows "redirect_uri_mismatch", the redirect URI is not added yet (see step 2); this attempt then gives up after 3 minutes.'
+           : 'Waiting up to 3 minutes…');
+      try {
+        const d = await (await fetch('/api/meditation/connect', { method: 'POST' })).json();
+        this.medMsg = d.ok ? ('✅ Connected: ' + d.channel + ' — you can now approve & upload videos.') : ('Error: ' + d.error);
+      } catch (e) {
+        this.medMsg = 'Connect failed: ' + e.message;
+      }
       this.medBusy = false;
       await this.loadMeditation();
+      await this.loadAccChannels();
     },
     async saveMeditationSettings() {
       this.medBusy = true;
@@ -5867,14 +7162,120 @@ function dash() {
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.medSet) })).json();
       await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...this.medSched, count: 1, minutes: this.medSet.target_minutes }) });
-      this.medMsg = d.ok ? 'Saved.' : ('Check settings: ' + (d.problems || []).join('; '));
+      this.medSetDirty = false;
+      this.medMsg = d.ok ? 'Settings saved.' : ('Check settings: ' + (d.problems || []).join('; '));
       this.medBusy = false;
       await this.loadMeditation();
     },
     async approveMeditation(slug) {
-      await fetch('/api/meditation/' + slug + '/approve', { method: 'POST' });
-      this.medMsg = 'Uploading ' + slug + '… (see the live log)';
-      setTimeout(() => this.loadMeditation(), 4000);
+      if (!this.med.channel_connected) {
+        this.medMsg = this.med.client_secrets?.ok
+          ? 'Connect the meditation channel first: press 🔗 Connect channel in Setup (step 3).'
+          : 'Before uploading: upload client_secrets.json (Setup step 2), then press 🔗 Connect channel (step 3).';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      this.medUploading = { ...this.medUploading, [slug]: true };
+      try {
+        const r = await fetch('/api/meditation/' + slug + '/approve', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          this.medMsg = 'Upload not started: ' + (d.error || ('HTTP ' + r.status));
+          this.medUploading = { ...this.medUploading, [slug]: false };
+        } else if (d.status === 'already_uploaded') {
+          this.medMsg = 'Already uploaded: https://youtu.be/' + d.video_id;
+          this.medUploading = { ...this.medUploading, [slug]: false };
+        } else {
+          this.medMsg = 'Uploading… this can take several minutes for a long video. You can keep using the dashboard.';
+        }
+      } catch (e) {
+        this.medMsg = 'Upload request failed: ' + e.message;
+        this.medUploading = { ...this.medUploading, [slug]: false };
+      }
+      await this.loadMeditation();
+    },
+    _kitBase(kind) {
+      return kind === 'tutorial' ? '/api/tutorial/' : '/api/meditation/';
+    },
+    async openUploadKit(slug, kind = 'meditation') {
+      this.kitUrl = ''; this.kitMsg = ''; this.kitCopied = '';
+      try {
+        const r = await fetch(this._kitBase(kind) + slug + '/upload-kit');
+        const d = await r.json();
+        if (!r.ok) { this.medMsg = 'Upload kit: ' + (d.error || r.status); return; }
+        this.uploadKit = d;
+      } catch (e) { this.medMsg = 'Upload kit failed: ' + e.message; }
+    },
+    async copyKit(field) {
+      try { await navigator.clipboard.writeText(this.uploadKit[field] || ''); this.kitCopied = field;
+            setTimeout(() => { if (this.kitCopied === field) this.kitCopied = ''; }, 2000); }
+      catch (_) { this.kitMsgOk = false; this.kitMsg = 'Copy failed — select the text and press Ctrl+C.'; }
+    },
+    async openKitFolder() {
+      const d = await (await fetch(this._kitBase(this.uploadKit.kind) + this.uploadKit.slug + '/open-folder', { method: 'POST' })).json();
+      this.kitMsgOk = !!d.ok;
+      this.kitMsg = d.ok ? ('Opened: ' + d.folder) : ('Open it yourself: ' + (d.folder || this.uploadKit.folder));
+    },
+    async markKitUploaded() {
+      const r = await fetch(this._kitBase(this.uploadKit.kind) + this.uploadKit.slug + '/mark-uploaded', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: this.kitUrl.trim() }) });
+      const d = await r.json();
+      this.kitMsgOk = !!d.ok;
+      this.kitMsg = d.ok ? ('✓ Recorded: https://youtu.be/' + d.video_id) : ('Error: ' + d.error);
+      if (d.ok) { await (this.uploadKit.kind === 'tutorial' ? this.loadTutorial() : this.loadMeditation());
+                  this.loadChannelsOverview(true); setTimeout(() => { this.uploadKit = null; }, 1200); }
+    },
+    async loadTutorial() {
+      try {
+        const d = await (await fetch('/api/tutorial/status')).json();
+        this.tut = d;
+        this.tutSet = d.settings || {};
+        if (!this.tutFormInit) { this.tutForm.language = this.tutSet.language || 'en';
+                                 this.tutForm.minutes = this.tutSet.target_minutes || 8; this.tutFormInit = true; }
+        if (d.running && !this.tutTimer) {
+          this.tutTimer = setInterval(() => { if (this.activeSection === 'tutorial') this.loadTutorial(); }, 3000);
+        } else if (!d.running && this.tutTimer) { clearInterval(this.tutTimer); this.tutTimer = null; }
+      } catch (_) {}
+    },
+    async saveTutSettings(changes) {
+      this.tutSet = { ...this.tutSet, ...changes };
+      const d = await (await fetch('/api/tutorial/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(changes) })).json();
+      if (d.settings) this.tutSet = d.settings;
+      if (!d.ok) this.tutMsg = 'Check settings: ' + (d.problems || []).join('; ');
+    },
+    async runTutorial() {
+      this.tutBusy = true; this.tutMsg = '';
+      await this.saveTutSettings({ language: this.tutForm.language });
+      const r = await fetch('/api/tutorial/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(this.tutForm) });
+      const d = await r.json();
+      this.tutMsg = d.error || 'Started — Claude is writing the lesson. A 8-minute tutorial takes about 5-15 minutes.';
+      this.tutBusy = false;
+      setTimeout(() => this.loadTutorial(), 800);
+    },
+    async stopTutorial() {
+      await fetch('/api/tutorial/stop', { method: 'POST' });
+      this.tutMsg = 'Stop requested — it stops after the current segment; Generate again to resume.';
+    },
+    async approveTutorial(slug) {
+      const r = await fetch('/api/tutorial/' + slug + '/approve', { method: 'POST' });
+      const d = await r.json().catch(() => ({}));
+      this.tutMsg = r.ok ? (d.status === 'already_uploaded' ? 'Already uploaded.' : 'Uploading… (about a minute per 100 MB)')
+                         : ('Upload not started: ' + (d.error || r.status));
+      await this.loadTutorial();
+    },
+    async rejectTutorial(slug) {
+      if (!confirm('Reject this tutorial? It will never be uploaded.')) return;
+      await fetch('/api/tutorial/' + slug + '/reject', { method: 'POST' });
+      await this.loadTutorial();
+    },
+    async disconnectMeditation() {
+      if (!window.confirm('Stop Meditation Studio uploading to this channel? You can pick another channel afterwards.')) return;
+      await fetch('/api/meditation/disconnect', { method: 'POST' });
+      this.medMsg = 'Meditation Studio no longer uploads to that channel (it stays connected on the Account page).';
+      await this.loadMeditation();
+      await this.loadAccChannels();
     },
     async rejectMeditation(slug) {
       if (!window.confirm('Reject this meditation video? It will never be uploaded.')) return;
@@ -5887,7 +7288,7 @@ function dash() {
       this.seoApplying    = true;
       this.seoApplyResult = null;
       try {
-        const r = await fetch('/api/channel-seo/revert', { method: 'POST' });
+        const r = await fetch('/api/channel-seo/revert?channel=' + this.seoChannel, { method: 'POST' });
         const d = await r.json();
         this.seoApplyResult = d.ok ? { ok: true } : d;
         if (d.ok) {
@@ -6028,6 +7429,38 @@ function dash() {
         this.csAutoReplyOnUpload = d.auto_reply_on_upload  ?? true;
         if (d.monthly_budget_usd) this.costBudget = d.monthly_budget_usd;
       } catch(_) {}
+      this.loadIdentity(this.idChannel);
+    },
+
+    async loadIdentity(cid) {
+      this.idChannel = cid || this.idChannel;
+      if (this.accAssign[this.idChannel]) this.idChannel = this.accAssign[this.idChannel];
+      this.idStatus = null;
+      try {
+        const d = await (await fetch('/api/channels/' + this.idChannel + '/profile')).json();
+        this.idProfile = d.profile || {};
+        this.idTitle = d.title || '';
+        this.idRoles = d.roles || [];
+      } catch (e) { this.idStatus = { ok: false, text: 'Could not load: ' + e.message }; }
+    },
+
+    async saveIdentity() {
+      this.idSaving = true;
+      try {
+        const r = await fetch('/api/channels/' + this.idChannel + '/profile', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profile: this.idProfile }) });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+        this.idProfile = d.profile;
+        if (this.idChannel === 'main' || (this.idRoles || []).includes('main')) {   // keep the pipeline form in sync
+          this.csNiche = d.profile.niche; this.csDescription = d.profile.description;
+          this.csSeeds = [...(d.profile.seed_topics || [])];
+        }
+        this.idStatus = { ok: true, text: '✓ Saved' };
+      } catch (e) { this.idStatus = { ok: false, text: 'Save failed: ' + e.message }; }
+      this.idSaving = false;
+      setTimeout(() => { this.idStatus = null; }, 4000);
     },
 
     async saveChannelSettings() {
@@ -6123,6 +7556,10 @@ function dash() {
         this.tokenOk         = msg.token_ok;
         this.secretsOk       = msg.secrets_ok;
         this.secretsType     = msg.secrets_type || 'missing';
+        this.medConnected    = !!msg.meditation_connected;
+        this.medChannel      = msg.meditation_channel || '';
+        this._checkTelegram();
+        this.loadAccChannels();
         this.oauthInProgress = msg.oauth_running || false;
         if (msg.channel) this.channel = msg.channel;
         return;
@@ -6229,6 +7666,28 @@ function dash() {
         return;
       }
       if (msg.type === 'meditation_end') { this.loadMeditation(); }
+      if (msg.type === 'tutorial_end') { this.loadTutorial(); }
+      if (msg.type === 'tutorial_log') { (this.tut.log_tail ||= []).push({ level: msg.level, text: msg.text }); }
+      if (msg.type === 'tutorial_upload') {
+        this.tutMsg = msg.ok ? ('✅ Uploaded: https://youtu.be/' + msg.video_id + ' — until the API audit passes it may stay private; use 📋 Manual meanwhile.')
+                             : ('❌ Upload failed: ' + msg.error);
+        this.loadTutorial();
+      }
+      if (msg.type === 'meditation_upload') {
+        this.medUploading = { ...this.medUploading, [msg.slug]: false };
+        this.medMsg = msg.ok ? ('✅ Uploaded: https://youtu.be/' + msg.video_id +
+                                ' — if YouTube Studio shows it as "Private (locked)", the API project still needs the audit; use 📋 Upload manually meanwhile.')
+                             : ('❌ Upload failed: ' + msg.error);
+        this.loadMeditation();
+      }
+      if (msg.type === 'meditation_log') {
+        if (!this.med.log_tail) this.med.log_tail = [];
+        this.med.log_tail.push({ level: msg.level, text: msg.text });
+        if (this.med.log_tail.length > 300) this.med.log_tail.splice(0, this.med.log_tail.length - 300);
+        if (/(^|\s)(> |OK )/.test(msg.text.replace(/^\d{4}-\d{2}-\d{2} [\d:,]+ \[\w+\] [\w._]+: ?/, ''))) this.loadMeditation();
+        this.$nextTick(() => { const el = this.$refs.medlog; if (el) el.scrollTop = el.scrollHeight; });
+        return;
+      }
       if (msg.type === 'log') {
         const tsMatch = msg.text.match(/^(\d{4}-\d{2}-\d{2} [\d:,]+)/);
         const ts      = tsMatch ? tsMatch[1].replace(',', '.') : '';
@@ -6460,13 +7919,160 @@ function dash() {
       setTimeout(() => { this.syncingSheets = false; this._loadSheetUrl(); }, 5000);
     },
 
+    viewChannelId() {
+      return this.viewChannel || this.accAssign.main || this.accChannels[0]?.id || '';
+    },
+    isMainView() {
+      return !this.accChannels.length || !this.accAssign.main || this.viewChannelId() === this.accAssign.main;
+    },
+    isMedView() {
+      return !!this.accAssign.meditation && this.viewChannelId() === this.accAssign.meditation;
+    },
+    get anv() {
+      return this.isMainView() ? this.analytics : (this.chAnalytics[this.viewChannelId()] || null);
+    },
+    viewVideos() {
+      return this.chVideos[this.viewChannelId()] || [];
+    },
+    seoAvg() {
+      const v = this.viewVideos();
+      return v.length ? Math.round(v.reduce((t, x) => t + (x.seo?.score || 0), 0) / v.length) : 0;
+    },
+    setViewChannel(id) {
+      this.viewChannel = id;
+      this.loadViewData(true);
+    },
+    async loadViewData(force = false) {
+      const sec = this.activeSection;
+      if (sec === 'analytics') { this.loadChannelAnalytics(force); this.loadPerVideoAnalytics(); }
+      if (['videos', 'optimizer', 'shorts'].includes(sec)) this.loadChannelVideos(force);
+      if ((sec === 'videos' && this.isMedView()) || sec === 'schedule') this.loadMeditation();
+      if (sec === 'competitors') this.loadCompetitors();
+      if (sec === 'intelligence') this.loadIntelligence();
+      if (sec === 'engines' && !this.enginesData) this.loadEngines();
+    },
+    async loadChannelAnalytics(force = false) {
+      if (this.isMainView()) { if (force || !this.analytics) await this.fetchAnalytics(); return; }
+      const id = this.viewChannelId();
+      if (this.chAnalytics[id] && !force) return;
+      this.analyticsLoading = true;
+      try {
+        const d = await (await fetch('/api/youtube/analytics?channel=' + encodeURIComponent(id))).json();
+        this.chAnalytics = { ...this.chAnalytics, [id]: d };
+      } catch (e) { this.chAnalytics = { ...this.chAnalytics, [id]: { connected: false, reason: e.message } }; }
+      this.analyticsLoading = false;
+    },
+    async loadChannelVideos(force = false) {
+      const id = this.viewChannelId();
+      if (!id || (this.chVideos[id] && !force)) return;
+      this.chVideosLoading = true;
+      try {
+        const d = await (await fetch('/api/analytics/per-video?channel=' + encodeURIComponent(id))).json();
+        this.chVideos = { ...this.chVideos, [id]: d.videos || [] };
+      } catch (_) {}
+      this.chVideosLoading = false;
+    },
+    async saveMedSchedule() {
+      const r = await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...this.medSched, count: 1, minutes: this.medSet.target_minutes || 60 }) });
+      this.medSchedMsg = r.ok ? ('✓ Saved — ' + (this.medSched.enabled ? 'daily at ' + this.medSched.time : 'off')) : 'Save failed';
+      setTimeout(() => { this.medSchedMsg = ''; }, 4000);
+    },
+    async loadChannelsOverview(refresh = false) {
+      this.chOverviewLoading = true;
+      try {
+        const r = await fetch('/api/channels/overview' + (refresh ? '?refresh=true' : ''));
+        if (r.ok) this.chOverview = await r.json();
+      } catch (_) {}
+      this.chOverviewLoading = false;
+    },
+    async connectWorkspace() {
+      this.gwBusy = true; this.gwMsg = 'A Google login opened in your browser — choose the Google account for Drive & Sheets…';
+      try {
+        const r = await fetch('/api/google-workspace/connect', { method: 'POST' });
+        const d = await r.json();
+        if (d.ok) { this.gwStatus = d; this.gwMsg = '✓ Google Drive & Sheets connected'; }
+        else { this.gwMsg = 'Error: ' + d.error; }
+      } catch (e) { this.gwMsg = 'Error: ' + e.message; }
+      this.gwBusy = false;
+    },
+    async loadAccChannels() {
+      try { this.gwStatus = await (await fetch('/api/google-workspace')).json(); } catch (_) {}
+      try {
+        const d = await (await fetch('/api/channels')).json();
+        this.accChannels = d.channels || [];
+        this.accAssign = d.assign || {};
+        this.seoChannels = this.accChannels;
+        this.tokenOk = !!this.accAssign.main && this.accChannels.some(c => c.id === this.accAssign.main && c.connected);
+        this.medConnected = !!this.accAssign.meditation;
+        if (!this.chOverview || this.chOverview.channels?.length !== this.accChannels.length) this.loadChannelsOverview();
+      } catch (_) {}
+    },
+    async addChannel(role, full) {
+      this.accBusy = true; this.accMsg = '';
+      try {
+        const r = await fetch('/api/channels/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role, full }) });
+        const d = await r.json();
+        this.accMsgOk = !!d.ok;
+        this.accMsg = d.ok ? (d.already ? ('ℹ ' + d.message)
+                              : ('✓ Connected: ' + d.title + (d.roles?.length ? ' (' + d.roles.join(', ') + ')' : '') +
+                                 ' — choose below which pipeline uploads to it.')) : ('Error: ' + d.error);
+        this.accMsgOk = d.ok && !d.already;
+      } catch (e) { this.accMsgOk = false; this.accMsg = 'Error: ' + e.message; }
+      this.accBusy = false;
+      await this.loadAccChannels();
+      this.loadChannelsOverview(true);
+    },
+    async toggleChannelRole(ch, role) {
+      const on = !(ch.roles || []).includes(role);
+      if (on && this.accAssign[role] && this.accAssign[role] !== ch.id) {
+        const cur = this.accChannels.find(c => c.id === this.accAssign[role]);
+        if (!confirm('Switch the ' + (role === 'main' ? 'main pipeline' : 'Meditation Studio') + ' from "' +
+                     (cur?.title || 'the current channel') + '" to "' + ch.title + '"?')) return;
+      }
+      this.accBusy = true;
+      try {
+        const r = await fetch('/api/channels/' + ch.id + '/assign', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, on }) });
+        const d = await r.json();
+        this.accMsgOk = !!d.ok;
+        this.accMsg = d.ok ? ((on ? '✓ ' : '') + (role === 'main' ? 'Main pipeline' : 'Meditation Studio') +
+                              (on ? ' now uploads to ' + ch.title : ' no longer uploads to ' + ch.title)) : ('Error: ' + d.error);
+      } catch (e) { this.accMsgOk = false; this.accMsg = 'Error: ' + e.message; }
+      this.accBusy = false;
+      await this.loadAccChannels();
+      this.loadChannelsOverview(true);
+    },
+    async disconnectChannel(ch) {
+      if (!confirm('Disconnect "' + ch.title + '"? Its saved login is removed and no pipeline will upload to it. ' +
+                   'Videos already on YouTube are not affected.')) return;
+      this.accBusy = true;
+      try {
+        await fetch('/api/channels/' + ch.id + '/disconnect', { method: 'POST' });
+        this.accMsgOk = true; this.accMsg = 'Disconnected: ' + ch.title;
+      } catch (e) { this.accMsgOk = false; this.accMsg = 'Error: ' + e.message; }
+      this.accBusy = false;
+      await this.loadAccChannels();
+      this.loadChannelsOverview(true);
+    },
+
+    async _checkTelegram() {
+      // Real status on load (bot listening + chat reachable) instead of "Unknown" until a test.
+      try {
+        const d = await (await fetch('/api/settings/telegram')).json();
+        this.tgStatus = d;
+        this.telegramOk = d.running && d.chat_ok === true ? true : (d.running === false || d.chat_ok === false ? false : null);
+      } catch (_) {}
+    },
+
     async testTelegram() {
       this.telegramOk = null;
       try {
         const r = await fetch('/api/telegram/test', { method: 'POST' });
         const d = await r.json();
         this.telegramOk = d.ok;
-        setTimeout(() => this.telegramOk = null, 5000);
+        setTimeout(() => this._checkTelegram(), 5000);
       } catch(e) { this.telegramOk = false; }
     },
 

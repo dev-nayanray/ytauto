@@ -25,6 +25,7 @@ BASE = Path(__file__).resolve().parent.parent
 
 
 _ws_clients: list[WebSocket] = []
+_restart_telegram = None   # set by dashboard.py: async () -> restart the Telegram command listener
 
 
 _running: bool = False

@@ -35,13 +35,11 @@ HEADER_ROW  = [
 
 
 def _get_creds():
-    from google.oauth2.credentials import Credentials
-    from google.auth.transport.requests import Request
-    from upload import SCOPES
-    creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
-    if creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-    return creds
+    from upload import load_credentials, workspace_token_file
+    tok = workspace_token_file()
+    if tok is None:
+        raise RuntimeError("Google Sheets is not connected — Account → Google Drive & Sheets → Connect")
+    return load_credentials(tok)
 
 
 def _sheets_service():

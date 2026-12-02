@@ -535,25 +535,102 @@ async def _agent_learn_task() -> None:
         await _core._task_end("agent_learn")
 
 
+def _resolve_mine(channel: str | None) -> str | None:
+    import channels as _ch
+    if not channel or channel == "all":
+        return None
+    return _ch.resolve(channel) or channel
+
+
 @router.get("/api/competitors")
-async def list_competitors() -> JSONResponse:
-    """Configured competitor channels + their most recent tracked videos."""
+async def list_competitors(channel: str = "all") -> JSONResponse:
+    """Tracked competitors (+ their recent videos), optionally only those tracked for one of MY channels."""
     import db as _db
-    channels = _db.get_competitor_channels()
-    top_videos = _db.get_top_competitor_videos(limit=30, since_days=30)
-    return JSONResponse({"channels": channels, "top_videos": top_videos})
+    import competitor as _comp
+    mine = _resolve_mine(channel)
+    rows = _db.get_competitor_channels()
+    for r in rows:
+        r["owner"] = _comp.owner_of(r["channel_id"])
+    top_videos = _db.get_top_competitor_videos(limit=60, since_days=30)
+    if mine:
+        rows = [r for r in rows if r["owner"] == mine]
+        ids = {r["channel_id"] for r in rows}
+        top_videos = [v for v in top_videos if v.get("channel_id") in ids]
+    return JSONResponse({"channels": rows, "top_videos": top_videos[:30], "auto_scan": _auto_scan_status(),
+                         "channel": mine})
+
+
+@router.post("/api/competitors/{channel_id}/owner")
+async def set_competitor_owner(channel_id: str, request: Request) -> JSONResponse:
+    """Move a tracked competitor to another of my channels: {"channel": "<my channel id>"}."""
+    import channel_settings as _cs
+    import channels as _ch
+    body = await request.json()
+    mine = _resolve_mine(body.get("channel"))
+    if not mine or not _ch.known(mine):
+        return JSONResponse({"error": "unknown channel"}, status_code=400)
+    owners = dict(_cs.get("competitor_owner", {}) or {})
+    owners[channel_id] = mine
+    _cs.save({"competitor_owner": owners})
+    return JSONResponse({"ok": True, "owner": mine})
+
+
+def _auto_scan_status() -> dict:
+    import channel_settings as _cs
+    s = _cs.load()
+    nxt = _scan_state.get("next_at")
+    return {"enabled": bool(s.get("competitor_scan_enabled", True)),
+            "interval_hours": int(s.get("competitor_scan_interval_hours", 12) or 12),
+            "last_at": _scan_state.get("last_at"),
+            "next_at": nxt if s.get("competitor_scan_enabled", True) and s.get("competitor_channel_ids") else None,
+            "running": "competitor_scan" in _core._active_tasks}
+
+
+@router.post("/api/competitors/auto-scan")
+async def set_auto_scan(request: Request) -> JSONResponse:
+    """Turn the automatic competitor scan on/off and set its interval: {"enabled": bool, "interval_hours": int}."""
+    import channel_settings as _cs
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    upd = {}
+    if "enabled" in body:
+        upd["competitor_scan_enabled"] = bool(body["enabled"])
+    if "interval_hours" in body:
+        try:
+            upd["competitor_scan_interval_hours"] = max(1, min(168, int(body["interval_hours"])))
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "interval_hours must be a whole number of hours"}, status_code=400)
+    if upd:
+        _cs.save(upd)
+        _scan_state["next_at"] = None              # reschedule from now with the new settings
+    st = _auto_scan_status()
+    await _core._broadcast({"type": "log", "level": "INFO",
+                            "text": "Competitor auto-scan " + (f"ON — every {st['interval_hours']} h" if st["enabled"]
+                                                               else "OFF (Scan Now still works)")})
+    return JSONResponse(st)
 
 
 @router.get("/api/competitors/suggest")
-async def suggest_competitors() -> JSONResponse:
+async def suggest_competitors(channel: str = "main") -> JSONResponse:
     """
     Candidate channels to track, found from the channel's own seed topics —
     removes the "I don't have 5-10 handles memorized" friction that leaves
     the Competitor Intelligence Engine sitting idle with zero channels.
     """
+    import channels as _ch
     import competitor as _comp
-    suggestions = await asyncio.to_thread(_comp.suggest_channels)
-    return JSONResponse({"suggestions": suggestions})
+    mine = _resolve_mine(channel) or _ch.resolve("main")
+    seeds = None
+    try:
+        if mine and _ch.known(mine):
+            prof = _ch.load_profile(mine)
+            seeds = (prof.get("seed_topics") or []) or ([prof["niche"]] if prof.get("niche") else None)
+    except Exception:
+        seeds = None
+    suggestions = await asyncio.to_thread(_comp.suggest_channels, seeds)
+    return JSONResponse({"suggestions": suggestions, "channel": mine})
 
 
 @router.post("/api/competitors/add")
@@ -572,9 +649,12 @@ async def add_competitor(request: Request) -> JSONResponse:
     ids = list(settings.get("competitor_channel_ids", []) or [])
     if meta["channel_id"] not in ids:
         ids.append(meta["channel_id"])
-        settings["competitor_channel_ids"] = ids
-        _cs.save(settings)
-    return JSONResponse({"added": meta})
+    owners = dict(settings.get("competitor_owner", {}) or {})
+    mine = _resolve_mine(body.get("for_channel"))
+    if mine:
+        owners[meta["channel_id"]] = mine
+    _cs.save({"competitor_channel_ids": ids, "competitor_owner": owners})
+    return JSONResponse({"added": {**meta, "owner": owners.get(meta["channel_id"])}})
 
 
 @router.delete("/api/competitors/{channel_id}")
@@ -594,6 +674,15 @@ async def trigger_competitor_scan() -> JSONResponse:
 
 
 async def _competitor_scan_task() -> None:
+    if "competitor_scan" in _core._active_tasks:
+        return                                     # a scan is already running
+    from datetime import datetime as _dt
+    _scan_state["last_at"] = _dt.now().isoformat(timespec="seconds")
+    try:
+        import state_store
+        state_store.save("competitor_scan_last", {"at": _scan_state["last_at"]})
+    except Exception:
+        pass
     await _core._task_start("competitor_scan", "research", "", "Competitor Intelligence: scanning tracked channels…")
     try:
         import competitor as _comp
@@ -628,27 +717,49 @@ async def _competitor_scan_task() -> None:
         await _core._task_end("competitor_scan")
 
 
+_scan_state: dict = {"last_at": None, "next_at": None}
+
+
 async def _competitor_scan_loop() -> None:
-    """Periodic competitor scan — interval configurable via channel_settings."""
+    """
+    Automatic competitor scan. Checks once a minute, so turning it on/off or
+    changing the interval in the dashboard takes effect without a restart.
+    """
+    from datetime import datetime as _dt, timedelta as _td
     await asyncio.sleep(90)   # let the server finish starting up first
+    try:                      # remember the last scan across restarts (no scan on every restart)
+        import state_store
+        _scan_state["last_at"] = _scan_state["last_at"] or (state_store.load("competitor_scan_last", {}) or {}).get("at")
+    except Exception:
+        pass
     while True:
         try:
             import channel_settings as _cs
-            interval_h = int(_cs.get("competitor_scan_interval_hours", 12))
-            if _cs.get("competitor_channel_ids"):
-                await _competitor_scan_task()
+            s = _cs.load()
+            interval_h = max(1, int(s.get("competitor_scan_interval_hours", 12) or 12))
+            if s.get("competitor_scan_enabled", True) and s.get("competitor_channel_ids"):
+                now = _dt.now()
+                if not _scan_state["next_at"]:
+                    # first run after start/re-enable: scan now if never scanned or overdue
+                    last = _scan_state["last_at"]
+                    due = _dt.fromisoformat(last) + _td(hours=interval_h) if last else now
+                    _scan_state["next_at"] = max(due, now).isoformat(timespec="seconds")
+                if now >= _dt.fromisoformat(_scan_state["next_at"]):
+                    _scan_state["next_at"] = (now + _td(hours=interval_h)).isoformat(timespec="seconds")
+                    await _competitor_scan_task()
+            else:
+                _scan_state["next_at"] = None
         except asyncio.CancelledError:
             break
         except Exception as exc:
             _core.logger.warning(f"Competitor scan loop error: {exc}")
-            interval_h = 12
-        await asyncio.sleep(max(1, interval_h) * 3600)
+        await asyncio.sleep(60)
 
 
 @router.get("/api/intelligence/summary")
-async def intelligence_summary() -> JSONResponse:
+async def intelligence_summary(channel: str = "main") -> JSONResponse:
     import growth_intelligence as gi
-    return JSONResponse(await asyncio.to_thread(gi.summary))
+    return JSONResponse(await asyncio.to_thread(gi.summary, channel))
 
 
 @router.post("/api/intelligence/ask")
@@ -659,8 +770,8 @@ async def intelligence_ask(request: Request) -> JSONResponse:
     if not question:
         return JSONResponse({"error": "question is required"}, status_code=400)
     import growth_intelligence as gi
-    answer = await asyncio.to_thread(gi.ask, question)
-    return JSONResponse({"question": question, "answer": answer})
+    answer = await asyncio.to_thread(gi.ask, question, body.get("channel") or None)
+    return JSONResponse({"question": question, "answer": answer, "channel": body.get("channel")})
 
 
 @router.get("/api/engines")

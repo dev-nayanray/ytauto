@@ -44,7 +44,13 @@ DEFAULTS: dict[str, Any] = {
     # "aspire to beat" vs "same faceless-automation format" distinction
     # needs a human call).
     "competitor_channel_ids":       [],
+    # Which of MY channels each tracked competitor is for: {competitor_id: my_channel_id}.
+    # Unlisted competitors belong to the main pipeline's channel.
+    "competitor_owner":             {},
     "competitor_scan_interval_hours": 12,
+    # Automatic competitor scans on/off ("Scan Now" always works). Each scan uses
+    # YouTube API quota and Claude credit for the deep analysis of breakout videos.
+    "competitor_scan_enabled":        True,
     # Content policy — extra phrases that always send a topic/video to review
     "content_policy_extra_blocklist": [],
     # Burned-in caption look: classic | bold_yellow | boxed | minimal

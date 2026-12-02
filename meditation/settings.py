@@ -15,13 +15,33 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 SETTINGS_FILE = BASE_DIR / "meditation_settings.json"
 
+# Output resolution presets (16:9). "2k" = 1440p, "4k" = 2160p (UHD).
+RESOLUTIONS: dict[str, tuple[int, int]] = {
+    "720p": (1280, 720), "1080p": (1920, 1080), "1440p": (2560, 1440), "2160p": (3840, 2160),
+}
+RESOLUTION_ALIASES = {"720": "720p", "hd": "720p", "1080": "1080p", "fhd": "1080p", "fullhd": "1080p",
+                      "1440": "1440p", "2k": "1440p", "qhd": "1440p", "2160": "2160p", "4k": "2160p", "uhd": "2160p"}
+# Quality (x264 CRF) per resolution for the final picture: lower = better / bigger.
+RESOLUTION_CRF = {"720p": 20, "1080p": 19, "1440p": 19, "2160p": 20}
+
 
 @dataclass
 class MeditationSettings:
     # Length — every video lands between min and max minutes.
     min_minutes: int = 30
-    max_minutes: int = 60
-    target_minutes: int = 60
+    max_minutes: int = 180
+    target_minutes: int = 90
+    # Claude (research → script → SEO). Without ANTHROPIC_API_KEY a local planner is used.
+    use_claude: bool = True
+    claude_model: str = "claude-opus-5-5"
+    web_research: bool = True            # let Claude search the web for current trends
+    # Visuals: "footage" = REAL filmed video clips (Pexels, needs PEXELS_API_KEY) chosen per scene,
+    #          made into seamless loops — falls back to "animated" when no footage is found;
+    # "animated" = code-painted moving scenes chosen by Claude (no keys needed);
+    # "photos" = AI / Pexels / generated still images with a slow zoom.
+    visual_mode: str = "footage"
+    resolution: str = "1080p"            # 720p | 1080p | 1440p (2K) | 2160p (4K)
+    scenes_per_video: int = 4
     # Visuals
     seconds_per_image: int = 90          # each image stays on screen this long
     motion: str = "slow_zoom"            # slow_zoom | static (static renders ~3x faster)
@@ -52,6 +72,17 @@ class MeditationSettings:
     preset: str = "veryfast"
     crf: int = 23
 
+    @property
+    def video_crf(self) -> int:
+        """CRF for the final picture: the resolution's quality target, never worse than `crf`."""
+        return min(self.crf, RESOLUTION_CRF.get(self.resolution, 19))
+
+    def apply_resolution(self) -> None:
+        self.resolution = RESOLUTION_ALIASES.get(str(self.resolution).strip().lower(),
+                                                 str(self.resolution).strip().lower())
+        if self.resolution in RESOLUTIONS:
+            self.width, self.height = RESOLUTIONS[self.resolution]
+
     # ── derived paths ──
     @property
     def out_root(self) -> Path:
@@ -79,6 +110,12 @@ class MeditationSettings:
             problems.append("min_minutes must be >= 1 and max_minutes >= min_minutes")
         if self.max_minutes > 600:
             problems.append("max_minutes above 600 (10 h) is not supported")
+        if self.visual_mode not in ("footage", "animated", "photos"):
+            problems.append("visual_mode must be footage, animated or photos")
+        if self.resolution not in RESOLUTIONS:
+            problems.append(f"resolution must be one of {', '.join(RESOLUTIONS)}")
+        if not 2 <= self.scenes_per_video <= 5:
+            problems.append("scenes_per_video must be 2-5")
         if self.motion not in ("slow_zoom", "static"):
             problems.append("motion must be slow_zoom or static")
         if self.image_source not in ("auto", "ai", "pexels", "generated"):
@@ -124,6 +161,7 @@ def load() -> MeditationSettings:
                 setattr(s, f.name, _coerce(env, getattr(s, f.name)))
             except (TypeError, ValueError):
                 pass
+    s.apply_resolution()
     return s
 
 

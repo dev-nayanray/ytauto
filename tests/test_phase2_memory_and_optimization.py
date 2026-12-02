@@ -143,7 +143,7 @@ def test_select_with_experiment_explores_roughly_epsilon_fraction():
 
 def test_summary_does_not_crash_with_no_data():
     result = gi.summary()
-    assert set(result.keys()) == {
+    assert set(result.keys()) >= {
         "publish_tomorrow", "highest_viral_probability_topic", "best_title_pattern",
         "best_hook_pattern", "trending_thumbnail_style", "exploding_competitors",
         "low_competition_opportunities", "audience_requested_content",

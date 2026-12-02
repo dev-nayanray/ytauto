@@ -41,26 +41,18 @@ setup_logging()
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 from web import core as _core  # noqa: E402
-from web import channel_seo, growth, meditation, pipeline, review, videos, youtube  # noqa: E402
+from web import channel_seo, growth, meditation, pipeline, review, tutorial, videos, youtube  # noqa: E402
 from web import growth as _growth, pipeline as _pipeline, review as _review, videos as _videos  # noqa: E402
 
 logger = _core.logger
 
 
 def _check_token_scopes() -> None:
-    """Warn if token.json is missing the spreadsheets scope (needs re-auth)."""
-    import json as _j
-    if not YOUTUBE_TOKEN_FILE.exists():
-        return
+    """Note (once) when Drive backups / Sheets sync have no login yet — they use their own."""
     try:
-        scopes = _j.loads(YOUTUBE_TOKEN_FILE.read_text(encoding="utf-8")).get("scopes", [])
-        missing = [s for s in ["https://www.googleapis.com/auth/spreadsheets"] if s not in scopes]
-        if missing:
-            logger.warning(
-                "token.json is missing scopes: %s — "
-                "delete token.json and restart to re-authenticate (opens browser once).",
-                missing,
-            )
+        from upload import workspace_token_file
+        if workspace_token_file() is None:
+            logger.info("Google Drive & Sheets are not connected (Account page) — backups and sheet sync are off.")
     except Exception:
         pass
 
@@ -70,8 +62,10 @@ _check_token_scopes()
 
 @asynccontextmanager
 async def lifespan(app_: FastAPI):  # type: ignore[override]
+    _telegram["task"] = asyncio.create_task(_start_telegram_listener())
+    asyncio.create_task(_migrate_channels())
+    _core._restart_telegram = _restart_telegram_listener   # called when Settings saves Telegram keys
     tasks = [
-        asyncio.create_task(_start_telegram_listener()),
         asyncio.create_task(_pipeline._scheduler_loop()),
         asyncio.create_task(_growth._milestone_checker_loop()),
         asyncio.create_task(_growth._goal_checker_loop()),
@@ -80,8 +74,35 @@ async def lifespan(app_: FastAPI):  # type: ignore[override]
         asyncio.create_task(meditation._meditation_scheduler_loop()),
     ]
     yield
-    for t in tasks:
-        t.cancel()
+    for t in tasks + [_telegram["task"]]:
+        if t:
+            t.cancel()
+
+
+_telegram: dict = {"task": None}
+
+
+async def _migrate_channels() -> None:
+    """Register YouTube logins made before the multi-channel registry (runs once, cheap)."""
+    try:
+        import channels
+        done = await asyncio.to_thread(channels.migrate_legacy)
+        for line in done:
+            _core.logger.info(f"Channel registered: {line}")
+    except Exception as exc:
+        _core.logger.warning(f"Channel registry migration skipped: {exc}")
+
+
+async def _restart_telegram_listener() -> None:
+    """Stop the running Telegram listener (if any) and start it with the current token."""
+    old = _telegram.get("task")
+    if old and not old.done():
+        old.cancel()
+        try:
+            await old
+        except (asyncio.CancelledError, Exception):
+            pass
+    _telegram["task"] = asyncio.create_task(_start_telegram_listener())
 
 
 app = FastAPI(title="ytauto Dashboard", lifespan=lifespan)
@@ -97,9 +118,13 @@ from meditation.settings import load as _med_settings  # noqa: E402
 _med_root = _med_settings().out_root
 _med_root.mkdir(parents=True, exist_ok=True)
 app.mount("/output_meditation", StaticFiles(directory=str(_med_root)), name="output_meditation")
+from tutorial.settings import load as _tut_settings  # noqa: E402
+_tut_root = _tut_settings().out_root
+_tut_root.mkdir(parents=True, exist_ok=True)
+app.mount("/output_tutorial", StaticFiles(directory=str(_tut_root)), name="output_tutorial")
 _tmpl = Jinja2Templates(directory=str(BASE / "templates"))
 
-for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditation):
+for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditation, tutorial):
     app.include_router(_module.router)
 
 
@@ -121,13 +146,23 @@ async def ws_endpoint(ws: WebSocket) -> None:
             except Exception:
                 pass
         stype = _core._secrets_type()
+        from upload import secrets_ready
+        try:
+            from meditation import settings as _ms
+            med_ok = _ms.load().token_path.exists()
+            import channels as _ch
+            med_channel = _ch.channel_title("meditation") if med_ok else None
+        except Exception:
+            med_ok, med_channel = False, None
         await ws.send_json({
             "type":          "init",
             "running":       _core._running,
             "videos":        _core._scan_videos(),
             "token_ok":      YOUTUBE_TOKEN_FILE.exists(),
-            "secrets_ok":    stype == "installed",
+            "secrets_ok":    secrets_ready(),
             "secrets_type":  stype,
+            "meditation_connected": med_ok,
+            "meditation_channel":   med_channel,
             "oauth_running": _core._oauth_running,
             "channel":       channel or None,
         })

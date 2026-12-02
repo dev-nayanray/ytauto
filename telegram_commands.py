@@ -24,7 +24,16 @@ from config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 
 logger = logging.getLogger(__name__)
 
-_BASE = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
+def _base() -> str:
+    # Built per call: the token can change from the dashboard Settings without a restart.
+    return f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}"
+
+
+# Chats that messaged the bot but aren't TELEGRAM_CHAT_ID — shown in Settings
+# so the owner can pick their own id ({chat_id: {"name", "at"}}).
+recent_unknown_chats: dict[str, dict] = {}
+listener_state: dict[str, Any] = {"running": False, "bot": None, "error": None}
+_told_chat_id: set[str] = set()      # chats already told their id (once per run)
 
 # Commands shown in Telegram's menu
 _COMMANDS = [
@@ -34,6 +43,7 @@ _COMMANDS = [
     {"command": "run",      "description": "Start pipeline  /run 2  or  /run 2 dry"},
     {"command": "stop",     "description": "Stop pipeline after current video"},
     {"command": "stats",    "description": "Channel analytics"},
+    {"command": "channels", "description": "All your channels at a glance"},
     {"command": "videos",   "description": "Recent videos list"},
     {"command": "shorts",   "description": "Generated Shorts list"},
     {"command": "short",    "description": "Generate short  /short <keyword>"},
@@ -51,7 +61,10 @@ def _get(method: str, **kwargs) -> dict:
     if not TELEGRAM_BOT_TOKEN:
         return {}
     try:
-        r = requests.get(f"{_BASE}/{method}", timeout=35, **kwargs)
+        r = requests.get(f"{_base()}/{method}", timeout=35, **kwargs)
+        if not r.ok and method == "getUpdates" and r.status_code == 409:
+            listener_state["error"] = ("Another copy of this bot is already reading messages "
+                                       "(a second dashboard or a webhook) — close it")
         return r.json() if r.ok else {}
     except Exception as exc:
         logger.debug(f"Telegram GET {method}: {type(exc).__name__}")
@@ -62,13 +75,13 @@ def _post(method: str, **kwargs) -> dict:
     if not TELEGRAM_BOT_TOKEN:
         return {}
     try:
-        r = requests.post(f"{_BASE}/{method}", timeout=10, **kwargs)
+        r = requests.post(f"{_base()}/{method}", timeout=10, **kwargs)
         if not r.ok and r.status_code == 400 and "parse entities" in r.text:
             # Unescaped '<'/'&' in a keyword, title or error — resend as plain text.
             from telegram_bot import _as_plain_text
             retry = _as_plain_text(kwargs)
             if retry is not None:
-                r = requests.post(f"{_BASE}/{method}", timeout=10, **retry)
+                r = requests.post(f"{_base()}/{method}", timeout=10, **retry)
         return r.json() if r.ok else {}
     except Exception as exc:
         logger.debug(f"Telegram POST {method}: {type(exc).__name__}")
@@ -105,11 +118,20 @@ async def start_listener(
     """
     if not TELEGRAM_BOT_TOKEN:
         logger.info("TELEGRAM_BOT_TOKEN not set — command listener disabled.")
+        listener_state.update(running=False, bot=None, error="TELEGRAM_BOT_TOKEN is not set")
         return
 
+    me = await asyncio.to_thread(_get, "getMe")
+    if not me.get("ok"):
+        logger.warning("Telegram: the bot token was rejected — check TELEGRAM_BOT_TOKEN in Settings")
+        listener_state.update(running=False, bot=None, error="Telegram rejected the bot token")
+        return
+    listener_state.update(running=True, bot=(me.get("result") or {}).get("username"), error=None)
+    # A webhook set elsewhere makes getUpdates fail with 409 — polling needs it off.
+    await asyncio.to_thread(_post, "deleteWebhook", json={"drop_pending_updates": False})
     # Register menu commands with Telegram
     await asyncio.to_thread(_post, "setMyCommands", json={"commands": _COMMANDS})
-    logger.info("Telegram command listener started.")
+    logger.info(f"Telegram command listener started (@{listener_state['bot']}).")
 
     # Persist the update offset: Telegram re-delivers every update that wasn't
     # confirmed by a later getUpdates call, so after a restart the last
@@ -139,6 +161,11 @@ async def start_listener(
                     "allowed_updates":  ["message"],
                 },
             )
+            if not data.get("ok"):
+                # Rejected token, 409 (another copy of the bot is polling) or
+                # network trouble: back off instead of spinning.
+                await asyncio.sleep(5)
+                continue
             for update in data.get("result", []):
                 offset = update["update_id"] + 1
                 await asyncio.to_thread(_save_offset, offset)   # before acting on it
@@ -147,8 +174,25 @@ async def start_listener(
                 chat_id = msg.get("chat", {}).get("id")
                 if not text or not chat_id:
                     continue
-                if str(chat_id) != str(TELEGRAM_CHAT_ID):
-                    # Stay silent to strangers (a reply confirms the bot is live
+                if str(chat_id) != str(TELEGRAM_CHAT_ID).strip():
+                    chat = msg.get("chat", {})
+                    from datetime import datetime as _dt
+                    recent_unknown_chats[str(chat_id)] = {
+                        "name": chat.get("username") or " ".join(
+                            x for x in (chat.get("first_name"), chat.get("last_name")) if x) or chat.get("title") or "",
+                        "type": chat.get("type"), "at": _dt.now().isoformat(timespec="seconds")}
+                    while len(recent_unknown_chats) > 5:
+                        recent_unknown_chats.pop(next(iter(recent_unknown_chats)))
+                    # Setup help: answer /start in a private chat ONCE with that chat's id, so
+                    # the owner can paste it into Settings. Commands are still never accepted.
+                    if (text.split()[0].split("@")[0] == "/start" and chat.get("type") == "private"
+                            and str(chat_id) not in _told_chat_id):
+                        _told_chat_id.add(str(chat_id))
+                        await asyncio.to_thread(_reply, chat_id,
+                                                f"👋 Your chat ID is <code>{chat_id}</code>.\n"
+                                                "To control ytauto from this chat, paste it into the dashboard: "
+                                                "⚙ Settings → Telegram chat ID → Save.")
+                    # Otherwise stay silent to strangers (a reply confirms the bot is live
                     # and lets anyone make it send messages); just log it.
                     logger.warning(f"Telegram: ignored message from unauthorized chat {chat_id}")
                     continue
@@ -161,7 +205,8 @@ async def start_listener(
                 )
         except asyncio.CancelledError:
             logger.info("Telegram command listener stopped.")
-            break
+            listener_state["running"] = False
+            raise
         except Exception as exc:
             logger.debug(f"Telegram poll loop error: {exc}")
             await asyncio.sleep(5)
@@ -200,6 +245,7 @@ async def _dispatch(
             "  e.g. <code>/run 2</code> or <code>/run 1 dry</code>\n"
             "/stop — Stop after current video\n"
             "/stats — Channel analytics\n"
+            "/channels — All your channels: stats, latest uploads, pipeline status\n"
             "/videos — Recent 5 videos\n"
             "/shorts — All generated Shorts\n"
             "/short &lt;keyword&gt; — Make a Short\n"
@@ -271,6 +317,35 @@ async def _dispatch(
         _reply(chat_id,
             "🛑 <b>Stop requested.</b>\n"
             "Pipeline will finish the current video then halt.")
+
+    elif raw_cmd == "channels":
+        import html
+        import channels as _ch
+        try:
+            data = await asyncio.to_thread(_ch.overview, False)
+        except Exception as exc:
+            _reply(chat_id, f"Could not load channels: {html.escape(str(exc))[:200]}")
+            return
+        if not data["channels"]:
+            _reply(chat_id, "No YouTube channels connected yet — add one on the dashboard's Account page.")
+            return
+        lines = [f"📺 <b>Your channels</b> ({data['totals']['channels']})"]
+        for c in data["channels"]:
+            lv = c.get("live") or {}
+            roles = ", ".join("🧘 Meditation" if r == "meditation" else "▶ Main" for r in c["roles"]) or "unused"
+            lines.append(f"\n<b>{html.escape(lv.get('title') or c['title'])}</b> — {roles}")
+            if c.get("error"):
+                lines.append(f"⚠️ {html.escape(c['error'])}")
+            if lv:
+                lines.append(f"👥 {lv['subscribers']:,} · 👁 {lv['views']:,} · 🎬 {lv['videos']:,}")
+                for v in lv.get("recent", [])[:2]:
+                    lines.append(f"• {html.escape(v['title'][:60])} — {v['views']:,} 👁")
+            for p in (c.get("pipelines") or {}).values():
+                if p["waiting"] or p["scheduled"]:
+                    lines.append(f"⏳ {p['waiting']} waiting for approval · 📅 {p['scheduled']} scheduled")
+        t = data["totals"]
+        lines.append(f"\n<b>Total:</b> {t['subscribers']:,} subscribers · {t['views']:,} views")
+        _reply(chat_id, "\n".join(lines))
 
     elif raw_cmd == "stats":
         analytics = get_analytics()

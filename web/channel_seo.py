@@ -27,331 +27,448 @@ router = APIRouter()
 _CHANNEL_SEO_FILE = BASE / "channel_seo.json"
 
 
-def _channel_seo_load() -> dict:
+def _cid(value: Any) -> str:
+    """
+    Which channel a request is about: a connected channel's YouTube id, or a role
+    ("main" / "meditation" = the channel assigned to it). Default: main.
+    """
+    import channels
+    cid = str(value or "main").strip()
+    if cid.lower() in channels.ROLES:
+        return cid.lower()
+    if channels.known(cid):
+        return cid
+    raise ValueError(f"unknown channel {cid!r} — connect it on the Account page first")
+
+
+def _seo_key(cid: str) -> str:
+    import channels
+    real = channels.resolve(cid) or cid
+    return "channel_seo" if real == "main" else f"channel_seo_{real}"
+
+
+def _channel_seo_load(cid: str = "main") -> dict:
     import state_store
-    return state_store.load("channel_seo", {}, legacy=_CHANNEL_SEO_FILE)
+    key = _seo_key(cid)
+    return state_store.load(key, {}, legacy=_CHANNEL_SEO_FILE) if key == "channel_seo" else state_store.load(key, {})
 
 
-def _channel_seo_save(data: dict) -> None:
+def _channel_seo_save(data: dict, cid: str = "main") -> None:
     import state_store
-    state_store.save("channel_seo", data)
+    state_store.save(_seo_key(cid), data)
 
+
+def _not_connected(cid: str) -> JSONResponse:
+    import channels
+    if cid in channels.ROLES:
+        msg = (f"No channel is assigned to the {channels.ROLE_LABELS[cid]} yet — connect one on the Account page "
+               "and set it as the channel for this pipeline.")
+    else:
+        msg = "This channel's login is missing or was removed — reconnect it on the Account page."
+    return JSONResponse({"connected": False, "needs_connect": True, "error": msg}, status_code=400)
+
+
+async def _body(request: Request) -> dict:
+    try:
+        data = await request.json()
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# ── channels & identities ───────────────────────────────────────────────────────
+
+@router.get("/api/channels")
+async def list_channels() -> JSONResponse:
+    import channels
+    reg = await asyncio.to_thread(channels._read_registry)
+    return JSONResponse({"channels": await asyncio.to_thread(channels.list_channels),
+                         "assign": reg["assign"], "roles": channels.ROLE_LABELS})
+
+
+@router.get("/api/channels/overview")
+async def channels_overview(refresh: bool = False) -> JSONResponse:
+    """All connected channels with live stats, latest uploads and pipeline status (cached 10 min)."""
+    import channels
+    return JSONResponse(await asyncio.to_thread(channels.overview, refresh))
+
+
+@router.post("/api/channels/connect")
+async def connect_channel(request: Request) -> JSONResponse:
+    """Open the Google login on this PC and add the channel the user picks (optionally assign a role)."""
+    import channels
+    from upload import oauth_client_info
+    body = await _body(request)
+    role = body.get("role") or None
+    if role and role not in channels.ROLES:
+        return JSONResponse({"ok": False, "error": f"unknown role {role!r}"}, status_code=400)
+    info = oauth_client_info()
+    if not info["ok"]:
+        return JSONResponse({"ok": False, "error": "client_secrets.json: " + info["message"]}, status_code=400)
+    try:
+        result = await asyncio.to_thread(channels.connect_new, role, bool(body.get("full")))
+    except Exception as exc:
+        msg = _login_error(exc)
+        _core.logger.warning(f"Channel connect failed: {msg}")
+        await _core._broadcast({"type": "log", "level": "ERROR", "text": f"Channel connect failed: {msg}"})
+        return JSONResponse({"ok": False, "error": msg}, status_code=500)
+    text = (f"{result['title']} was already connected — its login was refreshed. To add a DIFFERENT channel, "
+            "press Connect again and pick the other account / brand channel on Google's screen."
+            if result.get("already") else f"YouTube channel connected: {result['title']}")
+    await _core._broadcast({"type": "log", "level": "INFO", "text": text})
+    return JSONResponse({"ok": True, "message": text, **result})
+
+
+def _login_error(exc: Exception) -> str:
+    msg = str(exc) or type(exc).__name__
+    if "NoneType" in msg or "timed out" in msg.lower() or "authorization_response" in msg:
+        return ("The Google login was not completed within 3 minutes (the browser tab was closed, or Google showed "
+                "an error page such as redirect_uri_mismatch or access blocked). Fix that, then try again.")
+    if "10048" in msg or "Address already in use" in msg:
+        return "Port 8090 is busy — another Google login window is still open. Close it, wait a minute, try again."
+    if "access_denied" in msg:
+        return ("Google refused access. In Google Cloud → OAuth consent screen → Test users, add the Google account "
+                "you signed in with, then try again.")
+    if "invalid_grant" in msg:
+        return "Google rejected the login code (it expired). Please try again and finish the login within 3 minutes."
+    return msg
+
+
+@router.get("/api/google-workspace")
+async def google_workspace_status() -> JSONResponse:
+    import channels
+    return JSONResponse(channels.workspace_status())
+
+
+@router.post("/api/google-workspace/connect")
+async def google_workspace_connect() -> JSONResponse:
+    """Separate Google login for Drive backups + Sheets sync (never mixed with YouTube permissions)."""
+    import channels
+    from upload import oauth_client_info
+    if not oauth_client_info()["ok"]:
+        return JSONResponse({"ok": False, "error": "client_secrets.json is missing or unusable"}, status_code=400)
+    try:
+        await asyncio.to_thread(channels.connect_workspace)
+    except Exception as exc:
+        msg = _login_error(exc)
+        _core.logger.warning(f"Drive & Sheets connect failed: {msg}")
+        return JSONResponse({"ok": False, "error": msg}, status_code=500)
+    await _core._broadcast({"type": "log", "level": "INFO", "text": "Google Drive & Sheets connected"})
+    return JSONResponse({"ok": True, **channels.workspace_status()})
+
+
+@router.post("/api/channels/{cid}/assign")
+async def assign_channel(cid: str, request: Request) -> JSONResponse:
+    """Body {"role": "main"|"meditation", "on": true|false}: make that pipeline upload to this channel."""
+    import channels
+    body = await _body(request)
+    role = body.get("role")
+    if role not in channels.ROLES or not channels.known(cid) or cid in channels.ROLES:
+        return JSONResponse({"error": "unknown channel or role"}, status_code=400)
+    current = channels.resolve(role)
+    target = cid if body.get("on", True) else (None if current == cid else current)
+    await asyncio.to_thread(channels.assign, role, target)
+    await _core._broadcast({"type": "log", "level": "INFO",
+                            "text": f"{channels.ROLE_LABELS[role]} now uploads to: "
+                                    f"{channels.channel_title(target) if target else '(no channel)'}"})
+    return JSONResponse({"ok": True, "assign": channels._read_registry()["assign"],
+                         "channels": channels.list_channels()})
+
+
+@router.post("/api/channels/{cid}/disconnect")
+async def disconnect_channel(cid: str) -> JSONResponse:
+    import channels
+    if not channels.known(cid) or cid in channels.ROLES:
+        return JSONResponse({"error": "unknown channel"}, status_code=404)
+    title = channels.channel_title(cid)
+    await asyncio.to_thread(channels.disconnect, cid)
+    await _core._broadcast({"type": "log", "level": "INFO", "text": f"YouTube channel disconnected: {title}"})
+    return JSONResponse({"ok": True, "channels": channels.list_channels()})
+
+
+@router.get("/api/channels/{cid}/profile")
+async def get_channel_profile(cid: str) -> JSONResponse:
+    import channels
+    try:
+        cid = _cid(cid)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"channel": cid, "profile": channels.load_profile(cid),
+                         "connected": channels.is_connected(cid), "title": channels.channel_title(cid),
+                         "roles": channels.roles_of(channels.resolve(cid) or cid)})
+
+
+@router.post("/api/channels/{cid}/profile")
+async def save_channel_profile(cid: str, request: Request) -> JSONResponse:
+    import channels
+    try:
+        cid = _cid(cid)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    data = await _body(request)
+    prof = await asyncio.to_thread(channels.save_profile, cid, data.get("profile", data))
+    await _core._broadcast({"type": "log", "level": "INFO",
+                            "text": f"Channel identity saved: {prof.get('name') or channels.channel_title(cid) or cid}"})
+    return JSONResponse({"ok": True, "channel": cid, "profile": prof})
+
+
+# ── channel SEO ─────────────────────────────────────────────────────────────────
 
 @router.get("/api/channel-seo")
-async def get_channel_seo() -> JSONResponse:
-    """Return the last saved/applied channel SEO data."""
-    return JSONResponse(_channel_seo_load())
+async def get_channel_seo(channel: str = "main") -> JSONResponse:
+    """Return the last saved/applied channel SEO data for *channel*."""
+    try:
+        cid = _cid(channel)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({**_channel_seo_load(cid), "channel": cid})
+
+
+def _fetch_live(cid: str) -> dict:
+    """Live description, keywords, stats and the channel's best recent uploads (3 quota units)."""
+    import shlex
+    from datetime import datetime as _dt
+    import channels
+    yt = channels.youtube(cid)
+    resp = yt.channels().list(part="snippet,brandingSettings,statistics,contentDetails", mine=True).execute()
+    items = resp.get("items", [])
+    if not items:
+        return {"connected": False, "error": "No YouTube channel found for this Google account"}
+    item = items[0]
+    snippet, stats = item.get("snippet", {}), item.get("statistics", {})
+    branding = item.get("brandingSettings", {}).get("channel", {})
+    raw_kw = branding.get("keywords", "")
+    try:
+        kw_list = shlex.split(raw_kw) if raw_kw else []
+    except ValueError:
+        kw_list = [k.strip().strip('"') for k in raw_kw.split('"') if k.strip()]
+    top: list[dict] = []
+    try:
+        uploads = item["contentDetails"]["relatedPlaylists"]["uploads"]
+        ids = [x["contentDetails"]["videoId"] for x in yt.playlistItems().list(
+            part="contentDetails", playlistId=uploads, maxResults=50).execute().get("items", [])]
+        if ids:
+            vids = yt.videos().list(part="snippet,statistics", id=",".join(ids)).execute().get("items", [])
+            vids.sort(key=lambda v: -int(v.get("statistics", {}).get("viewCount", 0)))
+            top = [{"title": v["snippet"]["title"], "views": int(v["statistics"].get("viewCount", 0))}
+                   for v in vids[:8]]
+    except Exception as exc:
+        _core.logger.info(f"Channel SEO: top videos unavailable ({type(exc).__name__})")
+    title = snippet.get("title", "")
+    if title:
+        channels.remember_title(cid, title)
+    return {
+        "connected": True, "channel": cid, "channel_id": item["id"], "channel_name": title,
+        "description": branding.get("description", "") or snippet.get("description", ""),
+        "keywords": kw_list, "country": branding.get("country", ""),
+        "subscribers": int(stats.get("subscriberCount", 0) or 0),
+        "video_count": int(stats.get("videoCount", 0) or 0),
+        "view_count": int(stats.get("viewCount", 0) or 0),
+        "top_videos": top, "fetched_at": _dt.utcnow().isoformat(),
+    }
 
 
 @router.get("/api/channel-seo/current")
-async def fetch_current_channel_seo() -> JSONResponse:
-    """
-    Fetch the LIVE channel description + keywords directly from YouTube API.
-    All work runs in a thread (same pattern as _fetch_full_analytics) to avoid
-    blocking the event loop with synchronous googleapiclient discovery calls.
-    """
-    if not YOUTUBE_TOKEN_FILE.exists():
-        return JSONResponse({"error": "YouTube not connected", "connected": False}, status_code=400)
+async def fetch_current_channel_seo(channel: str = "main") -> JSONResponse:
+    """Fetch the LIVE channel description + keywords + stats for *channel* from YouTube."""
+    import channels
+    try:
+        cid = _cid(channel)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    if not channels.is_connected(cid):
+        return _not_connected(cid)
+    try:
+        result = await asyncio.to_thread(_fetch_live, cid)
+    except Exception as exc:
+        msg = str(exc)
+        if "invalid_grant" in msg or "expired or revoked" in msg:
+            msg = "The channel login expired — reconnect the channel, then try again."
+        _core.logger.error(f"Channel SEO current fetch ({cid}): {type(exc).__name__}: {exc}")
+        return JSONResponse({"connected": False, "error": f"{msg}"}, status_code=500)
+    return JSONResponse(result, status_code=200 if result.get("connected") else 500)
 
-    def _do_fetch() -> dict:
-        import shlex
-        import traceback
-        from datetime import datetime as _dt
-        from google.oauth2.credentials import Credentials
-        from googleapiclient.discovery import build as _build
-        from upload import SCOPES
 
-        try:
-            creds = Credentials.from_authorized_user_file(str(YOUTUBE_TOKEN_FILE), SCOPES)
-            yt    = _build("youtube", "v3", credentials=creds)
-            resp  = yt.channels().list(
-                part="snippet,brandingSettings,statistics",
-                mine=True,
-            ).execute()
+_ANALYSIS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "overall_grade": {"type": "string", "enum": ["A", "B", "C", "D", "F"]},
+        "overall_score": {"type": "integer"},
+        "description_issues": {"type": "array", "items": {"type": "string"}},
+        "keyword_issues": {"type": "array", "items": {"type": "string"}},
+        "missing_elements": {"type": "array", "items": {"type": "string"}},
+        "strengths": {"type": "array", "items": {"type": "string"}},
+        "priority_fixes": {"type": "array", "items": {"type": "string"}},
+        "verdict": {"type": "string"},
+    },
+    "required": ["overall_grade", "overall_score", "description_issues", "keyword_issues",
+                 "missing_elements", "strengths", "priority_fixes", "verdict"],
+    "additionalProperties": False,
+}
 
-            items = resp.get("items", [])
-            if not items:
-                return {"connected": False, "error": "No channel found for this account"}
+_GENERATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "description": {"type": "string"},
+        "keywords": {"type": "array", "items": {"type": "string"}},
+        "improvement_notes": {"type": "array", "items": {"type": "string"}},
+        "trailer_hook": {"type": "string"},
+        "banner_tagline": {"type": "string"},
+        "about_links": {"type": "array", "items": {
+            "type": "object", "properties": {"label": {"type": "string"}, "note": {"type": "string"}},
+            "required": ["label", "note"], "additionalProperties": False}},
+        "featured_sections": {"type": "array", "items": {
+            "type": "object", "properties": {"title": {"type": "string"}, "type": {"type": "string"},
+                                             "note": {"type": "string"}},
+            "required": ["title", "type", "note"], "additionalProperties": False}},
+        "seo_tips": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["description", "keywords", "improvement_notes", "trailer_hook", "banner_tagline",
+                 "about_links", "featured_sections", "seo_tips"],
+    "additionalProperties": False,
+}
 
-            item     = items[0]
-            snippet  = item.get("snippet", {})
-            branding = item.get("brandingSettings", {}).get("channel", {})
-            stats    = item.get("statistics", {})
-
-            raw_kw = branding.get("keywords", "")
-            try:
-                kw_list = shlex.split(raw_kw) if raw_kw else []
-            except Exception:
-                kw_list = [k.strip().strip('"') for k in raw_kw.split('"') if k.strip()]
-
-            return {
-                "connected":    True,
-                "channel_id":   item["id"],
-                "channel_name": snippet.get("title", ""),
-                "description":  branding.get("description", "") or snippet.get("description", ""),
-                "keywords":     kw_list,
-                "country":      branding.get("country", ""),
-                "subscribers":  int(stats.get("subscriberCount", 0)),
-                "video_count":  int(stats.get("videoCount", 0)),
-                "view_count":   int(stats.get("viewCount", 0)),
-                "fetched_at":   _dt.utcnow().isoformat(),
-            }
-        except Exception as exc:
-            tb = traceback.format_exc()
-            _core.logger.error(f"Channel SEO current fetch (thread): {exc}\n{tb}")
-            return {"connected": False, "error": f"{type(exc).__name__}: {exc}"}
-
-    result = await asyncio.to_thread(_do_fetch)
-    if result.get("connected"):
-        return JSONResponse(result)
-    return JSONResponse(result, status_code=500)
+_SEO_SYSTEM = ("You are a YouTube channel SEO expert. You write for real viewers first: clear, specific, "
+               "trustworthy, never spammy keyword stuffing. For relaxation / sleep / meditation channels never "
+               "make medical or health claims (no cure, treat, heal insomnia/anxiety).")
 
 
 @router.post("/api/channel-seo/analyze")
 async def analyze_channel_seo(request: Request) -> JSONResponse:
-    """
-    Step 1: Analyze the current channel SEO and identify what's wrong.
-    Returns structured analysis without generating a replacement yet.
-    """
-    body = await request.json()
-    current_desc = body.get("current_description", "")
-    current_kws  = body.get("current_keywords", [])
-
+    """Step 1: audit the channel's current description + keywords against its identity."""
+    import channels
+    from claude_json import ClaudeUnavailable, ask_json
+    body = await _body(request)
     try:
-        import anthropic
-        from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
-        from cost_tracker import record_call
-
-        kw_str = ", ".join(current_kws) if current_kws else "(none)"
-        prompt = f"""You are a YouTube SEO expert. Analyze this channel's current SEO and identify ALL issues and improvements needed.
-
-CURRENT CHANNEL DESCRIPTION:
-\"\"\"
-{current_desc or "(empty — no description set)"}
-\"\"\"
-
-CURRENT CHANNEL KEYWORDS: {kw_str}
-
-Return a JSON object with this exact structure (no markdown, just JSON):
-{{
-  "overall_grade": "A|B|C|D|F",
-  "overall_score": 0-100,
-  "description_issues": ["issue 1", "issue 2", ...],
-  "keyword_issues": ["issue 1", "issue 2", ...],
-  "missing_elements": ["what is missing", ...],
-  "strengths": ["what is already good", ...],
-  "priority_fixes": ["Most important fix", "Second fix", "Third fix"],
-  "verdict": "One sentence summary of current state and what must be fixed"
-}}
-
-Be specific and actionable. If description is empty, say so clearly."""
-
-        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        resp   = await asyncio.to_thread(
-            client.messages.create,
-            model=CLAUDE_MODEL,
-            max_tokens=800,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        raw = resp.content[0].text.strip()
-        if raw.startswith("```"):
-            raw = re.sub(r"^```[a-z]*\n?", "", raw)
-            raw = re.sub(r"\n?```$", "", raw)
-
-        analysis = json.loads(raw)
-        try:
-            record_call(stage="channel_seo_analyze", keyword="channel_seo",
-                        model=CLAUDE_MODEL, input_tokens=resp.usage.input_tokens,
-                        output_tokens=resp.usage.output_tokens)
-        except Exception:
-            pass
-        return JSONResponse(analysis)
-
-    except Exception as exc:
-        _core.logger.error(f"Channel SEO analyze: {exc}")
-        return JSONResponse({"error": str(exc)}, status_code=500)
+        cid = _cid(body.get("channel"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    current_desc = str(body.get("current_description", "") or "")
+    current_kws = [str(k) for k in (body.get("current_keywords") or [])]
+    prompt = (
+        f"Audit this YouTube channel's SEO.\n\nCHANNEL IDENTITY (what the channel is meant to be):\n"
+        f"{channels.profile_brief(cid)}\n\n"
+        f"CURRENT CHANNEL DESCRIPTION:\n\"\"\"\n{current_desc or '(empty — no description set)'}\n\"\"\"\n\n"
+        f"CURRENT CHANNEL KEYWORDS: {', '.join(current_kws) if current_kws else '(none)'}\n\n"
+        "Identify every issue: mismatch with the channel identity, missing search terms its audience uses, "
+        "weak first 150 characters, missing schedule / call to subscribe, keyword problems. overall_score is "
+        "0-100. Be specific and actionable; if the description is empty, say so clearly."
+    )
+    try:
+        analysis = await asyncio.to_thread(ask_json, _ANALYSIS_SCHEMA, prompt, "channel_seo_analyze",
+                                           _SEO_SYSTEM, "medium", keyword=f"channel_seo:{cid}")
+    except ClaudeUnavailable as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    analysis["overall_score"] = max(0, min(100, int(analysis.get("overall_score") or 0)))
+    return JSONResponse({**analysis, "channel": cid})
 
 
 @router.post("/api/channel-seo/generate")
 async def generate_channel_seo(request: Request) -> JSONResponse:
-    """
-    Step 2: Generate fully optimized channel SEO content.
-    Accepts current description/keywords so Claude can see what exists and improve it.
-    """
-    body = await request.json()
-    niche                = body.get("niche", "") or ""
-    channel_name         = body.get("channel_name", "") or "My Channel"
-    seed_topics          = body.get("seed_topics", []) or []
-    top_videos           = body.get("top_videos", []) or []
-    subscriber_count     = int(body.get("subscriber_count", 0))
-    video_count          = int(body.get("video_count", 0))
-    custom_notes         = body.get("custom_notes", "") or ""
-    current_description  = body.get("current_description", "") or ""
-    current_keywords     = body.get("current_keywords", []) or []
-    analysis             = body.get("analysis", {}) or {}
-
+    """Step 2: write a fully optimized description + keywords for the channel."""
+    import channels
+    from claude_json import ClaudeUnavailable, ask_json
+    body = await _body(request)
     try:
-        import anthropic
-        from config import ANTHROPIC_API_KEY, CLAUDE_MODEL, CHANNEL_NICHE
-        from cost_tracker import record_call
-
-        effective_niche = niche or CHANNEL_NICHE
-        topics_str      = ", ".join(seed_topics[:10]) if seed_topics else effective_niche
-        top_vids_str    = "\n".join(
-            f"  - {v.get('keyword', v.get('slug',''))}: {v.get('views', 0)} views"
-            for v in top_videos[:5]
-        ) if top_videos else "  (no data yet)"
-
-        current_block = ""
-        if current_description:
-            current_block = f"""
-CURRENT DESCRIPTION (what the channel has now — improve this):
-\"\"\"{current_description}\"\"\"
-
-CURRENT KEYWORDS: {', '.join(current_keywords) if current_keywords else '(none)'}
-
-ANALYSIS ISSUES TO FIX: {'; '.join(analysis.get('priority_fixes', [])) if analysis else ''}
-"""
-
-        prompt = f"""You are a YouTube channel SEO expert. Generate fully optimized channel content.
-{current_block}
-Channel Name: {channel_name}
-Niche: {effective_niche}
-Stats: {subscriber_count} subscribers, {video_count} videos published
-Seed topics: {topics_str}
-Top performing videos (real YouTube data):
-{top_vids_str}
-{f"Notes: {custom_notes}" if custom_notes else ""}
-
-{"TASK: The current description has problems. Write a SIGNIFICANTLY BETTER version that fixes all identified issues." if current_description else "TASK: The channel has no description. Write a complete optimized version from scratch."}
-
-Return ONLY valid JSON (no markdown):
-{{
-  "description": "800-1000 character channel description. Open with value proposition. Embed 8-12 keywords naturally. Mention upload frequency. Close with subscribe CTA. Must be human-readable, NOT spammy.",
-  "keywords": ["kw1","kw2",...],
-  "improvement_notes": ["What was changed vs current and why", "..."],
-  "trailer_hook": "30-second spoken channel trailer hook. Problem → solution → who it's for → CTA.",
-  "banner_tagline": "Max 8 words. Punchy. Memorable.",
-  "about_links": [{{"label": "...", "note": "..."}}],
-  "featured_sections": [{{"title": "...", "type": "playlist|channel", "note": "..."}}],
-  "seo_tips": ["Tip 1", "Tip 2", "Tip 3", "Tip 4", "Tip 5"]
-}}
-
-keywords: exactly 15 entries, mix broad + long-tail, ordered by search volume importance."""
-
-        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        resp   = await asyncio.to_thread(
-            client.messages.create,
-            model=CLAUDE_MODEL,
-            max_tokens=2200,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        raw = resp.content[0].text.strip()
-        if raw.startswith("```"):
-            raw = re.sub(r"^```[a-z]*\n?", "", raw)
-            raw = re.sub(r"\n?```$", "", raw)
-
-        seo_data = json.loads(raw)
-        try:
-            record_call(stage="channel_seo", keyword="channel_seo",
-                        model=CLAUDE_MODEL, input_tokens=resp.usage.input_tokens,
-                        output_tokens=resp.usage.output_tokens)
-        except Exception:
-            pass
-
-        result = {
-            **seo_data,
-            "generated_at":       __import__("datetime").datetime.utcnow().isoformat(),
-            "applied":            False,
-            "channel_name":       channel_name,
-            "niche":              effective_niche,
-            "current_description": current_description,
-            "current_keywords":   current_keywords,
-        }
-        _channel_seo_save(result)
-        return JSONResponse(result)
-
-    except json.JSONDecodeError as exc:
-        return JSONResponse({"error": f"AI returned invalid JSON: {exc}", "raw": raw[:500]}, status_code=500)
-    except Exception as exc:
-        _core.logger.error(f"Channel SEO generate error: {exc}")
-        return JSONResponse({"error": str(exc)}, status_code=500)
+        cid = _cid(body.get("channel"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    prof = channels.load_profile(cid)
+    channel_name = str(body.get("channel_name") or prof.get("name") or channels.channel_title(cid) or "My Channel")
+    top_videos = body.get("top_videos") or []
+    current_description = str(body.get("current_description", "") or "")
+    current_keywords = [str(k) for k in (body.get("current_keywords") or [])]
+    analysis = body.get("analysis") or {}
+    custom_notes = str(body.get("custom_notes", "") or "")
+    top_txt = "\n".join(f"  - {v.get('title') or v.get('keyword') or v.get('slug', '')}: {v.get('views', 0)} views"
+                        for v in top_videos[:8] if isinstance(v, dict)) or "  (no data yet)"
+    current_block = (
+        f"CURRENT DESCRIPTION (improve this):\n\"\"\"{current_description}\"\"\"\n"
+        f"CURRENT KEYWORDS: {', '.join(current_keywords) or '(none)'}\n"
+        f"ISSUES TO FIX: {'; '.join(analysis.get('priority_fixes', [])) if isinstance(analysis, dict) else ''}\n"
+        if current_description else "The channel has no description yet — write one from scratch.\n")
+    prompt = (
+        f"Write fully optimized channel SEO for this YouTube channel.\n\nCHANNEL IDENTITY:\n{channels.profile_brief(cid)}\n"
+        f"Channel name on YouTube: {channel_name}\n"
+        f"Stats: {int(body.get('subscriber_count', 0) or 0)} subscribers, {int(body.get('video_count', 0) or 0)} videos\n"
+        f"Most-viewed recent uploads (real data):\n{top_txt}\n\n{current_block}"
+        f"{'Extra notes from the owner: ' + custom_notes if custom_notes else ''}\n\n"
+        "Rules:\n- description: 800-1000 characters, in the channel's language and tone. Open with the value for "
+        "the viewer and the main search phrase in the first 150 characters; weave in 8-12 keywords naturally; "
+        "mention the upload schedule; end with a call to subscribe. Human-readable, not spammy. No '<' or '>'.\n"
+        "- keywords: exactly 15, broad + long-tail, most important first, matching what this audience searches.\n"
+        "- improvement_notes: what changed vs the current version and why.\n"
+        "- trailer_hook: a 30-second channel trailer hook (problem → what the channel gives → who it's for → CTA).\n"
+        "- banner_tagline: max 8 words. about_links: links worth adding (use the profile's links if any). "
+        "featured_sections: playlists/sections to feature (type 'playlist' or 'channel'). seo_tips: 5 tips."
+    )
+    try:
+        seo = await asyncio.to_thread(ask_json, _GENERATE_SCHEMA, prompt, "channel_seo", _SEO_SYSTEM, "high",
+                                      keyword=f"channel_seo:{cid}")
+    except ClaudeUnavailable as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    seo["description"] = clean_channel_description(seo.get("description", ""))
+    seo["keywords"] = [k for k in (seo.get("keywords") or []) if str(k).strip()][:20]
+    previous = _channel_seo_load(cid)
+    result = {
+        **seo,
+        "generated_at": __import__("datetime").datetime.utcnow().isoformat(),
+        "applied": False, "channel": cid, "channel_name": channel_name, "niche": prof.get("niche", ""),
+        "current_description": current_description, "current_keywords": current_keywords,
+        "history": previous.get("history", []),            # keep the undo history across generations
+    }
+    _channel_seo_save(result, cid)
+    return JSONResponse(result)
 
 
 @router.post("/api/channel-seo/apply")
 async def apply_channel_seo(request: Request) -> JSONResponse:
-    """
-    Apply the generated SEO data to the live YouTube channel via API:
-    - Updates channel description (brandingSettings.channel.description)
-    - Updates channel keywords (brandingSettings.channel.keywords)
-    """
-    if not YOUTUBE_TOKEN_FILE.exists():
-        return JSONResponse({"error": "YouTube not connected"}, status_code=400)
-
-    body      = await request.json()
-    desc      = body.get("description", "").strip()
-    keywords  = body.get("keywords", [])
-
+    """Push the description + keywords to the live channel (brandingSettings)."""
+    import channels
+    body = await _body(request)
+    try:
+        cid = _cid(body.get("channel"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    if not channels.is_connected(cid):
+        return _not_connected(cid)
+    desc = str(body.get("description", "") or "").strip()
+    keywords = body.get("keywords", []) or []
     if not desc:
         return JSONResponse({"error": "description is required"}, status_code=400)
-
     try:
-        # Same authenticated client as uploads: correct scopes (the token was
-        # never granted youtube.force-ssl, which made refreshes fail), and an
-        # expired token is refreshed and saved.
-        from upload import get_youtube_service
-        yt = await asyncio.to_thread(get_youtube_service)
-
-        # Fetch current channel ID
+        yt = await asyncio.to_thread(channels.youtube, cid)
         ch_resp = await asyncio.to_thread(
-            lambda: yt.channels().list(part="id,brandingSettings", mine=True).execute()
-        )
+            lambda: yt.channels().list(part="id,brandingSettings", mine=True).execute())
         items = ch_resp.get("items", [])
         if not items:
             return JSONResponse({"error": "Could not fetch channel"}, status_code=500)
-
         channel_id = items[0]["id"]
-        # Build update body — preserve existing fields, only patch description + keywords
         branding = items[0].get("brandingSettings", {})
         ch_branding = dict(branding.get("channel", {}))
-        # Keep what was there so the change can be undone (POST /api/channel-seo/revert).
         previous = {"description": ch_branding.get("description", ""),
                     "keywords": ch_branding.get("keywords", "")}
         ch_branding["description"] = clean_channel_description(desc)
         if keywords:
             ch_branding["keywords"] = format_channel_keywords(keywords)
-
-        update_body = {
-            "id": channel_id,
-            "brandingSettings": {
-                **branding,
-                "channel": ch_branding,
-            },
-        }
-
-        result = await asyncio.to_thread(
-            lambda: yt.channels().update(
-                part="brandingSettings",
-                body=update_body,
-            ).execute()
-        )
-
-        # Save applied state
-        saved = _channel_seo_load()
+        await asyncio.to_thread(lambda: yt.channels().update(
+            part="brandingSettings",
+            body={"id": channel_id, "brandingSettings": {**branding, "channel": ch_branding}},
+        ).execute())
+        saved = _channel_seo_load(cid)
         saved["applied"] = True
         saved["applied_at"] = __import__("datetime").datetime.utcnow().isoformat()
         saved["applied_description"] = desc
         saved["applied_keywords"] = keywords
         saved.setdefault("history", []).append({"at": saved["applied_at"], "previous": previous})
         saved["history"] = saved["history"][-10:]
-        _channel_seo_save(saved)
-
+        _channel_seo_save(saved, cid)
         await _core._broadcast({"type": "log", "level": "INFO",
-                          "text": "✅ Channel SEO applied to YouTube — description + keywords updated"})
-        return JSONResponse({"ok": True, "channel_id": channel_id})
-
+                                "text": f"✅ Channel SEO applied to {channels.channel_title(cid) or cid} — "
+                                        "description + keywords updated"})
+        return JSONResponse({"ok": True, "channel": cid, "channel_id": channel_id})
     except Exception as exc:
-        _core.logger.error(f"Channel SEO apply error: {exc}")
+        _core.logger.error(f"Channel SEO apply error ({cid}): {exc}")
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 
@@ -383,18 +500,23 @@ def format_channel_keywords(keywords: list) -> str:
 
 
 @router.post("/api/channel-seo/revert")
-async def revert_channel_seo() -> JSONResponse:
+async def revert_channel_seo(request: Request, channel: str = "") -> JSONResponse:
     """Undo the last apply: restore the channel description + keywords saved before it."""
-    if not YOUTUBE_TOKEN_FILE.exists():
-        return JSONResponse({"error": "YouTube not connected"}, status_code=400)
-    saved = _channel_seo_load()
+    import channels
+    body = await _body(request)
+    try:
+        cid = _cid(channel or body.get("channel"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    if not channels.is_connected(cid):
+        return _not_connected(cid)
+    saved = _channel_seo_load(cid)
     history = saved.get("history") or []
     if not history:
         return JSONResponse({"error": "nothing to revert — no previous channel SEO was recorded"}, status_code=404)
     previous = history[-1]["previous"]
     try:
-        from upload import get_youtube_service
-        yt = await asyncio.to_thread(get_youtube_service)
+        yt = await asyncio.to_thread(channels.youtube, cid)
         ch_resp = await asyncio.to_thread(
             lambda: yt.channels().list(part="id,brandingSettings", mine=True).execute())
         items = ch_resp.get("items", [])
@@ -410,12 +532,12 @@ async def revert_channel_seo() -> JSONResponse:
         ).execute())
         saved["history"] = history[:-1]
         saved["applied"] = bool(saved["history"])
-        _channel_seo_save(saved)
+        _channel_seo_save(saved, cid)
         await _core._broadcast({"type": "log", "level": "INFO",
                                 "text": "↩️ Channel SEO reverted — previous description + keywords restored"})
-        return JSONResponse({"ok": True})
+        return JSONResponse({"ok": True, "channel": cid})
     except Exception as exc:
-        _core.logger.error(f"Channel SEO revert error: {exc}")
+        _core.logger.error(f"Channel SEO revert error ({cid}): {exc}")
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 

@@ -12,7 +12,13 @@ from pathlib import Path
 
 # Engines short-circuit to a fallback when ANTHROPIC_API_KEY is empty; tests
 # mock every API call, so give them a dummy key BEFORE config is imported.
-os.environ.setdefault("ANTHROPIC_API_KEY", "test-dummy-key")
+os.environ["ANTHROPIC_API_KEY"] = "test-dummy-key"
+# Never let the developer's real .env leak into tests (real Pexels downloads,
+# real Telegram messages…). load_dotenv() doesn't override variables that are
+# already present, so blank values here win over .env.
+for _name in ("PEXELS_API_KEY", "YOUTUBE_API_KEY", "OPENAI_API_KEY", "STABILITY_API_KEY",
+              "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "DASHBOARD_TOKEN"):
+    os.environ[_name] = ""
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -101,3 +107,13 @@ def clean_db():
         conn.execute("DELETE FROM competitor_channels WHERE channel_id LIKE ?", (f"{TEST_PREFIX}%",))
         conn.execute("DELETE FROM embeddings WHERE ref_id LIKE ?", (f"{TEST_PREFIX}%",))
         conn.execute("DELETE FROM prompt_versions WHERE name LIKE ?", (f"{TEST_PREFIX}%",))
+
+
+@pytest.fixture(autouse=True)
+def _plenty_of_disk(monkeypatch):
+    """The meditation pipeline refuses to start when the disk is too full; tests use fake space."""
+    try:
+        import meditation.pipeline as _mp
+        monkeypatch.setattr(_mp, "free_gb", lambda path: 1000.0)
+    except Exception:
+        pass

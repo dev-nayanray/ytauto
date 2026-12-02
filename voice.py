@@ -108,9 +108,31 @@ def generate_voice(
     # "done" to every later run, so a crash mid-synthesis must not leave a
     # truncated file at the real path.
     part = output_path.with_name(output_path.stem + ".part" + output_path.suffix)
+    # The free voice service is flaky (it sometimes closes before sending audio): retry with
+    # back-off, then fall back to another natural voice of the same language.
+    import random
+    import time
+    from tutorial.voice import FALLBACKS
+    lang = voice.split("-")[0].lower()
+    voices = [voice] + [v for v in FALLBACKS.get(lang, []) if v != voice]
+    last: Exception | None = None
     try:
-        asyncio.run(_synthesize_edge(clean_text, str(part), voice, TTS_RATE, TTS_PITCH))
-        part.replace(output_path)
+        for v in voices:
+            for attempt in range(4):
+                try:
+                    asyncio.run(_synthesize_edge(clean_text, str(part), v, TTS_RATE, TTS_PITCH))
+                    if not part.exists() or part.stat().st_size == 0:
+                        raise RuntimeError("no audio received")
+                    part.replace(output_path)
+                    if v != voice:
+                        logger.warning(f"Voice {voice} unavailable — used {v}")
+                    logger.info(f"Voice saved (edge-tts, {v}) → {output_path}")
+                    return
+                except Exception as exc:
+                    last = exc
+                    wait = min(8.0, 0.8 * 2 ** attempt) + random.uniform(0, 0.5)
+                    logger.info(f"edge-tts {v} attempt {attempt + 1} failed ({type(exc).__name__}); retry in {wait:.1f}s")
+                    time.sleep(wait)
     finally:
         part.unlink(missing_ok=True)
-    logger.info(f"Voice saved (edge-tts) → {output_path}")
+    raise RuntimeError(f"Text-to-speech failed for every voice: {last}")

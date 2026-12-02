@@ -1,8 +1,10 @@
 """
 Title, description, tags and hashtags for meditation videos.
 
-Template-first (works with no API key at all); when Anthropic is available
-the model writes a fresher title + description from the same facts. Every
+Template-first (works with no API key at all); when the Claude API is
+available, Claude writes the title, description and tags from the video's
+concept, scenes and sound (meditation/director.py). Chapters from the script
+are added to the description. Every
 result is checked against content_policy (no "cures anxiety"-style medical
 claims) and falls back to the template if it fails.
 """
@@ -70,57 +72,35 @@ def template_metadata(theme: dict, minutes: float, settings, rng: random.Random)
     return {"title": title, "description_lines": desc, "tags": tags, "hashtags": hashtags}
 
 
-def _llm_rewrite(base: dict, theme: dict, minutes: float, slug: str) -> dict | None:
-    try:
-        from config import ANTHROPIC_API_KEY, CLAUDE_MODEL
-        from cost_tracker import is_anthropic_known_exhausted, log_usage, record_anthropic_failure
-    except Exception:
-        return None
-    if not ANTHROPIC_API_KEY or is_anthropic_known_exhausted():
-        return None
-    import anthropic
-    prompt = (
-        "Write YouTube metadata for a faceless meditation music video. Facts:\n"
-        f"- theme: {theme['label']} ({theme['purpose']})\n- length: {length_label(minutes)}\n"
-        f"- sound: ambient drone{', binaural ' + brainwave_label(theme.get('beat_hz')) if theme.get('beat_hz') else ''}"
-        f"{', ' + ', '.join(theme.get('textures') or {})}{', singing bowls' if theme.get('bowls') else ''}\n"
-        f"- draft title: {base['title']}\n\n"
-        "Rules: title under 90 characters, include the length; a calm 3-4 sentence description; "
-        "NO medical or health claims (never say cure, treat, heal a condition, or replace therapy); "
-        "no emojis in the title.\n"
-        'Return ONLY JSON: {"title": "...", "description": "...", "tags": ["..."]}'
-    )
-    try:
-        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        msg = client.messages.create(model=CLAUDE_MODEL, max_tokens=600,
-                                     messages=[{"role": "user", "content": prompt}])
-    except Exception as exc:
-        record_anthropic_failure(exc)
-        logger.warning(f"Meditation SEO: LLM rewrite failed, using template ({exc})")
-        return None
-    try:
-        log_usage("meditation_seo", CLAUDE_MODEL, msg.usage.input_tokens, msg.usage.output_tokens, slug=slug)
-    except Exception:
-        pass
-    m = re.search(r"\{.*\}", msg.content[0].text, re.S)
-    try:
-        data = json.loads(m.group()) if m else None
-    except Exception:
-        data = None
-    if not data or not data.get("title"):
-        return None
-    return data
+def _llm_rewrite(base: dict, theme: dict, minutes: float, slug: str, s=None, concept: dict | None = None,
+                 plan: dict | None = None) -> dict | None:
+    """Claude writes the title/description/tags (meditation.director.write_seo). None = keep the template."""
+    from meditation.director import write_seo
+    return write_seo(base, theme, minutes, slug, s=s, concept=concept, plan=plan,
+                     length_text=length_label(minutes))
+
+
+def chapter_lines(chapters: list[dict]) -> list[str]:
+    """YouTube chapter lines ("0:00 Settle in"); needs at least 3, the first at 0:00."""
+    if len(chapters or []) < 3:
+        return []
+    out = []
+    for c in chapters:
+        m = int(c["minute"])
+        out.append(f"{m // 60}:{m % 60:02d}:00 {c['title']}" if m >= 60 else f"{m}:00 {c['title']}")
+    return out
 
 
 def build_metadata(theme: dict, minutes: float, settings, slug: str, credits: list[str],
-                   library_tracks: list[str], use_llm: bool = True) -> dict:
+                   library_tracks: list[str], use_llm: bool = True, concept: dict | None = None,
+                   plan: dict | None = None) -> dict:
     import content_policy
     rng = random.Random(slug)
     base = template_metadata(theme, minutes, settings, rng)
     title, intro = base["title"], "\n".join(base["description_lines"])
     tags = list(base["tags"])
     if use_llm:
-        llm = _llm_rewrite(base, theme, minutes, slug)
+        llm = _llm_rewrite(base, theme, minutes, slug, s=settings, concept=concept, plan=plan)
         if llm:
             candidate = f"{llm['title']}\n{llm.get('description', '')}"
             if content_policy.check_text(candidate).ok and length_label(minutes).split()[0] in llm["title"]:
@@ -130,16 +110,30 @@ def build_metadata(theme: dict, minutes: float, settings, slug: str, credits: li
             else:
                 logger.info("Meditation SEO: LLM text failed policy/length checks — keeping the template")
 
+    written_by = "claude" if title != base["title"] else "template"
     lines = [intro, ""]
+    chap = chapter_lines((plan or {}).get("chapters") or [])
+    if chap:
+        lines += ["Chapters:", *chap, ""]
     if library_tracks:
         lines.append("Music:")
         lines += [f"• {re.sub(r'[_-]+', ' ', t.rsplit('.', 1)[0])}" for t in library_tracks]
         lines.append("")
     lines.append(f"Ambient soundscape composed for {settings.channel_name}.")
+    try:
+        import channels
+        prof = channels.load_profile("meditation")
+    except Exception:
+        prof = {}
+    if prof.get("links"):
+        lines += [""] + [f"• {ln}" for ln in prof["links"][:6]]
+    if prof.get("keywords"):
+        tags += [k for k in prof["keywords"] if k.lower() not in {t.lower() for t in tags}][:8]
     if credits:
-        lines += ["", "Photos provided by Pexels (https://www.pexels.com):"]
+        kind = "Footage" if any(c.startswith("Video by") for c in credits) else "Photos"
+        lines += ["", f"{kind} provided by Pexels (https://www.pexels.com):"]
         lines += [f"• {c}" for c in credits[:40]]
     lines += ["", "This video is for relaxation only and is not a medical treatment. "
                   "Do not listen while driving or operating machinery.", "", " ".join(base["hashtags"])]
     return {"title": title, "description": "\n".join(lines), "tags": tags, "hashtags": base["hashtags"],
-            "theme": theme["label"], "minutes": minutes}
+            "theme": theme["label"], "minutes": minutes, "written_by": written_by}
