@@ -222,15 +222,21 @@ def run_one(topic: str | None = None, language: str | None = None, minutes: floa
         _check_stop()
 
         stage = "render"
-        prog.start("render", f"{len(lesson['segments'])} segments")
+        roleplay = (lesson.get("video_style") or s.video_style) == "roleplay"
+        prog.start("render", f"{len(lesson['segments'])} segments · "
+                             f"{'Mentor + Learner dialogue' if roleplay else 'one narrator'}")
         video = out_dir / "video.mp4"
 
         def _progress(done: int, total: int) -> None:
             prog._st("render")["detail"] = f"segment {done}/{total}"
             prog._write()
         info = trender.render_lesson(lesson, work, video, s, progress=_progress, check_stop=_check_stop)
-        prog.done("render", f"{info['duration'] / 60:.1f} min, {len(info['photos'])} real photos, "
-                            f"{len(info['captions'])} subtitle lines")
+        if info.get("video_style") == "roleplay":
+            prog.done("render", f"{info['duration'] / 60:.1f} min · {s.mentor_name} & {s.learner_name} · "
+                                f"{info.get('turns', 0)} dialogue turns · {len(info['captions'])} subtitle lines")
+        else:
+            prog.done("render", f"{info['duration'] / 60:.1f} min, {len(info['photos'])} real photos, "
+                                f"{len(info['captions'])} subtitle lines")
 
         stage = "checks"
         prog.start("checks")
@@ -241,9 +247,17 @@ def run_one(topic: str | None = None, language: str | None = None, minutes: floa
         stage = "thumbnail"
         prog.start("thumbnail")
         theme = slides.Theme(s.width, s.height, lesson["language"], s.accent_color, s.brand_name)
-        photo = next(iter(info["photos"].values()), None)
-        thumb = slides.render_thumbnail(lesson, theme, photo, out_dir / "thumbnail.jpg")
-        prog.done("thumbnail", lesson.get("thumbnail_text", ""))
+        if info.get("video_style") == "roleplay":
+            from tutorial import characters
+            portraits = trender.character_portraits(s)
+            thumb = characters.render_roleplay_thumbnail(
+                lesson, theme, out_dir / "thumbnail.jpg", s.mentor_name, s.learner_name,
+                portraits.get("mentor"), portraits.get("learner"))
+            prog.done("thumbnail", f"{s.mentor_name} & {s.learner_name} · {lesson.get('thumbnail_text', '')}")
+        else:
+            photo = next(iter(info["photos"].values()), None)
+            thumb = slides.render_thumbnail(lesson, theme, photo, out_dir / "thumbnail.jpg")
+            prog.done("thumbnail", lesson.get("thumbnail_text", ""))
 
         stage = "seo"
         prog.start("seo")
@@ -258,6 +272,10 @@ def run_one(topic: str | None = None, language: str | None = None, minutes: floa
             "title": lesson["title"], "topic": lesson.get("topic"), "language": lesson["language"],
             "level": lesson.get("level"), "minutes": round(info["duration"] / 60, 1), "resolution": s.resolution,
             "segments": len(lesson["segments"]), "planned_by": by,
+            "video_style": info.get("video_style", "slides"),
+            "characters": ({"mentor": s.mentor_name, "learner": s.learner_name,
+                            "style": s.character_style, "voices": [v for v in s.voices(lesson["language"]).values()],
+                            "turns": info.get("turns", 0)} if info.get("video_style") == "roleplay" else {}),
             "created_at": datetime.now().isoformat(timespec="seconds")})
 
         if reasons or s.review_before_upload:

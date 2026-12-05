@@ -3755,7 +3755,7 @@
           <div class="section-icon" style="background:linear-gradient(135deg,#f59e0b,#d97706);">🎯</div>
           <div>
             <h2>Goals</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-3);">Real YouTube stats · auto-checked every hour</p>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);" x-text="'Real YouTube stats for ' + (accChannels.find(c => c.id === viewChannelId())?.title || goalsData.channel_title || 'this channel') + ' · auto-checked every hour'"></p>
           </div>
           <div class="ml-auto flex gap-2 flex-wrap">
             <button @click="syncAll()"
@@ -3778,6 +3778,18 @@
             <button @click="showGoalCreate=!showGoalCreate"
                     class="h-8 px-4 rounded-xl text-xs btn-primary">+ Goal</button>
           </div>
+        </div>
+
+        <!-- channel switcher (multi-channel Goals) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
         </div>
 
         <!-- Sync result banner -->
@@ -4011,7 +4023,7 @@
           <div class="section-icon" style="background:linear-gradient(135deg,#8b5cf6,#6366f1);">🤖</div>
           <div>
             <h2>Agent Intelligence</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-3);">Reads real YouTube stats · learns every <span x-text="agentData.interval_hours||6"></span>h</p>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Reads real YouTube stats for <b x-text="accChannels.find(c => c.id === viewChannelId())?.title || agentData.channel_title || 'this channel'"></b> · learns every <span x-text="agentData.interval_hours||6"></span>h</p>
           </div>
           <div class="ml-auto flex gap-2">
             <button @click="syncAll()" :disabled="syncingAll"
@@ -4026,6 +4038,18 @@
               <span x-show="agentLearning" class="flex items-center gap-1.5"><span class="spin-slow">◉</span> Learning…</span>
             </button>
           </div>
+        </div>
+
+        <!-- channel switcher (multi-channel Agent) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="setViewChannel(ch.id)" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="viewChannelId()===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
         </div>
 
         <!-- ── STATUS CARD ── -->
@@ -4740,7 +4764,7 @@
           <div class="section-icon" style="background:linear-gradient(135deg,#f59e0b,#6366f1);">🎓</div>
           <div>
             <h2>Tutorial Studio</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-3);">Claude writes the lesson → code on screen step by step, real photos, quiz &amp; practice → professional voice + subtitles (English or বাংলা) → your channel</p>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Claude writes the lesson → an illustrated Mentor and Learner explain it on screen (code step by step, quiz &amp; practice) → two natural voices + subtitles (English or বাংলা) → your channel</p>
           </div>
           <div class="ml-auto flex flex-wrap gap-2 items-center">
             <span class="med-pill" :class="tut.claude?.ok ? 'med-claude' : 'med-warn'" :title="tut.claude?.reason"
@@ -4767,14 +4791,65 @@
               </div>
             </div>
             <div>
-              <div style="color:var(--text-3);" class="mb-1">Voice</div>
+              <div style="color:var(--text-3);" class="mb-1">Video style</div>
               <div class="flex gap-2">
-                <button class="med-len" :class="(tutSet.voice_gender||'male')==='male' ? 'on' : ''" @click="saveTutSettings({voice_gender:'male'})"
-                        x-text="tutForm.language==='bn' ? 'Male · Pradeep' : 'Male · Andrew'"></button>
-                <button class="med-len" :class="tutSet.voice_gender==='female' ? 'on' : ''" @click="saveTutSettings({voice_gender:'female'})"
-                        x-text="tutForm.language==='bn' ? 'Female · Nabanita' : 'Female · Ava'"></button>
+                <button class="med-len" :class="(tutSet.video_style||'roleplay')==='roleplay' ? 'on' : ''" @click="saveTutSettings({video_style:'roleplay'})">🎭 Role-play · Mentor + Learner</button>
+                <button class="med-len" :class="tutSet.video_style==='slides' ? 'on' : ''" @click="saveTutSettings({video_style:'slides'})">🖥️ Classic slides</button>
               </div>
             </div>
+            <div x-show="(tutSet.video_style||'roleplay')==='roleplay'" class="rounded-xl p-2 space-y-2" style="background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);">
+              <div class="flex gap-2 items-start">
+                <img class="rounded-lg" style="width:232px;max-width:48%;aspect-ratio:1022/394;object-fit:cover;background:#0d111e;" alt="Characters"
+                     :src="'/api/tutorial/characters/preview.png?mentor=' + encodeURIComponent(tutChars.mentor) + '&learner=' + encodeURIComponent(tutChars.learner)
+                           + '&lang=' + (tutSet.language||'en') + '&accent=' + encodeURIComponent(tutSet.accent_color||'#f59e0b') + '&t=' + tutPreview">
+                <div class="flex-1 space-y-2">
+                  <label class="block" style="color:var(--text-3);">Mentor name
+                    <input x-model="tutChars.mentor" @input="tutNameTyped()" @change="saveTutNames()" maxlength="24" class="input-field w-full mt-1" style="height:30px;"></label>
+                  <label class="block" style="color:var(--text-3);">Learner name
+                    <input x-model="tutChars.learner" @input="tutNameTyped()" @change="saveTutNames()" maxlength="24" class="input-field w-full mt-1" style="height:30px;"></label>
+                </div>
+              </div>
+              <div>
+                <div style="color:var(--text-3);" class="mb-1">Character art</div>
+                <div class="flex gap-2">
+                  <button class="med-len" :class="(tutSet.character_style||'modern_human')==='modern_human' ? 'on' : ''" @click="saveTutSettings({character_style:'modern_human'})">Modern illustrated</button>
+                  <button class="med-len" :class="tutSet.character_style==='ai_illustrated' ? 'on' : ''" @click="saveTutSettings({character_style:'ai_illustrated'})"
+                          title="Needs an image API key (Stability or OpenAI). Without one the illustrated characters are used. AI portraits do not move their mouth.">AI portraits</button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div style="color:var(--text-3);" class="mb-1" x-text="(tutSet.video_style||'roleplay')==='roleplay' ? 'Mentor voice' : 'Narrator voice'"></div>
+              <div class="flex gap-2">
+                <button class="med-len" :class="(tutSet.voice_gender||'male')==='male' ? 'on' : ''" @click="saveTutSettings({voice_gender:'male'})"
+                        x-text="'Male · ' + tutVoiceShort(tutVoiceId('mentor','male'))"></button>
+                <button class="med-len" :class="tutSet.voice_gender==='female' ? 'on' : ''" @click="saveTutSettings({voice_gender:'female'})"
+                        x-text="'Female · ' + tutVoiceShort(tutVoiceId('mentor','female'))"></button>
+              </div>
+            </div>
+            <div x-show="(tutSet.video_style||'roleplay')==='roleplay'">
+              <div style="color:var(--text-3);" class="mb-1">Learner voice</div>
+              <div class="flex gap-2">
+                <button class="med-len" :class="(tutSet.learner_voice_gender||'female')==='male' ? 'on' : ''" @click="saveTutSettings({learner_voice_gender:'male'})"
+                        x-text="'Male · ' + tutVoiceShort(tutVoiceId('learner','male'))"></button>
+                <button class="med-len" :class="(tutSet.learner_voice_gender||'female')==='female' ? 'on' : ''" @click="saveTutSettings({learner_voice_gender:'female'})"
+                        x-text="'Female · ' + tutVoiceShort(tutVoiceId('learner','female'))"></button>
+              </div>
+            </div>
+            <div x-show="(tutSet.video_style||'roleplay')==='roleplay'">
+              <div style="color:var(--text-3);" class="mb-1">Voice provider</div>
+              <div class="flex gap-2 flex-wrap">
+                <button class="med-len" :class="(tutSet.voice_provider||'edge')==='edge' ? 'on' : ''" @click="saveTutSettings({voice_provider:'edge'})">Free · Microsoft neural voices</button>
+                <button class="med-len" :class="[(tutSet.voice_provider||'edge')==='elevenlabs' ? 'on' : '', !((tut.elevenlabs||{}).ready) ? 'opacity-60' : '']"
+                        @click="saveTutSettings({voice_provider:'elevenlabs'})" :title="(tut.elevenlabs||{}).reason || ''">ElevenLabs</button>
+              </div>
+              <div class="mt-1 text-[11px]" x-show="tutSet.voice_provider==='elevenlabs' && !((tut.elevenlabs||{}).ready)" style="color:#fbbf24;"
+                   x-text="((tut.elevenlabs||{}).reason || '') + ' — the free voices are used until then'"></div>
+            </div>
+            <label class="flex items-center gap-2" style="color:var(--text-3);" x-show="(tutSet.video_style||'roleplay')==='roleplay'">
+              <input type="checkbox" :checked="tutSet.voice_polish !== false" @change="saveTutSettings({voice_polish: $event.target.checked})">
+              Voice polish (studio cleanup: removes rumble, evens out the loudness)
+            </label>
             <div>
               <div style="color:var(--text-3);" class="mb-1">Length</div>
               <div class="flex gap-2 flex-wrap items-center">
@@ -4850,6 +4925,8 @@
                   <span x-show="v.minutes" class="med-pill" style="height:20px;font-size:10px;" x-text="v.minutes + ' min'"></span>
                   <span x-show="v.level" class="med-pill" style="height:20px;font-size:10px;" x-text="v.level"></span>
                   <span x-show="v.planned_by==='claude'" class="med-pill med-claude" style="height:20px;font-size:10px;">🤖 Claude</span>
+                  <span x-show="v.video_style==='roleplay'" class="med-pill" style="height:20px;font-size:10px;"
+                        x-text="'🎭 ' + (((v.characters||{}).mentor) || 'Mentor') + ' & ' + (((v.characters||{}).learner) || 'Learner')"></span>
                 </div>
                 <div x-show="v.held_reasons" style="color:#fbbf24;" x-text="(v.held_reasons||[]).join('; ')"></div>
                 <div x-show="v.upload_error && !v.uploading" style="color:#f87171;" x-text="'Upload failed: ' + v.upload_error"></div>
@@ -5012,7 +5089,7 @@
             <label class="block" style="color:var(--text-3);">Theme
               <select x-model="medForm.theme" class="input-field w-full mt-1">
                 <option value="">✨ Let Claude research &amp; decide</option>
-                <template x-for="grp in [['sleep','😴 Sleep'],['relaxation','🌿 Relaxation & nature'],['meditation','🧘 Meditation'],['focus','🎯 Focus']]" :key="grp[0]">
+                <template x-for="grp in [['sleep','😴 Sleep'],['relaxation','🌿 Relaxation & nature'],['meditation','🧘 Meditation'],['focus','🎯 Focus'],['spiritual','🕌 Quran Recitation (separate channel)']]" :key="grp[0]">
                   <optgroup :label="grp[1]">
                     <template x-for="[key, t] in Object.entries(med.themes||{}).filter(([k, v]) => v.purpose === grp[0])" :key="key">
                       <option :value="key" x-text="t.label"></option>
@@ -5022,13 +5099,21 @@
               </select>
             </label>
             <div>
+              <div style="color:var(--text-3);" class="mb-1">Production style (competitor archetype)</div>
+              <div class="flex gap-1.5 flex-wrap">
+                <template x-for="fs in [['auto','✨ Auto'],['ambient_room','🌧 Cozy Room'],['scenic_film','🏔 4K Scenic Film'],['deep_sleep_music','🌙 Deep Sleep'],['quran_recitation','🕌 Quran']]" :key="fs[0]">
+                  <button class="med-len" :class="(medSet.format_style||'auto')===fs[0] ? 'on' : ''" @click="setFormatStyle(fs[0])" x-text="fs[1]"></button>
+                </template>
+              </div>
+            </div>
+            <div>
               <div style="color:var(--text-3);" class="mb-1">Length</div>
               <div class="flex flex-wrap gap-2">
-                <template x-for="m in [30,60,90,120,180]" :key="m">
+                <template x-for="m in [30,60,90,120,180,480,600]" :key="m">
                   <button class="med-len" :class="medForm.minutes===m ? 'on' : ''" @click="medForm.minutes=m"
                           x-text="m < 60 ? m + ' min' : (m/60) + (m===60 ? ' hour' : ' hours')"></button>
                 </template>
-                <input type="number" x-model.number="medForm.minutes" min="1" max="600" class="input-field" style="width:80px;height:30px;">
+                <input type="number" x-model.number="medForm.minutes" min="1" max="720" class="input-field" style="width:80px;height:30px;">
               </div>
             </div>
             <div>
@@ -5064,11 +5149,30 @@
             <div x-show="!medForm.dry_run && !med.channel_connected" style="color:#fbbf24;">
               Channel not connected: the video will be made and kept for review.
             </div>
-            <div class="flex gap-2">
+            <div class="flex gap-2 flex-wrap">
+              <button @click="previewStoryboard()" :disabled="med.running || medStoryBusy"
+                      class="h-10 px-4 rounded-xl text-xs btn-ghost font-semibold"
+                      x-text="medStoryBusy ? '⏳ Checking clips…' : '🔍 Preview storyboard'"></button>
               <button @click="runMeditation()" :disabled="med.running || medBusy"
                       class="flex-1 h-10 rounded-xl text-sm btn-primary font-semibold"
                       x-text="med.running ? '⏳ Making your video…' : '▶ Generate video'"></button>
               <button x-show="med.running" @click="stopMeditation()" class="h-10 px-4 rounded-xl text-xs btn-ghost">⏹ Stop</button>
+            </div>
+            <div x-show="medStoryboard" class="rounded-xl p-3 space-y-2" style="background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);">
+              <div class="flex items-center justify-between">
+                <div class="font-semibold" x-text="'Storyboard: ' + (medStoryboard?.theme || '') + ' (' + (medStoryboard?.format_style || '') + ')'"></div>
+                <button @click="medStoryboard=null" class="text-xs btn-ghost px-2 py-0.5 rounded">✕</button>
+              </div>
+              <div style="color:var(--text-3);" x-text="'Est. size: ' + (medStoryboard?.estimated_gb || '?') + ' GB · Playlist: ' + (medStoryboard?.playlist || 'none') + ' · Real music: ' + ((medStoryboard?.assets?.music_categories||[]).join(', ') || 'ambient pad') + ' · Real SFX: ' + ((medStoryboard?.assets?.sfx_stems||[]).join(', ') || 'procedural')"></div>
+              <div class="flex gap-2 flex-wrap">
+                <template x-for="(sc, idx) in (medStoryboard?.scenes || [])" :key="idx">
+                  <div style="width:128px;">
+                    <img x-show="sc.candidate?.image" :src="sc.candidate?.image" style="width:128px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;">
+                    <div class="truncate mt-0.5" style="font-size:10px;color:var(--text-2);" x-text="sc.query"></div>
+                    <div style="font-size:10px;color:#34d399;" x-show="sc.candidate" x-text="'★ ' + sc.candidate?.score + ' · ' + (sc.candidate?.source || '')"></div>
+                  </div>
+                </template>
+              </div>
             </div>
             <div x-show="medMsg && med.claude?.ok && med.client_secrets?.ok && med.channel_connected" style="color:var(--text-2);" x-text="medMsg"></div>
           </div>
@@ -5169,7 +5273,9 @@
                   <span x-show="v.minutes" class="med-pill" style="height:20px;font-size:10px;" x-text="v.minutes + ' min'"></span>
                   <span x-show="v.planned_by?.script==='claude' || v.planned_by?.research==='claude'" class="med-pill med-claude" style="height:20px;font-size:10px;">🤖 Claude</span>
                   <span x-show="(v.image_sources||[]).includes('animated')" class="med-pill" style="height:20px;font-size:10px;">🎞 animated</span>
-                  <span x-show="(v.image_sources||[]).includes('pexels_video')" class="med-pill med-ok" style="height:20px;font-size:10px;">🎥 real footage</span>
+                  <span x-show="(v.image_sources||[]).includes('pexels_video') || (v.image_sources||[]).includes('pixabay_video') || (v.image_sources||[]).includes('local_vault')" class="med-pill med-ok" style="height:20px;font-size:10px;">🎥 real footage</span>
+                  <span x-show="v.format_style" class="med-pill" style="height:20px;font-size:10px;" x-text="v.format_style"></span>
+                  <span x-show="v.playlist" class="med-pill" style="height:20px;font-size:10px;" x-text="'📂 ' + v.playlist"></span>
                   <span x-show="v.resolution" class="med-pill" style="height:20px;font-size:10px;" x-text="v.resolution"></span>
                 </div>
                 <div x-show="v.angle" style="color:var(--text-3);" x-text="v.angle"></div>
@@ -5179,6 +5285,8 @@
                 <div x-show="v.upload_error && !v.uploading" style="color:#f87171;" x-text="'Upload failed: ' + v.upload_error"></div>
                 <div class="mt-auto pt-1 flex gap-2 flex-wrap">
                   <button x-show="v.video_url" @click="medPlayer = v" class="h-7 px-3 rounded-lg text-xs btn-ghost">▶ Watch</button>
+                  <a x-show="v.short_url" :href="v.short_url" target="_blank" class="h-7 px-2.5 rounded-lg text-xs btn-ghost flex items-center" title="Open 9:16 vertical Short">📱 Short</a>
+                  <button x-show="v.thumbnail" @click="restyleThumb(v)" class="h-7 px-2.5 rounded-lg text-xs btn-ghost" title="Regenerate thumbnail in selected style">🎨 Thumb</button>
                   <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" class="h-7 px-3 rounded-lg text-xs btn-ghost flex items-center">YouTube ↗</a>
                   <button x-show="v.has_video && !v.video_id && !v.rejected" @click="approveMeditation(v.slug)"
                           :disabled="v.uploading || medUploading[v.slug]"
@@ -5240,8 +5348,28 @@
             </label>
             <label style="color:var(--text-3);">Target minutes<input type="number" x-model.number="medSet.target_minutes" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
-            <label style="color:var(--text-3);">Max minutes<input type="number" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
-            <label style="color:var(--text-3);">Scenes per video<input type="number" min="2" max="5" x-model.number="medSet.scenes_per_video" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Max minutes (up to 720)<input type="number" max="720" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Scenes per video<input type="number" min="1" max="40" x-model.number="medSet.scenes_per_video" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Scenic Film clips (4–40)<input type="number" min="4" max="40" x-model.number="medSet.scenic_clips_count" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Thumbnail template
+              <select x-model="medSet.thumbnail_style" class="input-field w-full mt-1">
+                <option value="auto">Auto (per niche)</option><option value="cozy_ambience">Cozy Ambience (Ambient Renders)</option>
+                <option value="scenic_4k">Scenic 4K (Scenic Relaxation)</option><option value="deep_sleep">Deep Sleep (Soothing Relaxation)</option>
+                <option value="quran">Quran Recitation</option><option value="classic">Classic centered</option></select></label>
+            <label style="color:var(--text-3);">Music source
+              <select x-model="medSet.music_provider" class="input-field w-full mt-1">
+                <option value="library">Local music/ folders</option><option value="elevenlabs">ElevenLabs AI Music</option>
+                <option value="replicate">Replicate MusicGen</option><option value="ambient">Procedural ambient only</option></select></label>
+            <label style="color:var(--text-3);">Sleep dim after (min, 0=off)<input type="number" min="0" x-model.number="medSet.sleep_dim_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Black screen after (min, 0=off)<input type="number" min="0" x-model.number="medSet.black_screen_after" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Music fade-out at (min, 0=off)<input type="number" min="0" x-model.number="medSet.music_fade_out_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Max bitrate Mbps (0=auto)<input type="number" step="0.5" min="0" x-model.number="medSet.max_bitrate_mbps" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Quran reciter
+              <select x-model="medSet.quran_reciter" class="input-field w-full mt-1">
+                <template x-for="[rid, rname] in Object.entries(med.quran_reciters||{})" :key="rid">
+                  <option :value="rid" x-text="rname"></option>
+                </template></select></label>
+            <label style="color:var(--text-3);">Quran Surah (0=auto, 1-114)<input type="number" min="0" max="114" x-model.number="medSet.quran_surah" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Claude model<input type="text" x-model="medSet.claude_model" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Uploads / day<input type="number" x-model.number="medSet.uploads_per_day" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Privacy
@@ -5249,6 +5377,11 @@
                 <option value="scheduled">Scheduled (private → public)</option><option value="public">Public now</option>
                 <option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
             <label style="color:var(--text-3);">Channel name<input type="text" x-model="medSet.channel_name" class="input-field w-full mt-1"></label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.vision_verify"> Vision AI clip QA</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.color_grade"> Cinematic color grade</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.generate_short"> Auto 9:16 Short</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.auto_playlist"> Auto-assign Playlist</label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.quran_channel_guard"> Quran channel guard</label>
             <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.use_claude"> Use Claude</label>
             <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.web_research"> Claude web research</label>
             <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.binaural"> Binaural beat</label>
@@ -5259,7 +5392,10 @@
             <label style="color:var(--text-3);">Photo mode: seconds / image<input type="number" x-model.number="medSet.seconds_per_image" class="input-field w-full mt-1"></label>
           </div>
           <div x-show="(med.problems||[]).length" class="mt-2" style="color:#f87171;" x-text="'Settings: ' + (med.problems||[]).join('; ')"></div>
-          <button @click="saveMeditationSettings()" :disabled="medBusy" class="mt-3 h-8 px-6 rounded-xl text-xs btn-primary">💾 Save settings</button>
+          <div class="mt-3 flex gap-2 flex-wrap">
+            <button @click="saveMeditationSettings()" :disabled="medBusy" class="h-8 px-6 rounded-xl text-xs btn-primary">💾 Save settings</button>
+            <button @click="initMedLibraries()" :disabled="medBusy" class="h-8 px-4 rounded-xl text-xs btn-ghost">📁 Create music/ &amp; sfx/ &amp; vault folders</button>
+          </div>
         </details>
       </div>
 
@@ -5270,7 +5406,7 @@
           <div class="section-icon" style="background:linear-gradient(135deg,#ef4444,#f59e0b);">⏸</div>
           <div>
             <h2>Review Queue</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-3);">Videos the Quality Gate held instead of auto-publishing</p>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">Videos held or awaiting upload approval across all connected channels</p>
           </div>
           <div class="ml-auto flex gap-2">
             <button @click="loadReviewQueue()" :disabled="reviewLoading"
@@ -5281,6 +5417,25 @@
           </div>
         </div>
 
+        <!-- channel filter (multi-channel Review Queue) -->
+        <div class="flex items-center gap-1.5 flex-wrap mb-4" x-show="accChannels.length > 1">
+          <span class="text-xs mr-1" style="color:var(--text-3);">Channel:</span>
+          <button @click="reviewChannel='all'; loadReviewQueue()" class="h-8 px-3 rounded-xl text-xs"
+                  :class="reviewChannel==='all' ? 'btn-primary' : 'btn-ghost'">🌐 All channels</button>
+          <template x-for="ch in accChannels" :key="ch.id">
+            <button @click="reviewChannel=ch.id; viewChannel=ch.id; loadReviewQueue()" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="reviewChannel===ch.id ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="(ch.roles||[]).includes('meditation') ? '🧘' : ((ch.roles||[]).includes('main') ? '▶' : '📺')"></span>
+              <span x-text="ch.title"></span>
+            </button>
+          </template>
+        </div>
+
+        <div x-show="reviewMsg" class="glass rounded-xl px-4 py-2.5 mb-3 text-xs flex items-center justify-between" style="color:#fbbf24;border:1px solid rgba(251,191,36,0.25);">
+          <span x-text="reviewMsg"></span>
+          <button @click="reviewMsg=''" class="ml-3">✕</button>
+        </div>
+
         <div x-show="reviewQueue.length === 0 && !reviewLoading" class="glass rounded-2xl p-8 text-center" style="color:var(--text-3);">
           ✅ Nothing held for review right now — every recent video cleared the Quality Gate.
         </div>
@@ -5288,6 +5443,12 @@
         <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr));">
           <template x-for="v in reviewQueue" :key="v.slug">
             <div class="glass rounded-2xl p-4">
+              <div class="flex items-center gap-1.5 mb-2 flex-wrap">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                      :style="v.source==='meditation' ? 'background:rgba(139,92,246,0.16);color:#c4b5fd;' : 'background:rgba(59,130,246,0.16);color:#93c5fd;'"
+                      x-text="(v.source==='meditation' ? '🧘 ' : '▶ ') + (v.channel_title || (v.source==='meditation' ? 'Meditation Studio' : 'Main channel'))"></span>
+                <span x-show="v.format_style" class="px-2 py-0.5 rounded-full text-[10px]" style="background:rgba(255,255,255,0.06);color:var(--text-3);" x-text="v.format_style"></span>
+              </div>
               <div class="flex gap-3 mb-3">
                 <img :src="v.thumbnail_url" class="w-24 h-14 rounded-lg object-cover"
                      style="background:rgba(255,255,255,0.05);" onerror="this.style.display='none'">
@@ -5299,7 +5460,7 @@
 
               <div class="grid gap-2 mb-3" style="grid-template-columns:repeat(3,1fr);">
                 <div class="rounded-lg p-2 text-center" style="background:rgba(239,68,68,0.08);">
-                  <div class="text-base font-bold" style="color:#ef4444;" x-text="v.quality_score"></div>
+                  <div class="text-base font-bold" style="color:#ef4444;" x-text="v.quality_score ?? '—'"></div>
                   <div class="text-[10px]" style="color:var(--text-3);">Quality</div>
                 </div>
                 <div class="rounded-lg p-2 text-center" style="background:rgba(99,102,241,0.08);">
@@ -5321,15 +5482,17 @@
                 </template>
               </div>
 
-              <div class="flex gap-2">
+              <div class="flex gap-2 flex-wrap">
                 <button @click="approveReview(v.slug)" :disabled="reviewActing[v.slug]"
                         class="flex-1 h-8 rounded-xl text-xs font-semibold"
                         style="background:rgba(16,185,129,0.15);color:#10b981;border:1px solid rgba(16,185,129,0.3);">
                   <span x-show="reviewActing[v.slug]!=='approving'">✅ Approve &amp; Upload</span>
                   <span x-show="reviewActing[v.slug]==='approving'">Uploading…</span>
                 </button>
+                <button x-show="v.source==='meditation'" @click="openUploadKit(v.slug)"
+                        class="h-8 px-3 rounded-xl text-xs btn-ghost" title="Manual upload kit for YouTube Studio">📋 Manual</button>
                 <button @click="rejectReview(v.slug)" :disabled="reviewActing[v.slug]"
-                        class="flex-1 h-8 rounded-xl text-xs font-semibold"
+                        class="h-8 px-3 rounded-xl text-xs font-semibold"
                         style="background:rgba(239,68,68,0.1);color:#ef4444;border:1px solid rgba(239,68,68,0.25);">
                   <span x-show="reviewActing[v.slug]!=='rejecting'">🚫 Reject</span>
                   <span x-show="reviewActing[v.slug]==='rejecting'">Rejecting…</span>
@@ -5992,6 +6155,8 @@ function dash() {
     csCaptionStyle:      'classic',
     med: { videos: [], themes: {}, running: false },
     medForm: { theme: '', minutes: 90, dry_run: false },
+    medStoryboard: null,
+    medStoryBusy: false,
     medPlayer: null,
     medTimer: null,
     medSetDirty: false,
@@ -6048,6 +6213,8 @@ function dash() {
     medPickChannel:   '',
     tut:              { videos: [] },
     tutSet:           {},
+    tutChars:         { mentor: 'Rafi', learner: 'Maya' },
+    tutPreview:       0,
     tutForm:          { topic: '', language: 'en', minutes: 8, dry_run: false },
     tutBusy:          false,
     tutMsg:           '',
@@ -6087,6 +6254,8 @@ function dash() {
     reviewQueue:     [],
     reviewLoading:   false,
     reviewActing:    {},   // slug -> 'approving' | 'rejecting', for per-card button state
+    reviewChannel:   'all',
+    reviewMsg:       '',
 
     // Competitor Intelligence
     competitorChannels: [],
@@ -6592,10 +6761,11 @@ function dash() {
       } catch(_) {}
     },
 
-    // ── Goals ──────────────────────────────────────────────────────────
+    // ── Goals (multi-channel) ───────────────────────────────────────────
     async loadGoals() {
       try {
-        const r = await fetch('/api/goals');
+        const ch = this.viewChannelId() || 'main';
+        const r = await fetch('/api/goals?channel=' + encodeURIComponent(ch));
         this.goalsData = await r.json();
       } catch(_) {}
     },
@@ -6607,10 +6777,11 @@ function dash() {
           method: 'POST',
           headers: {'Content-Type':'application/json'},
           body: JSON.stringify({
-            type:     this.newGoalType,
-            target:   this.newGoalTarget,
-            title:    this.newGoalTitle,
-            deadline: this.newGoalDeadline,
+            type:       this.newGoalType,
+            target:     this.newGoalTarget,
+            title:      this.newGoalTitle,
+            deadline:   this.newGoalDeadline,
+            channel_id: this.viewChannelId() || 'main',
           }),
         });
         this.showGoalCreate = false;
@@ -6622,12 +6793,14 @@ function dash() {
     },
 
     async deleteGoal(id) {
-      await fetch('/api/goals/'+id, { method: 'DELETE' });
+      const ch = this.viewChannelId() || 'main';
+      await fetch('/api/goals/' + id + '?channel=' + encodeURIComponent(ch), { method: 'DELETE' });
       await this.loadGoals();
     },
 
     async checkGoals() {
-      await fetch('/api/goals/check', { method: 'POST' });
+      const ch = this.viewChannelId() || 'main';
+      await fetch('/api/goals/check?channel=' + encodeURIComponent(ch), { method: 'POST' });
       await this.loadGoals();
     },
 
@@ -6635,7 +6808,8 @@ function dash() {
       this.goalAnalyzing      = true;
       this.goalAnalysisResult = null;
       try {
-        const r    = await fetch('/api/goals/analyze', { method: 'POST' });
+        const ch = this.viewChannelId() || 'main';
+        const r    = await fetch('/api/goals/analyze?channel=' + encodeURIComponent(ch), { method: 'POST' });
         const data = await r.json();
         this.goalAnalysisResult = data;
         await this.loadGoals();
@@ -6648,11 +6822,12 @@ function dash() {
       this.goalAnalyzing = false;
     },
 
-    // ── Agent ───────────────────────────────────────────────────────────
+    // ── Agent (multi-channel) ───────────────────────────────────────────
     async loadAgentInsights() {
       try {
+        const ch = this.viewChannelId() || 'main';
         const [insR, setR] = await Promise.all([
-          fetch('/api/agent/insights'),
+          fetch('/api/agent/insights?channel=' + encodeURIComponent(ch)),
           fetch('/api/agent/settings'),
         ]);
         const ins = await insR.json();
@@ -6661,11 +6836,12 @@ function dash() {
       } catch(_) {}
     },
 
-    // ── Review Queue (Quality Gate — Human Approval Dashboard) ──────────────
+    // ── Review Queue (Multi-channel Quality Gate — Human Approval Dashboard) ─
     async loadReviewQueue() {
       this.reviewLoading = true;
       try {
-        const r = await fetch('/api/review/queue');
+        const ch = this.reviewChannel || 'all';
+        const r = await fetch('/api/review/queue?channel=' + encodeURIComponent(ch));
         const d = await r.json();
         this.reviewQueue = d.queue || [];
       } catch(_) {}
@@ -6673,18 +6849,22 @@ function dash() {
     },
     async approveReview(slug) {
       this.reviewActing = { ...this.reviewActing, [slug]: 'approving' };
+      this.reviewMsg = '';
       try {
-        await fetch(`/api/review/${slug}/approve`, { method: 'POST' });
+        const r = await fetch(`/api/review/${slug}/approve`, { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) this.reviewMsg = d.error || ('Approve failed (HTTP ' + r.status + ')');
         await this.loadReviewQueue();
-      } catch(_) {}
+      } catch(e) { this.reviewMsg = String(e); }
       delete this.reviewActing[slug];
     },
     async rejectReview(slug) {
       this.reviewActing = { ...this.reviewActing, [slug]: 'rejecting' };
+      this.reviewMsg = '';
       try {
         await fetch(`/api/review/${slug}/reject`, { method: 'POST' });
         await this.loadReviewQueue();
-      } catch(_) {}
+      } catch(e) { this.reviewMsg = String(e); }
       delete this.reviewActing[slug];
     },
 
@@ -6840,7 +7020,8 @@ function dash() {
     async triggerAgentLearn() {
       this.agentLearning = true;
       try {
-        await fetch('/api/agent/learn', { method: 'POST' });
+        const ch = this.viewChannelId() || 'main';
+        await fetch('/api/agent/learn?channel=' + encodeURIComponent(ch), { method: 'POST' });
         await new Promise(r => setTimeout(r, 4000));
         await this.loadAgentInsights();
         await this.loadGoals();
@@ -6852,19 +7033,17 @@ function dash() {
       this.syncingAll = true;
       this.syncResult = null;
       try {
-        const r = await fetch('/api/sync-all', { method: 'POST' });
+        const ch = this.viewChannelId() || 'main';
+        const r = await fetch('/api/sync-all?channel=' + encodeURIComponent(ch), { method: 'POST' });
         const data = await r.json();
         this.syncResult = data;
-        // Update goals
         if (data.goals) {
           this.goalsData = data.goals;
         }
-        // Update agent
         if (data.agent) {
           this.agentData = { ...this.agentData, ...data.agent };
         }
-        // Re-fetch analytics to update KPI cards
-        await this.fetchAnalytics();
+        await this.loadChannelAnalytics(true);
       } catch(e) {
         this.syncResult = { videos_learned: 0, goals_completed: 0, errors: [String(e)] };
       }
@@ -7111,6 +7290,40 @@ function dash() {
       await fetch('/api/meditation/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ visual_mode: mode }) });
     },
+    async setFormatStyle(style) {
+      this.medSet.format_style = style;
+      const d = await (await fetch('/api/meditation/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format_style: style }) })).json();
+      this.medMsg = d.ok ? ('Production style set to ' + style + '.') : ('Error: ' + (d.problems || []).join('; '));
+    },
+    async previewStoryboard() {
+      this.medStoryBusy = true; this.medMsg = '';
+      try {
+        const d = await (await fetch('/api/meditation/storyboard', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ theme: this.medForm.theme || null, minutes: this.medForm.minutes }) })).json();
+        if (d.ok) { this.medStoryboard = d; } else { this.medMsg = 'Storyboard error: ' + (d.error || 'failed'); }
+      } catch (e) { this.medMsg = 'Storyboard failed: ' + e.message; }
+      this.medStoryBusy = false;
+    },
+    async initMedLibraries() {
+      this.medBusy = true;
+      try {
+        const d = await (await fetch('/api/meditation/init-libraries', { method: 'POST' })).json();
+        this.medMsg = d.ok ? ('✅ Created folders: ' + d.music_dir + ', ' + d.sfx_dir + ', ' + d.footage_vault_dir) : 'Failed to create folders';
+      } catch (e) { this.medMsg = String(e); }
+      this.medBusy = false;
+      await this.loadMeditation();
+    },
+    async restyleThumb(v) {
+      const style = (this.medSet.thumbnail_style && this.medSet.thumbnail_style !== 'auto') ? this.medSet.thumbnail_style : (v.thumbnail_style || 'cozy_ambience');
+      try {
+        const d = await (await fetch('/api/meditation/' + v.slug + '/regenerate-thumbnail', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ style }) })).json();
+        if (d.ok) { v.thumbnail = d.thumbnail; this.medMsg = '✅ Thumbnail restyled (' + d.style + ').'; }
+        else { this.medMsg = 'Thumbnail error: ' + (d.error || 'failed'); }
+      } catch (e) { this.medMsg = String(e); }
+    },
     async uploadClientSecrets(ev) {
       const f = ev.target.files?.[0];
       if (!f) return;
@@ -7231,22 +7444,47 @@ function dash() {
         this.tut = d;
         this.tutSet = d.settings || {};
         if (!this.tutFormInit) { this.tutForm.language = this.tutSet.language || 'en';
-                                 this.tutForm.minutes = this.tutSet.target_minutes || 8; this.tutFormInit = true; }
+                                 this.tutForm.minutes = this.tutSet.target_minutes || 8; this.tutFormInit = true;
+                                 this.tutChars = { mentor: this.tutSet.mentor_name || 'Rafi', learner: this.tutSet.learner_name || 'Maya' }; }
         if (d.running && !this.tutTimer) {
           this.tutTimer = setInterval(() => { if (this.activeSection === 'tutorial') this.loadTutorial(); }, 3000);
         } else if (!d.running && this.tutTimer) { clearInterval(this.tutTimer); this.tutTimer = null; }
       } catch (_) {}
     },
-    async saveTutSettings(changes) {
+    saveTutSettings(changes) {
       this.tutSet = { ...this.tutSet, ...changes };
-      const d = await (await fetch('/api/tutorial/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(changes) })).json();
-      if (d.settings) this.tutSet = d.settings;
-      if (!d.ok) this.tutMsg = 'Check settings: ' + (d.problems || []).join('; ');
+      const run = async () => {
+        const d = await (await fetch('/api/tutorial/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(changes) })).json();
+        if (d.settings) this.tutSet = d.settings;
+        if (!d.ok) this.tutMsg = 'Check settings: ' + (d.problems || []).join('; ');
+      };
+      this._tutSave = (this._tutSave || Promise.resolve()).then(run, run);   // one save at a time
+      return this._tutSave;
+    },
+    tutNameTyped() {
+      this.tutPreview++;                                                  // the picture follows the typing
+      clearTimeout(this._tutNameTimer);
+      this._tutNameTimer = setTimeout(() => this.saveTutNames(), 900);    // and the name is saved once typing pauses
+    },
+    tutVoiceId(role, gender) {
+      const lang = this.tutForm.language || 'en';
+      const table = (this.tutSet.voices || {})[lang] || (this.tutSet.voices || {}).en || {};
+      const alt = (this.tutSet.alternate_voices || {})[lang] || (this.tutSet.alternate_voices || {}).en || {};
+      // the Learner never shares a voice with the Mentor: a second voice of the same gender is used
+      if (role === 'learner' && gender === (this.tutSet.voice_gender || 'male')) return alt[gender] || table[gender];
+      return table[gender];
+    },
+    tutVoiceShort(id) { return String(id || '').replace(/^[a-z]{2}-[A-Z]{2}-/, '').replace(/(Multilingual)?Neural$/, ''); },
+    async saveTutNames() {
+      await this.saveTutSettings({ mentor_name: (this.tutChars.mentor || '').trim(), learner_name: (this.tutChars.learner || '').trim() });
+      this.tutChars = { mentor: this.tutSet.mentor_name || this.tutChars.mentor, learner: this.tutSet.learner_name || this.tutChars.learner };
+      this.tutPreview++;
     },
     async runTutorial() {
       this.tutBusy = true; this.tutMsg = '';
-      await this.saveTutSettings({ language: this.tutForm.language });
+      await this.saveTutSettings({ language: this.tutForm.language,
+                                    mentor_name: (this.tutChars.mentor || '').trim(), learner_name: (this.tutChars.learner || '').trim() });
       const r = await fetch('/api/tutorial/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(this.tutForm) });
       const d = await r.json();
@@ -7618,18 +7856,18 @@ function dash() {
         return;
       }
       if (msg.type === 'goals_update') {
-        this.goalsData = msg.goals;
+        if (!msg.channel_id || msg.channel_id === this.viewChannelId()) this.goalsData = msg.goals;
         return;
       }
       if (msg.type === 'goal_completed') {
-        this.goalsData = msg.goals;
+        if (!msg.channel_id || msg.channel_id === this.viewChannelId()) this.goalsData = msg.goals;
         // Flash notification
         this.logs.unshift({ level:'INFO', ts: new Date().toISOString(),
           clean: '🎯 Goal completed: ' + msg.goal.title });
         return;
       }
       if (msg.type === 'agent_updated') {
-        this.agentData = { ...this.agentData, ...msg };
+        if (!msg.channel_id || msg.channel_id === this.viewChannelId()) this.agentData = { ...this.agentData, ...msg };
         return;
       }
       if (msg.type === 'agent_status') {
@@ -7949,6 +8187,9 @@ function dash() {
       if ((sec === 'videos' && this.isMedView()) || sec === 'schedule') this.loadMeditation();
       if (sec === 'competitors') this.loadCompetitors();
       if (sec === 'intelligence') this.loadIntelligence();
+      if (sec === 'goals') this.loadGoals();
+      if (sec === 'agent') this.loadAgentInsights();
+      if (sec === 'review') { this.reviewChannel = this.viewChannelId() || 'all'; this.loadReviewQueue(); }
       if (sec === 'engines' && !this.enginesData) this.loadEngines();
     },
     async loadChannelAnalytics(force = false) {

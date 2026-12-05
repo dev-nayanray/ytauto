@@ -22,6 +22,9 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 W0, H0 = 1920, 1080
 FONT_DIR = Path(r"C:\Windows\Fonts")
+# Monospaced fonts for code, tried in order (Consolas on Windows, common Linux mono fonts elsewhere)
+CODE_FONTS = [("consolab.ttf", "consola.ttf"), ("DejaVuSansMono-Bold.ttf", "DejaVuSansMono.ttf"),
+              ("LiberationMono-Bold.ttf", "LiberationMono-Regular.ttf")]
 
 # One Dark-ish palette
 BG_TOP, BG_BOTTOM = (13, 17, 30), (20, 24, 40)
@@ -50,10 +53,17 @@ def _hex(c: str) -> tuple[int, int, int]:
 
 
 class Theme:
-    def __init__(self, width: int, height: int, lang: str, accent: str, brand: str):
+    def __init__(self, width: int, height: int, lang: str, accent: str, brand: str, right_reserve: int = 0):
         self.w, self.h, self.k = width, height, width / W0
         self.lang, self.accent, self.brand = lang, _hex(accent), brand
+        # pixels kept free at the right edge (the role-play character panel); slides end before it
+        self.right_reserve = max(0, int(right_reserve))
         self._cache: dict = {}
+
+    @property
+    def right(self) -> int:
+        """Right edge available to slide content."""
+        return self.w - self.right_reserve
 
     def px(self, v: float) -> int:
         return int(round(v * self.k))
@@ -62,7 +72,11 @@ class Theme:
         key = (size, weight, code)
         if key not in self._cache:
             if code:
-                path, idx = FONT_DIR / ("consolab.ttf" if weight == "bold" else "consola.ttf"), 0
+                for bold_name, regular_name in CODE_FONTS:
+                    path = FONT_DIR / (bold_name if weight == "bold" else regular_name)
+                    if path.exists():
+                        break
+                idx = 0
             elif self.lang == "bn":
                 path, idx = FONT_DIR / "Nirmala.ttc", (1 if weight in ("bold", "semibold") else 0)
             else:
@@ -128,7 +142,7 @@ def _chrome(img: Image.Image, t: Theme, kind_label: str, index: int, total: int)
 
 def _heading(d, t: Theme, text: str, y: int, size: int = 64, max_w: float | None = None) -> int:
     f = t.font(size, "bold")
-    lines = _wrap(d, text, f, max_w or t.w - t.px(120), 2)
+    lines = _wrap(d, text, f, max_w or t.right - t.px(120), 2)
     for ln in lines:
         d.text((t.px(60), y), ln, font=f, fill=TEXT)
         y += int(f.size * 1.22)
@@ -200,35 +214,113 @@ def _token_color(ttype) -> tuple[int, int, int]:
 
 
 MIN_CODE_SIZE = 28          # never smaller: code must stay readable on a phone
+MAX_CODE_SIZE = 34
 
 
 def code_window_rows(t: "Theme", top: int, n: int) -> tuple[int, int]:
     """(font size, how many lines fit) for an n-line block below *top*."""
     bottom = t.h - t.px(170)                           # keep the subtitle area free
     avail = bottom - (top + t.px(106))
-    size = 34
+    size = MAX_CODE_SIZE
     while size > MIN_CODE_SIZE and int(t.px(size) * 1.45) * n > avail:
         size -= 2
     rows = max(4, avail // max(1, int(t.px(size) * 1.45)))
     return size, min(n, rows)
 
 
-def _code_window(img: Image.Image, t: Theme, seg: dict, visible: int, top: int, first: int | None = None) -> None:
-    """Editor window. Long code scrolls: a window of the rows that fit, ending at the newest visible line
-    (or starting at *first*), so the font never gets too small."""
+def _tokenised_lines(seg: dict) -> list[list[tuple[tuple[int, int, int], str]]]:
+    """The code as coloured text per line."""
+    per_line: list[list[tuple[tuple[int, int, int], str]]] = [[]]
+    for ttype, val in _tokens(seg["code"], seg.get("code_language", "text")):
+        parts = val.split("\n")
+        for j, part in enumerate(parts):
+            if j:
+                per_line.append([])
+            if part:
+                per_line[-1].append((_token_color(ttype), part))
+    return per_line
+
+
+def _slice_tokens(toks: list[tuple[tuple[int, int, int], str]], a: int, b: int) -> list[tuple[tuple[int, int, int], str]]:
+    """The tokens covering characters a..b of a tokenised line."""
+    out, pos = [], 0
+    for color, txt in toks:
+        s, e = pos, pos + len(txt)
+        pos = e
+        if e <= a or s >= b:
+            continue
+        out.append((color, txt[max(0, a - s):min(len(txt), b - s)]))
+    return out
+
+
+def _wrap_rows(per_line: list, max_chars: int, indent: int = 4) -> list[tuple[int, int, int, int]]:
+    """
+    Split code lines that are wider than *max_chars* so they stay inside the editor window.
+    Returns [(line index, first char, char after the last, indent)]: a long line continues on
+    the next row, indented and without a line number, so line numbers never change.
+    """
+    rows = []
+    for li, toks in enumerate(per_line):
+        text = "".join(txt for _, txt in toks)
+        length, start, first = len(text), 0, True
+        while True:
+            room = max(1, max_chars - (0 if first else indent))
+            end = start + room
+            if end >= length:
+                rows.append((li, start, length, 0 if first else indent))
+                break
+            cut = text.rfind(" ", start + room // 2, end)        # break at a space when there is one
+            cut = cut if cut > start else end
+            rows.append((li, start, cut, 0 if first else indent))
+            start = cut
+            while start < length and text[start] == " ":
+                start += 1
+            first = False
+            if start >= length:
+                break
+    return rows
+
+
+def code_layout(t: "Theme", seg: dict, top: int) -> tuple[int, list[tuple[int, int, int, int]], int, int, int]:
+    """
+    How a code block is laid out below *top*: (font size, rows, line height, char width, rows that fit).
+    The font only shrinks down to MIN_CODE_SIZE; after that the window scrolls.
+    """
+    per_line = _tokenised_lines(seg)
+    bottom = t.h - t.px(170)
+    avail = max(1, bottom - (top + t.px(106)))
+    window_w = t.right - t.px(60) - t.px(60) - t.px(110) - t.px(48)   # minus gutter and padding
+    size = MAX_CODE_SIZE
+    while True:
+        f = t.font(size, code=True)
+        lh = int(f.size * 1.45)
+        char_w = max(1.0, float(f.getlength("M")))
+        layout = _wrap_rows(per_line, max(12, int(window_w // char_w)))
+        fit = max(4, avail // lh)
+        if len(layout) <= fit or size <= MIN_CODE_SIZE:
+            return size, layout, lh, int(char_w), fit
+        size -= 2
+
+
+def _code_window(img: Image.Image, t: Theme, seg: dict, visible: int, top: int, row0: int | None = None) -> None:
+    """Editor window. *visible* lines are shown (the rest appears line by line while it is spoken).
+    Long code scrolls: a window of the rows that fit, ending at the newest visible row (or starting
+    at *row0*), so the font never gets too small."""
     d = ImageDraw.Draw(img, "RGBA")
     lines = seg["code"].splitlines() or [""]
     n = len(lines)
     bottom = t.h - t.px(170)
-    size, rows = code_window_rows(t, top, n)
-    f = t.font(size, code=True)
-    lh = int(f.size * 1.45)
-    x0, x1 = t.px(60), t.w - t.px(60)
+    per_line = _tokenised_lines(seg)
+    size, layout, lh, char_w, fit_rows = code_layout(t, seg, top)
+    n_rows = len(layout)
+    rows = min(n_rows, fit_rows)
+    x0, x1 = t.px(60), t.right - t.px(60)
     y0 = top
     y1 = min(bottom, y0 + t.px(70) + lh * rows + t.px(36))
-    if first is None:
-        first = max(0, min(visible, n) - rows)
-    first = max(0, min(first, n - rows))
+    visible_rows = sum(1 for r in layout if r[0] < min(visible, n))
+    if row0 is None:
+        row0 = max(0, min(visible_rows, n_rows) - rows)
+    row0 = max(0, min(row0, n_rows - rows))
     d.rounded_rectangle((x0, y0, x1, y1), radius=t.px(22), fill=(*CODE_BG, 255), outline=(255, 255, 255, 25))
     for i, c in enumerate([(255, 95, 86), (255, 189, 46), (39, 201, 63)]):
         cx = x0 + t.px(34) + i * t.px(30)
@@ -240,35 +332,28 @@ def _code_window(img: Image.Image, t: Theme, seg: dict, visible: int, top: int, 
         d.rounded_rectangle((tx, y0 + t.px(14), tx + tw + t.px(36), y0 + t.px(56)), radius=t.px(10),
                             fill=(255, 255, 255, 18))
         d.text((tx + t.px(18), y0 + t.px(35)), seg["code_filename"], font=ff, fill=MUTED, anchor="lm")
+    f = t.font(size, code=True)
     gx = x0 + t.px(28)
     cx0 = x0 + t.px(110)
     y = y0 + t.px(76)
     focus = set(seg.get("highlight_lines") or [])
-    # per-line tokens
-    per_line: list[list[tuple[tuple[int, int, int], str]]] = [[]]
-    for ttype, val in _tokens(seg["code"], seg.get("code_language", "text")):
-        parts = val.split("\n")
-        for j, part in enumerate(parts):
-            if j:
-                per_line.append([])
-            if part:
-                per_line[-1].append((_token_color(ttype), part))
-    if first > 0 or first + rows < n:                   # scroll indicator
-        sb_h = (y1 - y0 - t.px(90)) * rows / n
-        sb_y = y0 + t.px(76) + (y1 - y0 - t.px(90)) * first / n
-        d.rounded_rectangle((x1 - t.px(16), sb_y, x1 - t.px(8), sb_y + sb_h), radius=t.px(4), fill=(255, 255, 255, 70))
-    for i in range(first, min(visible, n, first + rows)):
-        ln_no = i + 1
-        if ln_no in focus and visible >= n:
+    if row0 > 0 or row0 + rows < n_rows:                 # scroll indicator
+        bar_h = (y1 - y0 - t.px(90)) * rows / n_rows
+        bar_y = y0 + t.px(76) + (y1 - y0 - t.px(90)) * row0 / n_rows
+        d.rounded_rectangle((x1 - t.px(16), bar_y, x1 - t.px(8), bar_y + bar_h), radius=t.px(4), fill=(255, 255, 255, 70))
+    for r in range(row0, min(visible_rows, row0 + rows)):
+        li, a, b, indent = layout[r]
+        if li + 1 in focus and visible >= n:
             d.rectangle((x0 + t.px(4), y - t.px(4), x1 - t.px(4), y + lh - t.px(8)), fill=(*t.accent, 40))
             d.rectangle((x0 + t.px(4), y - t.px(4), x0 + t.px(10), y + lh - t.px(8)), fill=(*t.accent, 255))
-        d.text((gx, y), f"{ln_no:>2}", font=f, fill=CODE_GUTTER)
-        x = cx0
-        for color, txt in (per_line[i] if i < len(per_line) else []):
+        if a == 0:
+            d.text((gx, y), f"{li + 1:>2}", font=f, fill=CODE_GUTTER)
+        x = cx0 + indent * char_w
+        for color, txt in _slice_tokens(per_line[li], a, b):
             d.text((x, y), txt, font=f, fill=color)
-            x += d.textlength(txt, font=f)
+            x += char_w * len(txt)
         y += lh
-    if visible < n and visible < first + rows:         # caret at the next line
+    if visible < n and visible_rows < row0 + rows:       # caret at the next line
         d.rectangle((cx0, y + t.px(4), cx0 + t.px(16), y + lh - t.px(12)), fill=(*t.accent, 220))
 
 
@@ -322,18 +407,22 @@ def render_segment(seg: dict, t: Theme, index: int, total: int, out_dir: Path, p
             save(img, f"code{k:02d}", per)
         img, d = base()
         y = _heading(d, t, seg["heading"], t.px(128), 52)
-        _, rows = code_window_rows(t, y + t.px(14), lines)
+        _, layout, _, _, fit_rows = code_layout(t, seg, y + t.px(14))
         focus = sorted(seg.get("highlight_lines") or [])
         hold = total_s - reveal_time
-        if lines <= rows:
+        if len(layout) <= fit_rows:
             _code_window(img, t, seg, lines, y + t.px(14))
             save(img, "code_full", hold)
         else:                                          # scroll to each focus area in turn
-            starts = sorted({max(0, min(f - 1 - rows // 3, lines - rows)) for f in focus}) or [0]
+            first_row = {}
+            for r, (li, _a, _b, _i) in enumerate(layout):
+                first_row.setdefault(li, r)
+            n_rows, win = len(layout), min(len(layout), fit_rows)
+            starts = sorted({max(0, min(first_row.get(f - 1, 0) - win // 3, n_rows - win)) for f in focus} or [0])
             for j, st in enumerate(starts):
                 img, d = base()
                 y = _heading(d, t, seg["heading"], t.px(128), 52)
-                _code_window(img, t, seg, lines, y + t.px(14), first=st)
+                _code_window(img, t, seg, lines, y + t.px(14), row0=st)
                 save(img, f"code_focus{j}", hold / len(starts))
         return frames
 
@@ -350,7 +439,7 @@ def render_segment(seg: dict, t: Theme, index: int, total: int, out_dir: Path, p
                 fill = (*GREEN, 60) if good else ((255, 255, 255, 10) if bad else (255, 255, 255, 18))
                 outline = (*GREEN, 255) if good else (255, 255, 255, 40)
                 h = t.px(96)
-                d.rounded_rectangle((t.px(60), y, t.w - t.px(60), y + h), radius=t.px(20), fill=fill,
+                d.rounded_rectangle((t.px(60), y, t.right - t.px(60), y + h), radius=t.px(20), fill=fill,
                                     outline=outline, width=t.px(3))
                 d.ellipse((t.px(84), y + t.px(20), t.px(140), y + t.px(76)),
                           fill=(*GREEN, 255) if good else (*t.accent, 255))
@@ -358,7 +447,7 @@ def render_segment(seg: dict, t: Theme, index: int, total: int, out_dir: Path, p
                 d.text((t.px(170), y + h // 2), o, font=f, fill=TEXT if not bad else MUTED, anchor="lm")
                 y += h + t.px(20)
             if reveal:
-                d.text((t.w - t.px(60), t.px(150)), words["answer"], font=t.font(34, "bold"),
+                d.text((t.right - t.px(60), t.px(150)), words["answer"], font=t.font(34, "bold"),
                        fill=GREEN, anchor="ra")
             save(img, "quiz_answer" if reveal else "quiz_q",
                  (durations.get("lead", 0) + durations.get("pause", 0)) if not reveal else durations["speech"])
@@ -366,34 +455,37 @@ def render_segment(seg: dict, t: Theme, index: int, total: int, out_dir: Path, p
 
     if kind == "practice":
         pause = durations.get("pause", 0)
+        # the countdown ring sits at the right of the content area, the task text to its left
+        ring_r, ring_cx, ring_cy = t.px(120), t.right - t.px(215), t.h // 2 + t.px(60)
         img, d = base()
         y = _heading(d, t, seg["heading"] or words["your_turn"], t.px(150), 72)
-        _bullets(d, t, seg.get("bullets") or [], t.px(60), y + t.px(30), t.w - t.px(160), 40, numbered=True)
+        _bullets(d, t, seg.get("bullets") or [], t.px(60), y + t.px(30), t.right - t.px(160), 40, numbered=True)
         save(img, "practice", durations["speech"] + durations.get("lead", 0))
         secs = max(1, int(round(pause)))
         for k in range(secs, 0, -1):
             img, d = base()
             y = _heading(d, t, seg["heading"] or words["your_turn"], t.px(150), 72)
-            _bullets(d, t, seg.get("bullets") or [], t.px(60), y + t.px(30), t.w - t.px(700), 40, numbered=True)
-            cx, cy, r = t.w - t.px(300), t.h // 2 + t.px(60), t.px(150)
-            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 255, 255, 40), width=t.px(16))
-            d.arc((cx - r, cy - r, cx + r, cy + r), -90, -90 + 360 * k / secs, fill=(*t.accent, 255),
-                  width=t.px(16))
-            d.text((cx, cy), str(k), font=t.font(120, "bold"), fill=TEXT, anchor="mm")
-            d.text((cx, cy + r + t.px(50)), words["pause"], font=t.font(30), fill=MUTED, anchor="mm")
+            _bullets(d, t, seg.get("bullets") or [], t.px(60), y + t.px(30), ring_cx - ring_r - t.px(40), 40,
+                     numbered=True)
+            d.ellipse((ring_cx - ring_r, ring_cy - ring_r, ring_cx + ring_r, ring_cy + ring_r),
+                      outline=(255, 255, 255, 40), width=t.px(16))
+            d.arc((ring_cx - ring_r, ring_cy - ring_r, ring_cx + ring_r, ring_cy + ring_r), -90,
+                  -90 + 360 * k / secs, fill=(*t.accent, 255), width=t.px(16))
+            d.text((ring_cx, ring_cy), str(k), font=t.font(120, "bold"), fill=TEXT, anchor="mm")
+            d.text((ring_cx, ring_cy + ring_r + t.px(50)), words["pause"], font=t.font(30), fill=MUTED, anchor="mm")
             save(img, f"count{k}", pause / secs)
         return frames
 
     img, d = base()
     has_photo = bool(photo) and kind in ("intro", "concept", "tip")
-    text_w = (t.w * 0.52) if has_photo else (t.w - t.px(160))
+    text_w = (t.w * 0.52) if has_photo else (t.right - t.px(160))
     if kind == "intro":
         y = _heading(d, t, seg["heading"], t.px(200), 84, text_w)
         sub = seg.get("bullets") or []
         y = _bullets(d, t, sub, t.px(60), y + t.px(30), text_w, 40)
     elif kind == "outro":
         y = _heading(d, t, words["thanks"], t.px(220), 84)
-        y = _bullets(d, t, [seg["heading"]] + (seg.get("bullets") or []), t.px(60), y + t.px(30), t.w - t.px(200), 40)
+        y = _bullets(d, t, [seg["heading"]] + (seg.get("bullets") or []), t.px(60), y + t.px(30), t.right - t.px(200), 40)
         bw, bh = t.px(420), t.px(110)
         bx, by = t.px(60), y + t.px(40)
         d.rounded_rectangle((bx, by, bx + bw, by + bh), radius=t.px(24), fill=(220, 38, 38, 255))

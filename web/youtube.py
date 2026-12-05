@@ -134,10 +134,12 @@ async def get_youtube_analytics(channel: str = "main") -> JSONResponse:
     try:
         data = await asyncio.to_thread(_fetch_full_analytics, key)
         result = {"connected": True, "channel_key": channel or "main", **data}
+        cid = channels.resolve(key) or key
+        _core._channel_analytics_cache[cid] = result
         if is_main:
             _core._cached_analytics = result
-            asyncio.create_task(_growth._agent_learn_task())
-            asyncio.create_task(asyncio.to_thread(_growth._run_goal_check))
+        asyncio.create_task(_growth._agent_learn_task(channel=key))
+        asyncio.create_task(asyncio.to_thread(_growth._run_goal_check, key))
         return JSONResponse(result)
     except Exception as exc:
         msg = str(exc)
@@ -147,15 +149,25 @@ async def get_youtube_analytics(channel: str = "main") -> JSONResponse:
 
 
 @router.post("/api/sync-all")
-async def sync_all() -> JSONResponse:
+async def sync_all(request: Request, channel: str = "") -> JSONResponse:
     """
-    Full sync in one shot:
-      1. Fetch YouTube Analytics (OAuth) → populate _cached_analytics
-      2. Run goal check with real stats (watch hours, subs, views)
-      3. Run agent learn (YouTube Data API) → sync per-video stats
-    Returns combined result so the dashboard can update everything at once.
+    Full sync in one shot for the selected channel (default: main):
+      1. Fetch YouTube Analytics (OAuth) for that channel → cache it
+      2. Run goal check with that channel's real stats (watch hours, subs, views)
+      3. Run agent learn for that channel's real YouTube videos → update channel memory
     """
+    import channels as _ch
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw_ch = channel or (body or {}).get("channel") or (body or {}).get("channel_id") or "main"
+    ch_key, cid, is_main, title = _growth._channel_scope(raw_ch)
+    target_cid = cid or (None if is_main else ch_key)
+
     result: dict = {
+        "channel_id":       target_cid,
+        "channel_title":    title,
         "analytics_ok":     False,
         "goals_updated":    0,
         "goals_completed":  0,
@@ -164,122 +176,93 @@ async def sync_all() -> JSONResponse:
     }
 
     await _core._broadcast({"type": "log", "level": "INFO",
-                      "text": "🔄 Sync All: fetching real YouTube data…"})
+                      "text": f"🔄 Sync All [{title}]: fetching real YouTube data…"})
 
-    # ── 1. YouTube Analytics ─────────────────────────────────────────────────
-    if YOUTUBE_TOKEN_FILE.exists():
+    # ── 1. YouTube Analytics for selected channel ────────────────────────────
+    if _ch.is_connected(ch_key) or (is_main and YOUTUBE_TOKEN_FILE.exists()):
         try:
-            data = await asyncio.to_thread(_fetch_full_analytics)
-            _core._cached_analytics = {"connected": True, **data}
+            data = await asyncio.to_thread(_fetch_full_analytics, ch_key)
+            payload = {"connected": True, "channel_key": raw_ch, **data}
+            if is_main:
+                _core._cached_analytics = payload
+            if target_cid:
+                _core._channel_analytics_cache[target_cid] = payload
             result["analytics_ok"] = True
             await _core._broadcast({"type": "log", "level": "INFO",
-                              "text": "✅ Analytics: fetched channel + video stats"})
+                              "text": f"✅ Analytics [{title}]: fetched channel + video stats"})
         except Exception as exc:
             result["errors"].append(f"analytics: {exc}")
             await _core._broadcast({"type": "log", "level": "WARN",
-                              "text": f"⚠ Analytics failed: {exc}"})
+                              "text": f"⚠ Analytics [{title}] failed: {exc}"})
     else:
-        result["errors"].append("analytics: no YouTube token")
+        result["errors"].append(f"analytics: {title} is not connected")
 
-    # ── 2. Goal check with real stats ────────────────────────────────────────
+    # ── 2. Goal check with real stats for selected channel ───────────────────
     try:
-        newly = await asyncio.to_thread(_growth._run_goal_check)
-        gs    = _goals.get_summary()
+        newly = await asyncio.to_thread(_growth._run_goal_check, ch_key)
+        gs    = _goals.get_summary(channel_id=target_cid or "main")
+        gs["channel_title"] = title
         result["goals_updated"]   = gs["total"]
         result["goals_completed"] = len(newly)
-        await _core._broadcast({"type": "goals_update", "goals": gs})
+        await _core._broadcast({"type": "goals_update", "channel_id": target_cid, "goals": gs})
         if newly:
             await _core._broadcast({"type": "log", "level": "INFO",
-                              "text": f"🎯 {len(newly)} goal(s) completed!"})
+                              "text": f"🎯 [{title}] {len(newly)} goal(s) completed!"})
     except Exception as exc:
         result["errors"].append(f"goals: {exc}")
 
-    # ── 3. Agent learn from YouTube Data API ─────────────────────────────────
+    # ── 3. Agent learn from YouTube for selected channel ─────────────────────
     try:
-        from config import YOUTUBE_API_KEY as _yk
-        if _yk:
-            from googleapiclient.discovery import build
-            vids     = _core._scan_videos()
-            uploaded = [(v["slug"], v["video_id"]) for v in vids if v.get("video_id")]
-            if uploaded:
-                yt     = build("youtube", "v3", developerKey=_yk)
-                id_map = {vid_id: slug for slug, vid_id in uploaded}
-                records: list = []
-                for i in range(0, len(id_map), 50):
-                    batch     = list(id_map.keys())[i:i+50]
-                    resp      = await asyncio.to_thread(
-                        lambda b=batch: yt.videos().list(
-                            part="statistics,snippet,contentDetails", id=",".join(b)
-                        ).execute()
-                    )
-                    for item in resp.get("items", []):
-                        vid_id = item["id"]
-                        slug   = id_map.get(vid_id, "")
-                        s      = item.get("statistics", {})
-                        pub    = item["snippet"].get("publishedAt", "")[:10]
-                        dur    = _parse_iso_duration(
-                            item.get("contentDetails", {}).get("duration", ""))
-                        sw     = 0
-                        sp     = OUTPUT_DIR / slug / "script.txt"
-                        if sp.exists():
-                            try:
-                                sw = len(sp.read_text(encoding="utf-8").split())
-                            except Exception:
-                                pass
-                        records.append({
-                            "slug": slug,
-                            "keyword": slug.replace("_", " "),
-                            "views":     int(s.get("viewCount", 0)),
-                            "likes":     int(s.get("likeCount", 0)),
-                            "comments":  int(s.get("commentCount", 0)),
-                            "duration_s": dur,
-                            "upload_date": pub,
-                            "script_words": sw,
-                        })
-                count = await asyncio.to_thread(_agent.record_batch, records)
-                result["videos_learned"] = count
+        records = await asyncio.to_thread(_growth._fetch_channel_video_records_sync, ch_key, is_main, target_cid)
+        if records:
+            count = await asyncio.to_thread(_agent.record_batch, records, target_cid)
+            result["videos_learned"] = count
 
-                # Update agent settings last_learn_at
-                import datetime as _dt
-                cfg = _growth._agent_settings_load()
-                cfg["last_learn_at"] = _dt.datetime.utcnow().isoformat()
-                cfg["next_learn_at"] = (
-                    _dt.datetime.utcnow() +
-                    _dt.timedelta(hours=cfg.get("interval_hours", 6))
-                ).isoformat()
-                cfg["last_learn_count"] = count
-                _growth._agent_settings_save(cfg)
+            import datetime as _dt
+            cfg = _growth._agent_settings_load()
+            cfg["last_learn_at"] = _dt.datetime.utcnow().isoformat()
+            cfg["next_learn_at"] = (
+                _dt.datetime.utcnow() +
+                _dt.timedelta(hours=cfg.get("interval_hours", 6))
+            ).isoformat()
+            cfg["last_learn_count"] = count
+            _growth._agent_settings_save(cfg)
 
-                ins  = _agent.get_insights()
-                recs = _agent.get_recommendations()
-                await _core._broadcast({"type": "agent_updated",
-                                  "insights": ins, "recommendations": recs,
-                                  "memory_size": len(_agent.get_all().get("videos", {}))})
-                await _core._broadcast({
-                    "type": "agent_status",
-                    "last_learn_at":  cfg["last_learn_at"],
-                    "next_learn_at":  cfg["next_learn_at"],
-                    "interval_hours": cfg.get("interval_hours", 6),
-                    "auto_learn":     cfg.get("auto_learn", True),
-                })
-                await _core._broadcast({"type": "log", "level": "INFO",
-                                  "text": f"🤖 Agent: learned from {count} real YouTube videos"})
+            ins  = _agent.get_insights(channel_id=target_cid)
+            recs = _agent.get_recommendations(channel_id=target_cid)
+            await _core._broadcast({"type": "agent_updated",
+                              "channel_id": target_cid,
+                              "insights": ins, "recommendations": recs,
+                              "memory_size": len(_agent.get_all(channel_id=target_cid).get("videos", {}))})
+            await _core._broadcast({
+                "type": "agent_status",
+                "last_learn_at":  cfg["last_learn_at"],
+                "next_learn_at":  cfg["next_learn_at"],
+                "interval_hours": cfg.get("interval_hours", 6),
+                "auto_learn":     cfg.get("auto_learn", True),
+            })
+            await _core._broadcast({"type": "log", "level": "INFO",
+                              "text": f"🤖 Agent [{title}]: learned from {count} real YouTube videos"})
     except Exception as exc:
         result["errors"].append(f"agent_learn: {exc}")
         await _core._broadcast({"type": "log", "level": "WARN",
-                          "text": f"⚠ Agent learn: {exc}"})
+                          "text": f"⚠ Agent learn [{title}]: {exc}"})
 
-    result["goals"]  = _goals.get_summary()
+    gs_final = _goals.get_summary(channel_id=target_cid or "main")
+    gs_final["channel_title"] = title
+    result["goals"]  = gs_final
     result["agent"]  = {
-        "insights":        _agent.get_insights(),
-        "top_topics":      _agent.get_top_topics(10),
-        "recommendations": _agent.get_recommendations(5),
-        "memory_size":     len(_agent.get_all().get("videos", {})),
+        "channel_id":      target_cid,
+        "channel_title":   title,
+        "insights":        _agent.get_insights(channel_id=target_cid),
+        "top_topics":      _agent.get_top_topics(15, channel_id=target_cid),
+        "recommendations": _agent.get_recommendations(6, channel_id=target_cid),
+        "memory_size":     len(_agent.get_all(channel_id=target_cid).get("videos", {})),
         **_growth._agent_settings_load(),
     }
 
     await _core._broadcast({"type": "log", "level": "INFO",
-                      "text": f"✅ Sync complete — {result['videos_learned']} videos, "
+                      "text": f"✅ Sync [{title}] complete — {result['videos_learned']} videos, "
                               f"{result['goals_completed']} goals completed"})
     return JSONResponse(result)
 

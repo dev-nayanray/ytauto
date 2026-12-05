@@ -76,7 +76,15 @@ def _videos(limit: int = 50) -> list[dict]:
             "publish_at": (d / "publish_at.txt").read_text().strip() if (d / "publish_at.txt").exists() else None,
             "thumbnail": f"/output_meditation/{d.name}/thumbnail.jpg" if (d / "thumbnail.jpg").exists() else None,
             "has_video": (d / "video.mp4").exists(),
+            "has_short": (d / "short.mp4").exists(),
+            "short_url": f"/output_meditation/{d.name}/short.mp4" if (d / "short.mp4").exists() else None,
             "image_sources": sorted(set(man.get("image_sources") or [])),
+            "format_style": man.get("format_style") or seo.get("format_style"),
+            "thumbnail_style": man.get("thumbnail_style"),
+            "playlist": man.get("playlist") or seo.get("playlist"),
+            "sfx_stems": man.get("sfx_stems") or [],
+            "music_provider": man.get("music_provider"),
+            "vision_scores": man.get("vision_scores") or {},
             "resolution": man.get("resolution") or (f"{man['height']}p" if man.get("height") else None),
             "video_url": f"/output_meditation/{d.name}/video.mp4" if (d / "video.mp4").exists() else None,
             "angle": (plan.get("concept") or {}).get("angle") or man.get("angle"),
@@ -100,7 +108,8 @@ async def meditation_status() -> JSONResponse:
     import os
     import runcontrol
     from meditation import settings as med_settings
-    from meditation.music import library_tracks
+    from meditation.music import MUSIC_CATEGORIES, SFX_STEMS, library_tracks, sfx_tracks
+    from meditation.quran import CURATED_SURAHS, RECITERS
     from meditation.themes import THEMES
     s = _s()
     ai = "openai" if os.environ.get("OPENAI_API_KEY") else ("stability" if os.environ.get("STABILITY_API_KEY") else None)
@@ -108,10 +117,19 @@ async def meditation_status() -> JSONResponse:
     from meditation.director import claude_status
     claude_ok, claude_why = claude_status(s)
     current = read_json(s.out_root / "_current_run.json", default=None)
+    vault_cnt = sum(1 for _ in s.footage_vault_path.rglob("*.mp4")) if s.footage_vault_path.exists() else 0
+    sfx_found = sfx_tracks(s.sfx_path)
+    music_cats = {c: len(library_tracks(s.music_path, [c])) for c in MUSIC_CATEGORIES}
     return JSONResponse({
         "settings": med_settings.as_dict(s),
         "problems": s.validate(),
-        "themes": {k: {"label": v["label"], "purpose": v["purpose"]} for k, v in THEMES.items()},
+        "themes": {k: {"label": v["label"], "purpose": v["purpose"], "format_style": v.get("format_style"),
+                       "playlist": v.get("playlist")} for k, v in THEMES.items()},
+        "format_styles": list(med_settings.FORMAT_STYLES),
+        "thumbnail_styles": list(med_settings.THUMBNAIL_STYLES),
+        "music_providers": list(med_settings.MUSIC_PROVIDERS),
+        "quran_reciters": RECITERS,
+        "quran_surahs": [{"number": n, "name": nm, "english": en} for n, nm, en in CURATED_SURAHS],
         "channel_connected": s.token_path.exists(),
         "channel": __import__("channels").channel_title("meditation"),
         "claude": {"ok": claude_ok, "reason": claude_why, "model": s.claude_model},
@@ -121,13 +139,142 @@ async def meditation_status() -> JSONResponse:
         "log_tail": list(_proc["log"])[-150:],
         "running": _proc["running"] or bool(runcontrol.lock_holder(runcontrol.MEDITATION_LOCK_FILE)),
         "library_tracks": [p.name for p in library_tracks(s.music_path)][:200],
+        "music_categories": music_cats,
+        "sfx_stems": {st: len(sfx_found.get(st, [])) for st in SFX_STEMS},
+        "footage_vault_count": vault_cnt,
         "ai_provider": ai,
         "pexels": bool(os.environ.get("PEXELS_API_KEY")),
+        "pixabay": bool(os.environ.get("PIXABAY_API_KEY")),
+        "freesound": bool(os.environ.get("FREESOUND_API_KEY")),
         "disk_free_gb": round(__import__("meditation.pipeline", fromlist=["free_gb"]).free_gb(s.out_root), 1),
         "typical_mbps": __import__("meditation.pipeline", fromlist=["TYPICAL_MBPS"]).TYPICAL_MBPS,
         "schedule": sched,
         "videos": await asyncio.to_thread(_videos),
     })
+
+
+@router.post("/api/meditation/init-libraries")
+async def meditation_init_libraries() -> JSONResponse:
+    """Create categorized music/, sfx/, and footage_library/ directories with README guides."""
+    from meditation import music as med_music
+    from meditation.themes import THEMES
+    s = _s()
+    med_music.ensure_library_dirs(s)
+    (s.footage_vault_path / "all").mkdir(parents=True, exist_ok=True)
+    for k in THEMES:
+        (s.footage_vault_path / k).mkdir(parents=True, exist_ok=True)
+    readme = s.footage_vault_path / "README.txt"
+    if not readme.exists():
+        readme.write_text(
+            "Drop your own curated 4K/1080p landscape MP4 clips into matching theme folders (or all/).\n"
+            "Local vault clips are prioritized ahead of Pexels/Pixabay automatically.\n",
+            encoding="utf-8",
+        )
+    return JSONResponse({
+        "ok": True,
+        "music_dir": str(s.music_path),
+        "sfx_dir": str(s.sfx_path),
+        "footage_vault_dir": str(s.footage_vault_path),
+    })
+
+
+@router.post("/api/meditation/storyboard")
+async def meditation_storyboard(request: Request) -> JSONResponse:
+    """
+    Fast pre-render storyboard preview: plans the concept/script and screens candidate
+    footage previews (no large video downloads or encoding) so you can inspect visual
+    quality & audio assets before committing to a multi-hour 4K render.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    s = _s()
+    theme = (body or {}).get("theme") or None
+    minutes = s.clamp_minutes(float(body["minutes"]) if (body or {}).get("minutes") else None)
+    from meditation.themes import THEMES
+    if theme and theme not in THEMES:
+        return JSONResponse({"error": f"unknown theme {theme}"}, status_code=400)
+
+    def _build() -> dict:
+        import requests
+        from meditation import director, footage, music, pipeline
+        recent = pipeline._recent_videos(s.out_root)
+        concept, c_by = director.research(s, recent, "med_storyboard", theme=theme, minutes=minutes)
+        plan, p_by = director.write_script(concept, minutes, s, "med_storyboard")
+        th = THEMES[concept["theme"]]
+        assets = music.available_assets(s, th)
+        pkey, pbkey = footage.api_key(), footage.pixabay_api_key()
+        sess = requests.Session()
+        scene_previews = []
+        for sc in plan["scenes"][:6]:
+            q = sc.get("footage_query") or (th.get("footage") or [""])[0]
+            cand_out = None
+            if q and (pkey or pbkey):
+                cands = footage._search_all_sources(q, s.width, s.height, pkey, pbkey, s.footage_vault_path,
+                                                    concept["theme"], sess)
+                for c in cands[:4]:
+                    ok, score, reason = footage.evaluate_candidate(c, q, th, s=s, session=sess)
+                    if ok:
+                        cand_out = {
+                            "id": c.get("id"), "source": c.get("source"), "query": q,
+                            "image": c.get("image"), "width": c.get("width"), "height": c.get("height"),
+                            "duration": c.get("duration"), "score": score, "reason": reason,
+                        }
+                        break
+            scene_previews.append({
+                "scene": sc.get("scene"), "variant": sc.get("variant"),
+                "query": q, "candidate": cand_out,
+            })
+        return {
+            "ok": True, "theme": concept["theme"], "format_style": plan.get("format_style"),
+            "playlist": th.get("playlist"), "minutes": minutes,
+            "estimated_gb": round(pipeline.estimate_video_gb(s.resolution, minutes), 2),
+            "concept": concept, "planned_by": {"research": c_by, "script": p_by},
+            "thumbnail_text": plan.get("thumbnail_text"), "thumbnail_sub": plan.get("thumbnail_sub"),
+            "assets": assets, "scenes": scene_previews,
+        }
+
+    try:
+        res = await asyncio.to_thread(_build)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@router.post("/api/meditation/{slug}/regenerate-thumbnail")
+async def meditation_regenerate_thumbnail(slug: str, request: Request) -> JSONResponse:
+    """Instantly restyle an existing video's thumbnail using any competitor template."""
+    d = _safe_dir(slug)
+    if d is None or not d.exists():
+        return JSONResponse({"error": "video not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    from meditation import seo as med_seo, thumbnail as med_thumb
+    from meditation.themes import THEMES
+    man = read_json(d / "manifest.json", default={}) or {}
+    plan = read_json(d / "plan.json", default={}) or {}
+    th = THEMES.get(man.get("theme") or "", {})
+    foot_dir = d / "work" / "footage"
+    scene_dir = d / "work" / "scenes"
+    previews = (sorted(foot_dir.glob("*_loop_*.jpg")) if foot_dir.exists() else []) or \
+               (sorted(scene_dir.glob("*.jpg")) if scene_dir.exists() else [])
+    if not previews:
+        return JSONResponse({"error": "no scene preview frames found for this video"}, status_code=400)
+    style = str((body or {}).get("style") or th.get("thumbnail_style") or "cozy_ambience")
+    label = str((body or {}).get("label") or (plan.get("plan") or {}).get("thumbnail_text") or th.get("label") or "RELAXING")
+    minutes = float(man.get("minutes") or 60)
+    sub = str((body or {}).get("sub") or (plan.get("plan") or {}).get("thumbnail_sub") or med_seo.length_label(minutes))
+    badge = str((body or {}).get("badge") or med_seo.length_label(minutes).upper())
+    await asyncio.to_thread(
+        med_thumb.make_thumbnail, previews, label, sub, d / "thumbnail.jpg",
+        style=style, mood=th.get("mood", "day"), scores=man.get("vision_scores") or {}, badge=badge,
+    )
+    man["thumbnail_style"] = style
+    atomic_write_json(d / "manifest.json", man)
+    return JSONResponse({"ok": True, "style": style, "thumbnail": f"/output_meditation/{d.name}/thumbnail.jpg?v={int(datetime.now().timestamp())}"})
 
 
 @router.post("/api/meditation/settings")
