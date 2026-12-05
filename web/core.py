@@ -41,6 +41,7 @@ _current_keyword: str = ""
 
 
 _cached_analytics: dict = {}
+_channel_analytics_cache: dict[str, dict] = {}   # channel_id -> latest analytics payload
 
 
 _active_tasks: dict[str, dict] = {}   # task_id -> {type, slug, description, started_at}

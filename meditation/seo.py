@@ -93,9 +93,37 @@ def chapter_lines(chapters: list[dict]) -> list[str]:
 
 def build_metadata(theme: dict, minutes: float, settings, slug: str, credits: list[str],
                    library_tracks: list[str], use_llm: bool = True, concept: dict | None = None,
-                   plan: dict | None = None) -> dict:
+                   plan: dict | None = None, sfx_stems: list[str] | None = None,
+                   quran_pkg=None) -> dict:
     import content_policy
     rng = random.Random(slug)
+    if quran_pkg is not None:
+        title = f"{quran_pkg.surah_name} ({quran_pkg.surah_english}) | {quran_pkg.reciter_name} | {length_label(minutes)}"
+        if len(title) > 95:
+            title = f"{quran_pkg.surah_name} - {quran_pkg.reciter_name} | {length_label(minutes)}"
+        intro = (
+            f"Peaceful Quran recitation of {quran_pkg.surah_name} ({quran_pkg.surah_english}) "
+            f"recited by {quran_pkg.reciter_name}, with synchronized Arabic Uthmani text and English translation. "
+            f"Listen for reflection, tranquility, and peaceful rest."
+        )
+        tags = [
+            quran_pkg.surah_name.lower(), quran_pkg.reciter_name.lower(), "quran recitation",
+            "peaceful quran", "quran with english translation", "quran tilawat",
+            "beautiful quran recitation", "soothing quran", "quran for peace",
+        ]
+        hashtags = ["#quran", "#quranrecitation", f"#{re.sub(r'[^a-z0-9]', '', quran_pkg.surah_name.lower())}"]
+        lines = [intro, "", f"Surah: {quran_pkg.surah_name} (Chapter {quran_pkg.surah_number})",
+                 f"Reciter: {quran_pkg.reciter_name}", f"Ayahs: {quran_pkg.ayah_count}"]
+        if credits:
+            lines += ["", "Credits:"] + [f"• {c}" for c in credits[:40]]
+        lines += ["", " ".join(hashtags)]
+        return {
+            "title": title, "description": "\n".join(lines), "tags": tags, "hashtags": hashtags,
+            "theme": theme["label"], "minutes": minutes, "written_by": "quran",
+            "playlist": theme.get("playlist") or "Quran Recitation",
+            "format_style": "quran_recitation",
+        }
+
     base = template_metadata(theme, minutes, settings, rng)
     title, intro = base["title"], "\n".join(base["description_lines"])
     tags = list(base["tags"])
@@ -119,6 +147,9 @@ def build_metadata(theme: dict, minutes: float, settings, slug: str, credits: li
         lines.append("Music:")
         lines += [f"• {re.sub(r'[_-]+', ' ', t.rsplit('.', 1)[0])}" for t in library_tracks]
         lines.append("")
+    if sfx_stems:
+        lines.append("Natural Soundscapes: " + ", ".join(st.replace("_", " ") for st in sfx_stems))
+        lines.append("")
     lines.append(f"Ambient soundscape composed for {settings.channel_name}.")
     try:
         import channels
@@ -131,9 +162,13 @@ def build_metadata(theme: dict, minutes: float, settings, slug: str, credits: li
         tags += [k for k in prof["keywords"] if k.lower() not in {t.lower() for t in tags}][:8]
     if credits:
         kind = "Footage" if any(c.startswith("Video by") for c in credits) else "Photos"
-        lines += ["", f"{kind} provided by Pexels (https://www.pexels.com):"]
+        lines += ["", f"{kind} credits:"]
         lines += [f"• {c}" for c in credits[:40]]
     lines += ["", "This video is for relaxation only and is not a medical treatment. "
                   "Do not listen while driving or operating machinery.", "", " ".join(base["hashtags"])]
-    return {"title": title, "description": "\n".join(lines), "tags": tags, "hashtags": base["hashtags"],
-            "theme": theme["label"], "minutes": minutes, "written_by": written_by}
+    return {
+        "title": title, "description": "\n".join(lines), "tags": tags, "hashtags": base["hashtags"],
+        "theme": theme["label"], "minutes": minutes, "written_by": written_by,
+        "playlist": theme.get("playlist") or "",
+        "format_style": (plan or {}).get("format_style") or theme.get("format_style") or "deep_sleep_music",
+    }

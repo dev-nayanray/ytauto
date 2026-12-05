@@ -73,9 +73,10 @@ def test_long_code_never_gets_tiny():
     assert size >= slides.MIN_CODE_SIZE and rows < 40          # scrolls instead of shrinking
 
 
-def test_full_render_with_a_fake_voice(tmp_path, monkeypatch):
+@pytest.mark.parametrize("style", ["slides", "roleplay"])
+def test_full_render_with_a_fake_voice(tmp_path, monkeypatch, style):
     """Real ffmpeg render: segments → clip → joined video with burned subtitles and normalised audio."""
-    def fake_synth(text, dest, voice, rate="+0%", attempts=4):
+    def fake_synth(text, dest, voice, rate="+0%", attempts=4, **kw):
         tts.silence(dest, 1.5)
         words = [(0.1 + 0.2 * i, 0.3 + 0.2 * i, w) for i, w in enumerate(text.split()[:6])]
         return tts.Speech(dest, tts.probe_duration(dest), words, voice)
@@ -84,7 +85,9 @@ def test_full_render_with_a_fake_voice(tmp_path, monkeypatch):
     s = ts.TutorialSettings()
     s.resolution = "720p"
     lesson = planner.local_lesson("HTML basics", "bn")
+    lesson["video_style"] = style
     info = render.render_lesson(lesson, tmp_path / "work", tmp_path / "video.mp4", s)
+    assert info["video_style"] == style
     assert (tmp_path / "video.mp4").exists() and info["duration"] > 6
     assert info["captions"] and (tmp_path / "work" / "captions.ass").read_text(encoding="utf-8").count("Dialogue") > 0
     from meditation.render import probe
@@ -95,5 +98,7 @@ def test_full_render_with_a_fake_voice(tmp_path, monkeypatch):
 def test_settings_validate_and_voices():
     s = ts.TutorialSettings()
     assert not s.validate() and s.voice("bn").startswith("bn-BD") and s.voice("en").startswith("en-US")
+    assert s.video_style == "roleplay" and s.voices("bn") == {"mentor": "bn-BD-PradeepNeural",
+                                                               "learner": "bn-BD-NabanitaNeural"}
     s.language = "xx"
     assert s.validate()

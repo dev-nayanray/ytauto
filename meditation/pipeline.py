@@ -228,24 +228,89 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
 
         video = out_dir / "video.mp4"
         credits, previews, sources = [], [], []
-        if s.visual_mode in ("footage", "animated"):
+        preview_scores: dict[str, float] = {}
+        fmt = plan.get("format_style") or director.resolve_format_style(theme_key, s)
+        quran_pkg = None
+        music = None
+        hero_loop_for_short: Path | None = None
+        soundtrack_for_short: Path | None = None
+
+        if fmt == "quran_recitation":
+            # 3Q. Dedicated Quran Recitation mode: authentic Qari audio + ayah-synced Arabic/English subtitles.
+            from meditation import footage as med_footage
+            from meditation import quran as med_quran
+            stage = "motion"
+            prog.start("motion", detail=f"collecting verified {s.resolution} background scenes for Quran recitation")
+            clips = []
+            if video.exists():
+                previews = sorted((work / "footage").glob("*_loop_*.jpg")) or sorted((work / "scenes").glob("*.jpg"))
+                sources = ["pexels_video"] if (work / "footage").exists() else ["animated"]
+                prog.done("motion", "reused")
+            else:
+                try:
+                    got = med_footage.collect_footage(plan, th, work, s, _check_stop, seed=slug, theme_key=theme_key)
+                    clips, previews, credits = got.clips, got.previews, got.credits
+                    preview_scores = got.scores
+                    sources = got.sources or ["pexels_video"]
+                    prog.done("motion", f"{len(got.previews)} verified scene(s)")
+                except med_footage.FootageUnavailable as exc:
+                    logger.warning(f"Quran background footage unavailable ({exc}) — using animated scenes")
+                    clips = _render_scenes(plan, work, slug, _check_stop)
+                    previews = sorted((work / "scenes").glob("*.jpg"))
+                    sources = ["animated"]
+                    prog.done("motion", f"{len(clips)} animated scene(s)")
+            _check_stop()
+            stage = "music"
+            prog.start("music", detail="fetching Qari recitation audio + generating Arabic/English ayah subtitles")
+            quran_pkg = med_quran.build_quran_package(
+                s.quran_surah, s.quran_reciter, work, s, target_seconds=duration, seed=slug
+            )
+            _state(slug, "voiced")
+            duration = quran_pkg.duration_s
+            minutes = max(1.0, round(duration / 60.0, 1))
+            credits = list(credits) + list(quran_pkg.credits)
+            soundtrack_for_short = quran_pkg.audio_path
+            prog.done("music", f"{quran_pkg.surah_name} by {quran_pkg.reciter_name} ({quran_pkg.ayah_count} ayahs)")
+            _check_stop()
+            stage = "visual"
+            prog.start("visual")
+            loop = work / f"loop_quran_{s.width}x{s.height}.mp4"
+            if not video.exists() and not loop.exists():
+                cyc = med_render.build_scene_loop(clips, loop, work, s, format_style="deep_sleep_music")
+                prog.done("visual", f"{cyc / 60:.1f} min seamless cycle")
+            else:
+                prog.done("visual", "reused")
+            hero_loop_for_short = loop
+            _free_intermediates(work)
+            stage = "assemble"
+            prog.start("assemble", detail="burning ayah subtitles + muxing recitation")
+            if not video.exists():
+                med_render.mux_loop(loop, quran_pkg.audio_path, duration, video, s=s,
+                                    subtitles_ass=quran_pkg.ass_path)
+            prog.done("assemble", f"{minutes:.1f} min Quran video")
+        elif s.visual_mode in ("footage", "animated"):
             # 3. motion: real filmed footage per scene, or paint every scene in code (in parallel)
             stage = "motion"
             clips, mode_used = [], "animated"
             if s.visual_mode == "footage":
                 from meditation import footage as med_footage
-                prog.start("motion", detail=f"finding real {s.resolution} footage for {len(plan['scenes'])} scenes")
+                prog.start("motion", detail=f"finding verified {s.resolution} footage for {len(plan['scenes'])} scenes")
                 if video.exists():
                     previews, sources, mode_used = sorted((work / "footage").glob("*_loop_*.jpg")), ["pexels_video"], "footage"
                     from jsonio import read_json as _rj
-                    credits = [c.get("credit") for c in (_rj(work / "footage" / "choices.json", default={}) or {}).values()
+                    saved_choices = _rj(work / "footage" / "choices.json", default={}) or {}
+                    credits = [c.get("credit") for c in saved_choices.values()
                                if isinstance(c, dict) and c.get("credit")]
+                    for idx_k, c in saved_choices.items():
+                        if isinstance(c, dict) and c.get("vision_score") is not None:
+                            preview_scores[f"{int(idx_k):02d}_loop_{s.width}x{s.height}.jpg"] = float(c["vision_score"])
                 else:
                     try:
-                        got = med_footage.collect_footage(plan, th, work, s, _check_stop, seed=slug)
+                        got = med_footage.collect_footage(plan, th, work, s, _check_stop, seed=slug, theme_key=theme_key)
                         clips, previews, credits = got.clips, got.previews, got.credits
-                        sources, mode_used = ["pexels_video"], "footage"
-                        prog.done("motion", f"{len(got.previews)} real clips: " + ", ".join(got.queries))
+                        preview_scores = got.scores
+                        sources, mode_used = got.sources or ["pexels_video"], "footage"
+                        prog.done("motion", f"{len(got.previews)} verified clips: " + ", ".join(got.queries[:5]))
                     except med_footage.FootageUnavailable as exc:
                         logger.warning(f"Real footage unavailable ({exc}) — using animated scenes instead")
             if mode_used == "animated":
@@ -261,25 +326,39 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             prog.start("music")
             music = med_music.build_soundtrack(th, duration, work, s, slug)
             _state(slug, "voiced")
-            prog.done("music", "your library + ambient bed" if music.library_tracks else
-                      f"generated ambient, {th['base_hz']:.0f} Hz root, {th['beat_hz']} Hz beat")
+            soundtrack_for_short = music.path
+            parts = []
+            if music.library_tracks:
+                parts.append(f"{music.provider}: {len(music.library_tracks)} track(s)")
+            if music.sfx_stems:
+                parts.append("SFX: " + ", ".join(music.sfx_stems))
+            if music.ambient:
+                parts.append(f"ambient ({th['base_hz']:.0f} Hz, {th['beat_hz']} Hz beat)")
+            if music.music_fade_out_minutes:
+                parts.append(f"music fades at {music.music_fade_out_minutes}m")
+            prog.done("music", " + ".join(parts) if parts else "ambient soundtrack")
             _check_stop()
             stage = "visual"
             prog.start("visual")
-            loop = work / f"loop_{mode_used}_{s.width}x{s.height}.mp4"
+            loop = work / f"loop_{mode_used}_{fmt}_{s.width}x{s.height}.mp4"
             if not video.exists() and not loop.exists():
-                cyc = med_render.build_scene_loop(clips, loop, work, s)
-                prog.done("visual", f"{cyc / 60:.1f} min seamless cycle")
+                cyc = med_render.build_scene_loop(clips, loop, work, s, format_style=fmt)
+                prog.done("visual", f"{cyc / 60:.1f} min seamless cycle ({fmt})")
             else:
                 prog.done("visual", "reused")
+            hero_loop_for_short = loop
             _free_intermediates(work)            # the loop exists: its parts and raw downloads aren't needed
             stage = "assemble"
             prog.start("assemble")
             if not video.exists():
                 need = disk_needed_for_video(loop, music.path, duration)
                 ensure_disk_space(out_dir, need, s)
-                med_render.mux_loop(loop, music.path, duration, video)
-            prog.done("assemble", f"{minutes:.0f} min video")
+                med_render.mux_loop(
+                    loop, music.path, duration, video, s=s,
+                    sleep_dim_minutes=getattr(s, "sleep_dim_minutes", 0),
+                    black_screen_after=getattr(s, "black_screen_after", 0),
+                )
+            prog.done("assemble", f"{minutes:.0f} min video ({fmt})")
         else:
             # photos mode: AI / Pexels / generated stills with a slow zoom
             stage = "motion"
@@ -291,6 +370,7 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             prog.start("music")
             music = med_music.build_soundtrack(th, duration, work, s, slug)
             _state(slug, "voiced")
+            soundtrack_for_short = music.path
             prog.done("music")
             stage = "visual"
             prog.start("visual", detail="rendering slow-zoom segments")
@@ -308,17 +388,35 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             prog.done("assemble", f"{minutes:.0f} min video")
         _state(slug, "assembled")
 
+        # Optional 9:16 vertical Short auto-repurpose
+        short_file = out_dir / "short.mp4"
+        if getattr(s, "generate_short", False) and not short_file.exists():
+            src_v = hero_loop_for_short if (hero_loop_for_short and hero_loop_for_short.exists()) else video
+            src_a = soundtrack_for_short if (soundtrack_for_short and soundtrack_for_short.exists()) else video
+            if src_v.exists() and src_a.exists():
+                try:
+                    med_render.render_short(src_v, src_a, short_file)
+                    logger.info(f"Meditation Short ready: {short_file.name}")
+                except Exception as exc:
+                    logger.debug(f"Meditation Short skipped: {exc}")
+
         # 7. checks
         stage = "checks"
         prog.start("checks")
-        ok, reasons = med_render.check_video(video, duration, s, previews)
+        ok, reasons = med_render.check_video(video, duration, s, previews,
+                                             strict_length_bounds=(fmt != "quran_recitation"))
         prog.done("checks", "passed" if ok else "; ".join(reasons), status="done" if ok else "warning")
 
         # 8. SEO (Claude)
         stage = "seo"
         prog.start("seo", by="claude" if director.claude_status(s)[0] else "local")
-        meta = med_seo.build_metadata(th, minutes, s, slug, credits, music.library_tracks,
-                                      concept=concept, plan=plan)
+        meta = med_seo.build_metadata(
+            th, minutes, s, slug, credits,
+            music.library_tracks if music else [],
+            concept=concept, plan=plan,
+            sfx_stems=music.sfx_stems if music else [],
+            quran_pkg=quran_pkg,
+        )
         atomic_write_json(out_dir / "seo.json", meta)
         _state(slug, "seo_done")
         prog.done("seo", meta["title"], by="claude" if meta.get("written_by") == "claude" else "local")
@@ -326,16 +424,38 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         # 9. thumbnail
         stage = "thumbnail"
         prog.start("thumbnail")
-        thumb = med_thumb.make_thumbnail(previews or [], plan.get("thumbnail_text") or th["label"],
-                                         plan.get("thumbnail_sub") or med_seo.length_label(minutes),
-                                         out_dir / "thumbnail.jpg")
+        thumb_style = s.thumbnail_style if getattr(s, "thumbnail_style", "auto") != "auto" else th.get("thumbnail_style", "classic")
+        t_label = quran_pkg.surah_name if quran_pkg else (plan.get("thumbnail_text") or th["label"])
+        t_sub = quran_pkg.reciter_name if quran_pkg else (plan.get("thumbnail_sub") or med_seo.length_label(minutes))
+        badge_parts = [med_seo.length_label(minutes).upper()]
+        if s.resolution == "2160p" and thumb_style == "scenic_4k":
+            badge_parts.insert(0, "4K HDR")
+        elif getattr(s, "black_screen_after", 0):
+            badge_parts.append("DARK SCREEN")
+        elif theme_key == "healing_frequency":
+            badge_parts.insert(0, f"{int(round(th['base_hz'] * 2))} Hz")
+        thumb = med_thumb.make_thumbnail(
+            previews or [], t_label, t_sub, out_dir / "thumbnail.jpg",
+            style=thumb_style, mood=th.get("mood", "day"),
+            scores=preview_scores, badge=" • ".join(badge_parts),
+        )
         _state(slug, "thumbnailed")
-        prog.done("thumbnail", plan.get("thumbnail_text") or th["label"])
+        prog.done("thumbnail", f"{t_label} ({thumb_style})")
         atomic_write_json(out_dir / "manifest.json", {
-            "theme": theme_key, "minutes": minutes, "angle": concept.get("angle"),
-            "scenes": plan["scenes"], "image_sources": sources, "library_tracks": music.library_tracks,
+            "theme": theme_key, "format_style": fmt, "thumbnail_style": thumb_style,
+            "playlist": meta.get("playlist") or th.get("playlist"),
+            "minutes": minutes, "angle": concept.get("angle"),
+            "scenes": plan["scenes"], "image_sources": sources,
+            "library_tracks": music.library_tracks if music else [],
+            "sfx_stems": music.sfx_stems if music else [],
+            "music_provider": music.provider if music else ("quran" if quran_pkg else "ambient"),
+            "has_short": short_file.exists(),
+            "quran": ({"surah_number": quran_pkg.surah_number, "surah_name": quran_pkg.surah_name,
+                       "reciter": quran_pkg.reciter_name, "ayah_count": quran_pkg.ayah_count}
+                      if quran_pkg else None),
             "resolution": s.resolution, "width": s.width, "height": s.height,
             "footage_queries": [sc.get("footage_query") for sc in plan["scenes"] if sc.get("footage_query")],
+            "vision_scores": preview_scores,
             "planned_by": {"research": c_by, "script": p_by, "seo": meta.get("written_by")},
             "created_at": datetime.now().isoformat(timespec="seconds"),
         })
@@ -404,10 +524,10 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         return Result(slug or "", out_dir or s.out_root, "failed", reasons=[f"{stage}: {exc}"])
 
 
-# Typical size of the finished picture per resolution (Mbit/s, real footage at the
-# chosen quality) — used to warn before an hour of work is spent on a video that
-# can't fit on the disk. The final check uses the real loop's bitrate.
-TYPICAL_MBPS = {"720p": 6.0, "1080p": 12.0, "1440p": 20.0, "2160p": 32.0}
+# Typical size of the finished picture per resolution (Mbit/s, bitrate-capped calm footage) —
+# used to warn before work is spent on a video that can't fit on the disk.
+# The final check uses the real loop's bitrate.
+TYPICAL_MBPS = {"720p": 2.5, "1080p": 5.0, "1440p": 8.0, "2160p": 12.0}
 
 
 class DiskFull(RuntimeError):

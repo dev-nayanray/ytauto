@@ -163,6 +163,17 @@ THEMES.update({
         "textures": {}, "bowls": 0.5,
         "palette": [(40, 20, 10), (130, 80, 30), (230, 180, 90), (255, 240, 200)],
     },
+    "quran_recitation": {
+        "label": "Quran Recitation",
+        "purpose": "spiritual",
+        "title_hooks": ["Peaceful Quran Recitation", "Emotional Quran Recitation for Peace", "Soothing Quran Tilawat"],
+        "image_queries": ["mosque night sky", "crescent moon desert", "islamic architecture twilight", "calm desert dusk"],
+        "ai_prompt": "serene islamic mosque silhouette at twilight under a crescent moon and starry sky, "
+                     "deep indigo and warm gold lantern light, respectful, cinematic, ultra detailed, no people, no text",
+        "base_hz": 110.0, "chord": [0, 7, 12], "beat_hz": 0.0,
+        "textures": {}, "bowls": 0.0,
+        "palette": [(6, 16, 28), (18, 48, 66), (180, 145, 70), (245, 230, 185)],
+    },
 })
 
 # Real-footage search ideas per theme — every theme has its OWN visual world, so videos
@@ -196,10 +207,96 @@ FOOTAGE: dict[str, list[str]] = {
                   "rice terraces aerial", "fjord aerial"],
     "healing_frequency": ["sun rays forest", "calm ocean sunset", "clouds sky timelapse", "lotus pond",
                           "light rays water", "golden hour field", "sunrise clouds", "water reflection"],
+    "quran_recitation": ["mosque sunset silhouette", "desert dunes twilight", "crescent moon sky",
+                         "islamic dome architecture", "starry desert night", "lantern light night",
+                         "clouds twilight sky", "calm mountain dusk"],
+}
+
+# Competitor-aligned production metadata per theme:
+#   mood           – expected lighting ("night" | "dusk" | "day" | "warm_indoor" | "mystical")
+#   format_style   – default archetype ("ambient_room" | "scenic_film" | "deep_sleep_music" | "quran_recitation")
+#   color_grade    – FFmpeg color-grading preset
+#   thumbnail_style– visual template ("cozy_ambience" | "scenic_4k" | "deep_sleep" | "quran")
+#   playlist       – target YouTube playlist name
+#   music_categories – matching subfolders in music/<category>/ (empty = pure soundscape by default)
+#   sfx_stems      – matching real field-recording stems in sfx/<stem>/
+THEME_PROFILES: dict[str, dict] = {
+    "deep_sleep": {
+        "mood": "night", "format_style": "deep_sleep_music", "color_grade": "night_indigo",
+        "thumbnail_style": "deep_sleep", "playlist": "Deep Sleep Music",
+        "music_categories": ["piano", "ambient_pads"], "sfx_stems": ["night_wind", "rain_window"],
+    },
+    "rain_sleep": {
+        "mood": "night", "format_style": "ambient_room", "color_grade": "rain_moody",
+        "thumbnail_style": "cozy_ambience", "playlist": "Rain Sounds",
+        "music_categories": [], "sfx_stems": ["rain_window", "heavy_rain"],
+    },
+    "heavy_rain_thunder": {
+        "mood": "night", "format_style": "ambient_room", "color_grade": "storm_blue",
+        "thumbnail_style": "cozy_ambience", "playlist": "Rain Sounds",
+        "music_categories": [], "sfx_stems": ["heavy_rain", "distant_thunder"],
+    },
+    "cozy_fireplace": {
+        "mood": "warm_indoor", "format_style": "ambient_room", "color_grade": "cozy_warm",
+        "thumbnail_style": "cozy_ambience", "playlist": "Rain Sounds",
+        "music_categories": ["piano"], "sfx_stems": ["fireplace_crackle", "rain_window"],
+    },
+    "night_sky": {
+        "mood": "night", "format_style": "deep_sleep_music", "color_grade": "night_indigo",
+        "thumbnail_style": "deep_sleep", "playlist": "Deep Sleep Music",
+        "music_categories": ["ambient_pads", "piano"], "sfx_stems": ["night_wind"],
+    },
+    "ocean_waves": {
+        "mood": "dusk", "format_style": "scenic_film", "color_grade": "twilight_teal",
+        "thumbnail_style": "scenic_4k", "playlist": "Ocean & Nature",
+        "music_categories": ["piano", "ambient_pads"], "sfx_stems": ["ocean_waves"],
+    },
+    "waterfall_stream": {
+        "mood": "day", "format_style": "scenic_film", "color_grade": "forest_emerald",
+        "thumbnail_style": "scenic_4k", "playlist": "Ocean & Nature",
+        "music_categories": [], "sfx_stems": ["forest_stream", "birds_forest"],
+    },
+    "scenic_4k": {
+        "mood": "day", "format_style": "scenic_film", "color_grade": "cinematic_nature",
+        "thumbnail_style": "scenic_4k", "playlist": "4K Scenic Films",
+        "music_categories": ["cinematic_orchestral", "piano"], "sfx_stems": ["night_wind"],
+    },
+    "forest_focus": {
+        "mood": "day", "format_style": "scenic_film", "color_grade": "forest_emerald",
+        "thumbnail_style": "scenic_4k", "playlist": "Ocean & Nature",
+        "music_categories": ["piano", "ambient_pads"], "sfx_stems": ["forest_stream", "birds_forest"],
+    },
+    "anxiety_relief": {
+        "mood": "dusk", "format_style": "deep_sleep_music", "color_grade": "golden_hour",
+        "thumbnail_style": "deep_sleep", "playlist": "Deep Sleep Music",
+        "music_categories": ["piano", "handpan", "ambient_pads"], "sfx_stems": ["forest_stream"],
+    },
+    "tibetan_bowls": {
+        "mood": "warm_indoor", "format_style": "deep_sleep_music", "color_grade": "golden_hour",
+        "thumbnail_style": "deep_sleep", "playlist": "Deep Sleep Music",
+        "music_categories": ["tibetan_bowls", "ambient_pads"], "sfx_stems": ["night_wind"],
+    },
+    "chakra_healing": {
+        "mood": "mystical", "format_style": "deep_sleep_music", "color_grade": "twilight_teal",
+        "thumbnail_style": "deep_sleep", "playlist": "Deep Sleep Music",
+        "music_categories": ["ambient_pads", "tibetan_bowls"], "sfx_stems": [],
+    },
+    "healing_frequency": {
+        "mood": "dusk", "format_style": "deep_sleep_music", "color_grade": "golden_hour",
+        "thumbnail_style": "deep_sleep", "playlist": "Deep Sleep Music",
+        "music_categories": ["handpan", "ambient_pads", "piano"], "sfx_stems": ["night_wind"],
+    },
+    "quran_recitation": {
+        "mood": "dusk", "format_style": "quran_recitation", "color_grade": "sacred_night",
+        "thumbnail_style": "quran", "playlist": "Quran Recitation",
+        "music_categories": [], "sfx_stems": [],
+    },
 }
 
 for _key, _ideas in FOOTAGE.items():
     THEMES[_key]["footage"] = _ideas
+for _key, _prof in THEME_PROFILES.items():
+    THEMES[_key].update(_prof)
 
 
 def pick_theme(name: str | None = None, allowed: list | None = None, recent: list | None = None,

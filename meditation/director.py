@@ -49,7 +49,53 @@ THEME_SCENES: dict[str, list[str]] = {
     "waterfall_stream": ["misty_forest", "lotus_pond"],
     "scenic_4k": ["sunset_ocean", "misty_forest", "aurora"],
     "healing_frequency": ["lotus_pond", "cosmic", "sunset_ocean"],
+    "quran_recitation": ["moonlit_lake", "cosmic", "candle_glow"],
 }
+
+
+def resolve_format_style(theme_key: str, s=None) -> str:
+    """Resolve the effective competitor archetype for *theme_key*."""
+    forced = getattr(s, "format_style", "auto") if s is not None else "auto"
+    if forced and forced != "auto":
+        return forced
+    th = THEMES.get(theme_key) or {}
+    return str(th.get("format_style") or "deep_sleep_music")
+
+
+def _audio_grounding(s, theme: dict) -> tuple[dict, str]:
+    """Inspect real audio/video capabilities so Claude never hallucinates missing instruments/effects."""
+    try:
+        from meditation.music import available_assets
+        assets = available_assets(s, theme)
+    except Exception:
+        assets = {"music_categories": [], "sfx_stems": [], "has_real_music": False, "has_real_sfx": False,
+                  "music_fade_out_minutes": 0, "sleep_dim_minutes": 0, "black_screen_after": 0}
+    lines = ["VERIFIED PRODUCTION CAPABILITIES (STRICT — NEVER claim anything not listed here):"]
+    if assets.get("music_categories"):
+        lines.append(f"- Real music instruments available: {', '.join(assets['music_categories'])}.")
+    elif assets.get("ai_music_provider"):
+        lines.append(f"- Original AI-composed instrumental music ({assets['ai_music_provider']}).")
+    else:
+        lines.append("- NO piano, handpan, harp, guitar, or orchestral recordings are loaded. "
+                     "Audio is a warm ambient soundscape / drone pad + nature textures ONLY. "
+                     "DO NOT mention 'piano', 'handpan', 'harp', 'cello', or 'guitar' in titles, thumbnails, or descriptions!")
+    if assets.get("sfx_stems"):
+        lines.append(f"- Real field-recording nature stems active: {', '.join(assets['sfx_stems'])}.")
+    else:
+        tex = list((theme.get("textures") or {}).keys())
+        lines.append(f"- Nature sound textures: {', '.join(tex) if tex else 'none'} (warm synthesized ambience). "
+                     "DO NOT promise 'crackling fireplace' or 'thunder' unless present in active stems.")
+    if assets.get("music_fade_out_minutes"):
+        lines.append(f"- Music genuinely fades out after {assets['music_fade_out_minutes']} minutes, leaving nature ambience.")
+    else:
+        lines.append("- Audio remains steady throughout (DO NOT claim music fades out midway).")
+    if assets.get("black_screen_after"):
+        lines.append(f"- Screen genuinely fades to a dark/black screen after {assets['black_screen_after']} minutes.")
+    elif assets.get("sleep_dim_minutes"):
+        lines.append(f"- Screen gently dims over the first {assets['sleep_dim_minutes']} minutes for sleeping.")
+    else:
+        lines.append("- Screen brightness stays steady (DO NOT claim 'black screen' or 'screen dims over time').")
+    return assets, "\n".join(lines)
 
 # What the top channels of each niche do (YouTube Data API research, Dec 2026).
 NICHE_INSIGHTS = (
@@ -292,6 +338,8 @@ def _script_schema() -> dict:
 
 def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str]:
     th = THEMES[concept["theme"]]
+    fmt = resolve_format_style(concept["theme"], s)
+    assets, grounding = _audio_grounding(s, th)
     scenes_txt = "\n".join(f"- {k}: {d}. variants: {', '.join(VARIANTS[k])}" for k, d in SCENE_INFO.items())
     try:
         from meditation.footage import load_used
@@ -302,26 +350,50 @@ def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str
         f"\nReal-footage ideas for THIS theme (its own visual world): {', '.join(th.get('footage') or [])}.\n"
         f"Footage searches already used by recent videos - do NOT reuse or closely repeat them: "
         f"{', '.join(recent_q) if recent_q else '(none yet)'}.\n"
+        f"Expected lighting/mood for EVERY clip: {th.get('mood', 'day')} (do NOT mix bright daytime clips into night/cozy themes).\n"
         "Every scene of this video must show a DIFFERENT real subject (e.g. not two rain-on-glass shots).\n"
         f"Animated scenes that suit this theme (use these for the 'scene' field): "
         f"{', '.join(THEME_SCENES.get(concept['theme'], list(SCENE_INFO)))}.\n")
+    if fmt == "ambient_room":
+        scene_rule = (
+            "- ARCHETYPE: ambient_room (Ambient Renders / Nomadic Ambience style). "
+            "Choose 1 hero scene (or 2 closely matched angles of the SAME cozy setting) that stays calm "
+            "and immersive without jarring scene cuts; minutes_on_screen 3-4."
+        )
+    elif fmt == "scenic_film":
+        n_clips = max(6, min(16, int(getattr(s, "scenic_clips_count", 20))))
+        scene_rule = (
+            f"- ARCHETYPE: scenic_film (Scenic Relaxation / 4K Relaxation Film style). "
+            f"Choose {n_clips} distinct 4K nature/aerial footage queries belonging to ONE cohesive region or biome "
+            "(e.g. Swiss Alps, Norway Fjords, Dolomites, Iceland Waterfalls, Pacific Coast); minutes_on_screen 1.5-2.5."
+        )
+    elif fmt == "quran_recitation":
+        scene_rule = (
+            "- ARCHETYPE: quran_recitation (Omar Hisham Al Arabi / Islam Sobhi style). "
+            "Choose 3-5 serene, respectful twilight sky, desert, crescent moon, or mosque silhouette scenes; "
+            "NO people, NO music terms; minutes_on_screen 2-4."
+        )
+    else:
+        scene_rule = (
+            f"- ARCHETYPE: deep_sleep_music (Soothing Relaxation / Meditative Mind / SleepTube style). "
+            f"Choose {s.scenes_per_video} scenes (2-5) that match the concept and mood, each with one of its variants; "
+            "minutes_on_screen 2-4 per scene before it cross-fades to the next."
+        )
     prompt = (
         f"Write the production script for this video.\n\nConcept: {json.dumps(concept, ensure_ascii=False)}\n"
         f"Length: {minutes:.0f} minutes. Theme sound defaults: root {th['base_hz']} Hz, chord {th['chord']} "
         f"semitones, binaural beat {th.get('beat_hz')} Hz, textures {th.get('textures')}, bowls/min {th.get('bowls')}.\n\n"
+        f"{grounding}\n\n"
         f"Animated scenes you can use (each is a seamless loop; the sequence repeats for the whole video):\n"
         f"{scenes_txt}\n{footage_txt}\n"
-        f"Rules:\n- choose {s.scenes_per_video} scenes (2-5) that match the concept, each with one of its variants;"
-        " minutes_on_screen 1.5-4 per scene before it cross-fades to the next.\n"
+        f"Rules:\n{scene_rule}\n"
         "- music: base_hz 60-300, chord = 2-5 semitone offsets from the root (-12..24), beat_hz 0.5-16 "
         "(delta 1-4 sleep, theta 4-8 meditation, alpha 8-12 relaxation, 12-15 focus), textures 0-0.8 "
         "(0 = off), bowls_per_minute 0-4.\n"
-        "- footage_query: for each scene, a 2-5 word search for REAL filmed stock video (Pexels) that matches "
-        "the scene and the concept, e.g. 'rain on window night', 'cozy fireplace cabin', 'snow falling pine "
-        "forest', 'misty mountain lake'. Landscape, no people, no city traffic, no text; calm, slow subjects.\n"
-        "- thumbnail_text: 1-3 big words in the style of top sleep channels (max 20 characters), e.g. "
-        "'RAIN & PIANO', 'DEEP SLEEP MUSIC'; thumbnail_sub: max 40 characters, a short benefit line, e.g. "
-        "'Rain Sounds + Piano for Relaxation'.\n"
+        "- footage_query: for each scene, a 2-5 word search for REAL filmed stock video (Pexels/Pixabay) that matches "
+        "the scene, lighting/mood, and concept. Landscape, no people, no buildings with signs/banners, no traffic, no text.\n"
+        "- thumbnail_text: 1-3 big words in the style of top channels (max 20 characters), strictly truthful to verified audio "
+        "(e.g. 'HEAVY RAIN NIGHT', 'DEEP SLEEP', 'NORWAY 4K'); thumbnail_sub: max 40 characters, short truthful benefit line.\n"
         f"- chapters: 3-6 chapters across the {minutes:.0f} minutes, first at minute 0, describing the "
         "listening journey (e.g. 'Settle in', 'Deep rest').\n- creative_notes: one or two sentences on the idea."
     )
@@ -329,8 +401,13 @@ def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str
     if data:
         plan = clean_script(data, concept, minutes, s)
         if plan:
+            plan["format_style"] = fmt
+            plan["verified_assets"] = assets
             return plan, "claude"
-    return local_script(concept, minutes, s, slug), "local"
+    plan = local_script(concept, minutes, s, slug)
+    plan["format_style"] = fmt
+    plan["verified_assets"] = assets
+    return plan, "local"
 
 
 def _clamp(v, lo, hi, default):
@@ -343,9 +420,12 @@ def _clamp(v, lo, hi, default):
 def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
     """Validate and clamp Claude's script. Returns None if nothing usable is left."""
     th = THEMES[concept["theme"]]
+    fmt = resolve_format_style(concept["theme"], s)
+    max_scenes = max(5, int(getattr(s, "scenic_clips_count", 20))) if fmt == "scenic_film" else 5
+    min_scenes = 1 if fmt == "ambient_room" else 2
     scenes = []
     suited = THEME_SCENES.get(concept["theme"]) or list(SCENE_INFO)
-    for k, it in enumerate((data.get("scenes") or [])[:5]):
+    for k, it in enumerate((data.get("scenes") or [])[:max_scenes]):
         name = it.get("scene")
         if name not in SCENE_INFO:
             continue
@@ -355,7 +435,7 @@ def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
         scenes.append({"scene": name, "variant": variant,
                        "seconds": round(_clamp(it.get("minutes_on_screen"), 1.5, 4, 2.5) * 60),
                        "footage_query": " ".join(str(it.get("footage_query") or "").split()[:6])[:60]})
-    if len(scenes) < 2:
+    if len(scenes) < min_scenes:
         return None
     m = data.get("music") or {}
     chord = [int(c) for c in (m.get("chord") or []) if isinstance(c, (int, float)) and -12 <= c <= 24][:5]
@@ -399,11 +479,23 @@ def local_script(concept: dict, minutes: float, s, slug: str) -> dict:
     rng = random.Random(slug)
     key = concept["theme"]
     th = THEMES[key]
+    fmt = resolve_format_style(key, s)
     pool = list(THEME_SCENES.get(key, list(SCENE_INFO)))
     rng.shuffle(pool)
-    n = max(2, min(len(pool), int(getattr(s, "scenes_per_video", 4))))
-    scenes = [{"scene": sc, "variant": rng.choice(list(VARIANTS[sc])), "seconds": rng.choice([120, 150, 180])}
-              for sc in pool[:n]]
+    footage_pool = list(th.get("footage") or [])
+    rng.shuffle(footage_pool)
+    if fmt == "ambient_room":
+        n = 1
+    elif fmt == "scenic_film":
+        n = max(4, min(int(getattr(s, "scenic_clips_count", 20)), max(len(footage_pool), 6)))
+    else:
+        n = max(2, min(len(pool), int(getattr(s, "scenes_per_video", 4))))
+    scenes = []
+    for i in range(n):
+        sc = pool[i % len(pool)]
+        fq = footage_pool[i % len(footage_pool)] if footage_pool else ""
+        scenes.append({"scene": sc, "variant": rng.choice(list(VARIANTS[sc])),
+                       "seconds": rng.choice([120, 150, 180]), "footage_query": fq})
     q = max(1, int(minutes // 4))
     return {"scenes": scenes,
             "music": {"base_hz": th["base_hz"], "chord": list(th["chord"]), "beat_hz": th.get("beat_hz") or 6,
@@ -437,25 +529,40 @@ SEO_SCHEMA = {
     "additionalProperties": False,
 }
 
+_ARCHETYPE_TITLE_GUIDE = {
+    "ambient_room": "Rain/Ambience competitor style: '<Setting & Sound> for Deep Sleep | <Length> Cozy Night Ambience' (include '(Dark Screen)' only if black_screen_after or sleep_dim_minutes is active).",
+    "scenic_film": "Scenic 4K competitor style: '<Place/Biome> 4K - Scenic Relaxation Film with Calming Soundscape | <Length>'",
+    "deep_sleep_music": "Deep Sleep competitor style: 'DEEP SLEEP MUSIC | <Length> <Benefit/Frequency> for Restful Night'",
+    "quran_recitation": "Quran Recitation style: '<Surah Name> - Peaceful Quran Recitation by <Reciter> | <Length> (Arabic & English)'",
+}
+
 
 def write_seo(base: dict, theme: dict, minutes: float, slug: str, s=None, concept: dict | None = None,
               plan: dict | None = None, length_text: str = "") -> dict | None:
     if s is None:
         from meditation import settings as med_settings
         s = med_settings.load()
+    assets, grounding = _audio_grounding(s, theme)
+    fmt = (plan or {}).get("format_style") or resolve_format_style((concept or {}).get("theme") or "", s)
     facts = {
         "theme": theme["label"], "purpose": theme["purpose"], "length": length_text,
+        "format_style": fmt,
         "angle": (concept or {}).get("angle"), "keywords": (concept or {}).get("keywords"),
         "scenes": [x["scene"].replace("_", " ") for x in (plan or {}).get("scenes", [])],
         "sound": {"binaural_beat_hz": theme.get("beat_hz"), "textures": list((theme.get("textures") or {})),
-                  "singing_bowls": bool(theme.get("bowls"))},
+                  "singing_bowls": bool(theme.get("bowls")),
+                  "real_music_categories": assets.get("music_categories") or [],
+                  "real_sfx_stems": assets.get("sfx_stems") or []},
         "draft_title": base["title"],
     }
     prompt = (
         f"{_identity()}"
         f"Write the YouTube metadata for this finished video. Facts: {json.dumps(facts, ensure_ascii=False)}\n\n"
+        f"{grounding}\n\n"
+        f"Title pattern for this format: {_ARCHETYPE_TITLE_GUIDE.get(fmt, '')}\n"
         f"Rules: title under 90 characters and it must contain '{length_text}'; lead with the main search "
-        "phrase; no emojis in the title. description: 3-5 calm sentences for the top of the description "
+        "phrase; no emojis in the title; NEVER mention instruments or effects not in VERIFIED PRODUCTION CAPABILITIES. "
+        "description: 3-5 calm sentences for the top of the description "
         "(what it is, what it helps with in non-medical words, how to use it), naturally using the keywords. "
         "tags: 10-15 search phrases."
     )

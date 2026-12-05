@@ -21,20 +21,45 @@ _BASE       = Path(__file__).parent
 MEMORY_FILE = _BASE / "agent_memory.json"
 
 
-# ── Persistence ───────────────────────────────────────────────────────────────
+# ── Persistence (multi-channel scoped) ────────────────────────────────────────
 
 _EMPTY_MEMORY = {"videos": {}, "topic_scores": {}, "insights": {}, "updated_at": ""}
 
 
-def _load() -> dict:
+def _memory_key(channel_id: str | None = None) -> str:
+    """
+    Map *channel_id* to its state_store key:
+      - None / '' / 'main' / main pipeline's channel id -> 'agent_memory' (backwards compatible)
+      - Any other channel id (e.g. meditation or extra connected channel) -> 'agent_memory:<cid>'
+    """
+    if not channel_id:
+        return "agent_memory"
+    cid = str(channel_id).strip()
+    if not cid or cid == "main":
+        return "agent_memory"
+    try:
+        import channels
+        resolved = channels.resolve(cid) or cid
+        main_id = channels.resolve("main")
+        if resolved == "main" or (main_id and resolved == main_id):
+            return "agent_memory"
+        return f"agent_memory:{resolved}"
+    except Exception:
+        return f"agent_memory:{cid}"
+
+
+def _load(channel_id: str | None = None) -> dict:
     import state_store
-    return state_store.load("agent_memory", _EMPTY_MEMORY, legacy=MEMORY_FILE)
+    key = _memory_key(channel_id)
+    legacy = MEMORY_FILE if key == "agent_memory" else None
+    fresh = {"videos": {}, "topic_scores": {}, "insights": {}, "updated_at": ""}
+    return state_store.load(key, fresh, legacy=legacy)
 
 
-def _save(mem: dict) -> None:
+def _save(mem: dict, channel_id: str | None = None) -> None:
     import state_store
     mem["updated_at"] = datetime.utcnow().isoformat()
-    state_store.save("agent_memory", mem)
+    state_store.save(_memory_key(channel_id), mem)
 
 
 # ── Recording ─────────────────────────────────────────────────────────────────
@@ -64,9 +89,10 @@ def record_video(
     subscribers_gained: int | None = None,
     shares: int | None = None,
     returning_viewers_pct: float | None = None,
+    channel_id: str | None = None,
 ) -> None:
-    """Record or update performance data for one video."""
-    mem = _load()
+    """Record or update performance data for one video (scoped to *channel_id*)."""
+    mem = _load(channel_id)
     videos: dict = mem.setdefault("videos", {})
 
     entry = videos.get(slug, {})
@@ -83,6 +109,8 @@ def record_video(
         "engagement_rate": round((likes + comments) / max(views, 1), 4),
         "recorded_at":     datetime.utcnow().isoformat(),
     })
+    if channel_id:
+        entry["channel_id"] = channel_id
 
     # ── v3 analytics fields — only overwrite when a real value is supplied,
     # so a Data-API-only refresh never wipes out analytics captured earlier
@@ -114,7 +142,7 @@ def record_video(
     # Recompute derived insights after each recording
     mem["topic_scores"] = _compute_topic_scores(videos)
     mem["insights"]     = _compute_insights(videos)
-    _save(mem)
+    _save(mem, channel_id)
 
     # Mirror into the SQLite layer so scoring/gate/competitor agents that
     # query `db` see the same numbers. Best-effort: the JSON file above is
@@ -135,16 +163,9 @@ def record_video(
         logger.debug(f"db mirror skipped for {slug}: {exc}")
 
 
-def record_batch(video_stats: list[dict]) -> int:
+def record_batch(video_stats: list[dict], channel_id: str | None = None) -> int:
     """
-    Batch-record from YouTube API results.
-    video_stats: list of dicts with keys: slug, keyword, views, likes, comments,
-                 duration_s, upload_date (all optional/0 if missing), plus the
-                 optional v3 analytics keys accepted by record_video() — ctr,
-                 impressions, avg_view_duration_s, avg_percentage_viewed,
-                 retention_curve, traffic_sources, subscribers_gained, shares,
-                 returning_viewers_pct. Missing keys simply aren't passed
-                 through, so Data-API-only callers are unaffected.
+    Batch-record from YouTube API results for *channel_id*.
     Returns number of videos recorded.
     """
     count = 0
@@ -171,6 +192,7 @@ def record_batch(video_stats: list[dict]) -> int:
                 subscribers_gained=v.get("subscribers_gained"),
                 shares=v.get("shares"),
                 returning_viewers_pct=v.get("returning_viewers_pct"),
+                channel_id=v.get("channel_id") or channel_id,
             )
             count += 1
         except Exception as exc:
@@ -335,46 +357,37 @@ def _compute_insights(videos: dict) -> dict:
 
 # ── Public read API ───────────────────────────────────────────────────────────
 
-def get_all() -> dict:
-    return _load()
+def get_all(channel_id: str | None = None) -> dict:
+    return _load(channel_id)
 
 
-def get_insights() -> dict:
-    return _load().get("insights", {})
+def get_insights(channel_id: str | None = None) -> dict:
+    return _load(channel_id).get("insights", {})
 
 
-def get_topic_scores() -> dict:
-    return _load().get("topic_scores", {})
+def get_topic_scores(channel_id: str | None = None) -> dict:
+    return _load(channel_id).get("topic_scores", {})
 
 
-def get_top_topics(n: int = 10, min_count: int = 2) -> list[dict]:
+def get_top_topics(n: int = 10, min_count: int = 2, channel_id: str | None = None) -> list[dict]:
     """
     Return top N topics sorted by avg views, restricted to topics that
     recur across at least *min_count* distinct videos.
-
-    Why the filter: _extract_topics() splits a keyword into its individual
-    significant words ("AMD's new AI PC (Lisa Su GPU)" -> "amd", "new",
-    "lisasu", "gpu"), and each word inherits that video's full view count.
-    A single video therefore always produces several "topics" with
-    identical stats and count=1 — that's one data point, not a pattern,
-    and without this filter it reliably drowned out topics with genuine
-    multi-video recurrence in both get_top_topics() and the recommendation
-    this feeds (see get_recommendations' "topic_focus").
     """
-    scores = get_topic_scores()
+    scores = get_topic_scores(channel_id)
     eligible = {t: s for t, s in scores.items() if s.get("count", 0) >= min_count}
     ranked = sorted(eligible.items(), key=lambda x: x[1]["avg_views"], reverse=True)
     return [{"topic": t, **s} for t, s in ranked[:n]]
 
 
-def get_recommendations(n: int = 5) -> list[dict]:
+def get_recommendations(n: int = 5, channel_id: str | None = None) -> list[dict]:
     """
-    Return content recommendations based on learned patterns.
+    Return content recommendations based on learned patterns for *channel_id*.
     Each recommendation has: title, reason, confidence (low/medium/high)
     """
-    mem      = _load()
+    mem      = _load(channel_id)
     insights = mem.get("insights", {})
-    topics   = get_top_topics(20)
+    topics   = get_top_topics(20, channel_id=channel_id)
     recs: list[dict] = []
 
     # Rec: best performing topics to focus on

@@ -23,6 +23,11 @@ RESOLUTION_ALIASES = {"720": "720p", "hd": "720p", "1080": "1080p", "fhd": "1080
                       "1440": "1440p", "2k": "1440p", "qhd": "1440p", "2160": "2160p", "4k": "2160p", "uhd": "2160p"}
 # Quality (x264 CRF) per resolution for the final picture: lower = better / bigger.
 RESOLUTION_CRF = {"720p": 20, "1080p": 19, "1440p": 19, "2160p": 20}
+# Smart bitrate caps (Mbps) so 8-10h 4K/1080p videos stay compact (4-12 GB instead of 100 GB).
+RESOLUTION_MAXRATE_MBPS = {"720p": 2.5, "1080p": 5.0, "1440p": 8.0, "2160p": 12.0}
+FORMAT_STYLES = ("auto", "ambient_room", "scenic_film", "deep_sleep_music", "quran_recitation")
+THUMBNAIL_STYLES = ("auto", "cozy_ambience", "scenic_4k", "deep_sleep", "quran", "classic")
+MUSIC_PROVIDERS = ("library", "elevenlabs", "replicate", "ambient")
 
 
 @dataclass
@@ -35,14 +40,27 @@ class MeditationSettings:
     use_claude: bool = True
     claude_model: str = "claude-opus-5-5"
     web_research: bool = True            # let Claude search the web for current trends
-    # Visuals: "footage" = REAL filmed video clips (Pexels, needs PEXELS_API_KEY) chosen per scene,
+    # Production archetype: "auto" picks each theme's competitor style, or force one explicitly:
+    # "ambient_room" (single cozy scene + weather/glow + optional dim),
+    # "scenic_film" (15-40 region-matched 4K clips + location titles),
+    # "deep_sleep_music" (dark-graded loops + music + optional dim),
+    # "quran_recitation" (Qari audio + ayah-synced Arabic/English subtitles).
+    format_style: str = "auto"
+    # Visuals: "footage" = REAL filmed video clips (Pexels/Pixabay/vault) chosen per scene,
     #          made into seamless loops — falls back to "animated" when no footage is found;
     # "animated" = code-painted moving scenes chosen by Claude (no keys needed);
     # "photos" = AI / Pexels / generated still images with a slow zoom.
     visual_mode: str = "footage"
     resolution: str = "1080p"            # 720p | 1080p | 1440p (2K) | 2160p (4K)
     scenes_per_video: int = 4
-    # Visuals
+    scenic_clips_count: int = 20         # unique clips for scenic_film mode (12-40)
+    vision_verify: bool = True           # verify footage previews with Claude Vision + mood heuristics
+    color_grade: bool = True             # apply unified cinematic color grading per theme
+    sleep_dim_minutes: int = 0           # 0 = off; gradually dim screen over first N minutes
+    black_screen_after: int = 0          # 0 = off; fade smoothly to black screen after N minutes
+    thumbnail_style: str = "auto"        # auto | cozy_ambience | scenic_4k | deep_sleep | quran | classic
+    ai_hero_thumbnail: bool = False      # optionally generate a bespoke 16:9 AI hero image for thumbnails
+    # Visuals (photos mode)
     seconds_per_image: int = 90          # each image stays on screen this long
     motion: str = "slow_zoom"            # slow_zoom | static (static renders ~3x faster)
     fade_seconds: float = 3.0            # fade-through-black between images
@@ -53,24 +71,43 @@ class MeditationSettings:
     max_unique_images: int = 24          # after this many, images repeat (keeps AI cost bounded)
     ai_provider: str = "auto"            # auto | openai | stability
     openai_image_model: str = "gpt-image-1"
-    # Music
-    use_library: bool = True             # mix tracks from music/ when present
-    ambient_with_library: bool = True    # keep the generated ambient bed under library tracks
+    # Audio / Music / SFX Stems
+    use_library: bool = True             # mix tracks from music/ (and music/<category>/) when present
+    music_provider: str = "library"      # library | elevenlabs | replicate | ambient
+    ambient_with_library: bool = True    # keep subtle ambient/SFX bed under library tracks
     ambient_bed_db: float = -14.0        # level of the ambient bed under library music
+    sfx_bed_db: float = -6.0             # level of real field-recording SFX stems (rain/fire/ocean)
+    music_fade_out_minutes: int = 0      # 0 = full length; >0 = fade music out at min N, keep nature SFX
     loudness_lufs: float = -20.0         # meditation audio sits quieter than speech videos
     binaural: bool = True                # binaural beat in the generated ambient (headphones)
-    # Channel / publishing
+    pure_ambience_no_drone: bool = True  # when real SFX stems exist for rain/nature themes, skip synth drone
+    # Quran Recitation mode (recommended on a separate YouTube channel)
+    quran_surah: int = 0                 # 0 = rotate curated surahs; 1-114 = specific surah
+    quran_reciter: str = "Alafasy_128kbps"
+    quran_channel_guard: bool = True     # block uploading Quran videos to non-Islamic channel without override
+    # Channel / publishing / growth
     output_dir: str = "output_meditation"
     music_dir: str = "music"
+    sfx_dir: str = "sfx"
+    footage_vault_dir: str = "footage_library"
     token_file: str = "token_meditation.json"
     privacy: str = "scheduled"           # scheduled | public | private | unlisted
     uploads_per_day: int = 1
     category_id: str = "10"              # Music
     themes: list = field(default_factory=list)   # empty = all themes rotate
     channel_name: str = "Calm Waves"     # shown in descriptions
+    auto_playlist: bool = True           # auto-add uploaded video to niche YouTube playlist
+    generate_short: bool = True          # auto-cut a 45s 9:16 vertical Short from the hero scene
     # Encoding
     preset: str = "veryfast"
     crf: int = 23
+    max_bitrate_mbps: float = 0.0        # 0 = automatic smart cap per resolution; >0 = explicit cap (Mbps)
+
+    @property
+    def effective_maxrate_mbps(self) -> float:
+        if self.max_bitrate_mbps and self.max_bitrate_mbps > 0:
+            return float(self.max_bitrate_mbps)
+        return float(RESOLUTION_MAXRATE_MBPS.get(self.resolution, 6.0))
 
     @property
     def video_crf(self) -> int:
@@ -95,6 +132,16 @@ class MeditationSettings:
         return p if p.is_absolute() else BASE_DIR / p
 
     @property
+    def sfx_path(self) -> Path:
+        p = Path(self.sfx_dir)
+        return p if p.is_absolute() else BASE_DIR / p
+
+    @property
+    def footage_vault_path(self) -> Path:
+        p = Path(self.footage_vault_dir)
+        return p if p.is_absolute() else BASE_DIR / p
+
+    @property
     def token_path(self) -> Path:
         p = Path(self.token_file)
         return p if p.is_absolute() else BASE_DIR / p
@@ -108,14 +155,22 @@ class MeditationSettings:
         problems = []
         if self.min_minutes < 1 or self.max_minutes < self.min_minutes:
             problems.append("min_minutes must be >= 1 and max_minutes >= min_minutes")
-        if self.max_minutes > 600:
-            problems.append("max_minutes above 600 (10 h) is not supported")
+        if self.max_minutes > 720:
+            problems.append("max_minutes above 720 (12 h) is not supported")
         if self.visual_mode not in ("footage", "animated", "photos"):
             problems.append("visual_mode must be footage, animated or photos")
+        if self.format_style not in FORMAT_STYLES:
+            problems.append(f"format_style must be one of {', '.join(FORMAT_STYLES)}")
+        if self.thumbnail_style not in THUMBNAIL_STYLES:
+            problems.append(f"thumbnail_style must be one of {', '.join(THUMBNAIL_STYLES)}")
+        if self.music_provider not in MUSIC_PROVIDERS:
+            problems.append(f"music_provider must be one of {', '.join(MUSIC_PROVIDERS)}")
         if self.resolution not in RESOLUTIONS:
             problems.append(f"resolution must be one of {', '.join(RESOLUTIONS)}")
-        if not 2 <= self.scenes_per_video <= 5:
-            problems.append("scenes_per_video must be 2-5")
+        if not 1 <= self.scenes_per_video <= 40:
+            problems.append("scenes_per_video must be 1-40")
+        if not 4 <= self.scenic_clips_count <= 40:
+            problems.append("scenic_clips_count must be 4-40")
         if self.motion not in ("slow_zoom", "static"):
             problems.append("motion must be slow_zoom or static")
         if self.image_source not in ("auto", "ai", "pexels", "generated"):
@@ -130,6 +185,8 @@ class MeditationSettings:
             problems.append("seconds_per_image must be at least 10")
         if self.fade_seconds * 2 >= self.seconds_per_image:
             problems.append("fade_seconds is too long for seconds_per_image")
+        if not 0 <= self.quran_surah <= 114:
+            problems.append("quran_surah must be 0 (auto) or 1-114")
         return problems
 
 

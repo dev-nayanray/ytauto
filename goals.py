@@ -40,6 +40,48 @@ STATUS_FAILED    = "failed"
 STATUS_PAUSED    = "paused"
 
 
+# ── Channel scoping helpers ──────────────────────────────────────────────────
+
+def _main_channel_id() -> str | None:
+    try:
+        import channels
+        return channels.resolve("main")
+    except Exception:
+        return None
+
+
+def _normalize_channel_id(channel_id: str | None) -> str | None:
+    """Resolve role names ('main'/'meditation') to real YouTube channel IDs; ''/'all' -> None."""
+    if not channel_id:
+        return None
+    cid = str(channel_id).strip()
+    if not cid or cid == "all":
+        return None
+    try:
+        import channels
+        resolved = channels.resolve(cid)
+        return resolved or cid
+    except Exception:
+        return cid
+
+
+def _goal_matches_channel(goal: dict, channel_id: str | None) -> bool:
+    """
+    True if *goal* belongs to *channel_id*.
+    Legacy goals without a channel_id (or channel_id=='main') belong to the main channel.
+    """
+    if not channel_id or channel_id == "all":
+        return True
+    target = _normalize_channel_id(channel_id)
+    if not target:
+        return True
+    main_id = _main_channel_id()
+    g_cid = goal.get("channel_id")
+    if not g_cid or g_cid == "main":
+        return target == "main" or (main_id is not None and target == main_id)
+    return _normalize_channel_id(g_cid) == target
+
+
 # ── Persistence ───────────────────────────────────────────────────────────────
 
 def _load() -> list[dict]:
@@ -60,10 +102,12 @@ def create_goal(
     title: str = "",
     deadline: str = "",   # ISO date "YYYY-MM-DD" or ""
     notes: str = "",
+    channel_id: str | None = None,
 ) -> dict:
     if goal_type not in GOAL_TYPES:
         raise ValueError(f"Unknown goal type: {goal_type}")
     meta = GOAL_TYPES[goal_type]
+    norm_cid = _normalize_channel_id(channel_id)
     goal: dict[str, Any] = {
         "id":          str(uuid.uuid4()),
         "type":        goal_type,
@@ -80,15 +124,20 @@ def create_goal(
         # for cost_limit: goal is complete when current STAYS UNDER target
         "invert":      goal_type == "cost_limit",
     }
+    if norm_cid:
+        goal["channel_id"] = norm_cid
     goals = _load()
     goals.append(goal)
     _save(goals)
-    logger.info(f"Goal created: {goal['title']} (type={goal_type}, target={target})")
+    logger.info(f"Goal created: {goal['title']} (type={goal_type}, target={target}, channel={norm_cid or 'main'})")
     return goal
 
 
-def load_goals() -> list[dict]:
-    return _load()
+def load_goals(channel_id: str | None = None) -> list[dict]:
+    goals = _load()
+    if channel_id and channel_id != "all":
+        return [g for g in goals if _goal_matches_channel(g, channel_id)]
+    return goals
 
 
 def get_goal(goal_id: str) -> dict | None:
@@ -130,22 +179,11 @@ def _period_end(g: dict) -> str:
     return f"{y:04d}-{m:02d}-{calendar.monthrange(y, m)[1]:02d}"
 
 
-def check_all_goals(stats: dict) -> list[dict]:
+def check_all_goals(stats: dict, channel_id: str | None = None) -> list[dict]:
     """
     Update every active goal's current value from *stats* dict.
+    When *channel_id* is provided, only goals belonging to that channel are updated.
     Returns list of goals that NEWLY completed this call.
-    stats keys (all optional):
-        upload_count, subscribers, total_views, watch_hours,
-        ypp_pct, monthly_uploads, monthly_views, monthly_api_cost,
-        total_likes, total_comments
-
-    Runs as one atomic read-modify-write (state_store.update) so a goal the
-    user creates/edits in the dashboard at the same moment isn't overwritten.
-
-    "Limit" goals (invert=True, e.g. API cost under $X) used to complete on
-    the very first check of the month (spend starts at $0) and could never
-    fail. They now FAIL as soon as the limit is exceeded and COMPLETE only
-    once their period (deadline, or the end of the month) is over.
     """
     import state_store
 
@@ -157,6 +195,8 @@ def check_all_goals(stats: dict) -> list[dict]:
         newly_completed.clear()
         for g in goals:
             if g.get("status") != STATUS_ACTIVE:
+                continue
+            if channel_id and not _goal_matches_channel(g, channel_id):
                 continue
             stat_key = GOAL_TYPES.get(g.get("type"), {}).get("stat_key")
             if stat_key and stat_key in stats:
@@ -184,23 +224,24 @@ def check_all_goals(stats: dict) -> list[dict]:
     return list(newly_completed)
 
 
-def get_summary() -> dict:
-    goals   = _load()
+def get_summary(channel_id: str | None = None) -> dict:
+    goals   = load_goals(channel_id=channel_id)
     active  = [g for g in goals if g["status"] == STATUS_ACTIVE]
     done    = [g for g in goals if g["status"] == STATUS_COMPLETED]
     failed  = [g for g in goals if g["status"] == STATUS_FAILED]
     return {
-        "total":     len(goals),
-        "active":    len(active),
-        "completed": len(done),
-        "failed":    len(failed),
-        "goals":     goals,
+        "total":      len(goals),
+        "active":     len(active),
+        "completed":  len(done),
+        "failed":     len(failed),
+        "goals":      goals,
+        "channel_id": _normalize_channel_id(channel_id),
     }
 
 
-def seed_default_goals() -> int:
-    """Add starter goals if none exist yet."""
-    if _load():
+def seed_default_goals(channel_id: str | None = None) -> int:
+    """Add starter goals if none exist yet for *channel_id*."""
+    if load_goals(channel_id=channel_id):
         return 0
     defaults = [
         ("subscriber",   1000,  "Reach 1,000 Subscribers (YPP)", ""),
@@ -211,7 +252,7 @@ def seed_default_goals() -> int:
         ("monthly_uploads", 8,  "Upload 8 Videos This Month",     ""),
     ]
     for gtype, target, title, deadline in defaults:
-        create_goal(gtype, target, title=title, deadline=deadline)
+        create_goal(gtype, target, title=title, deadline=deadline, channel_id=channel_id)
     return len(defaults)
 
 
@@ -250,30 +291,19 @@ def _smart_monthly_upload_target(current_monthly: int) -> int:
     return current_monthly + 4
 
 
-def _active_types() -> set[str]:
-    """Return goal types that already have an active goal."""
-    return {g["type"] for g in _load() if g["status"] == STATUS_ACTIVE}
+def _active_types(channel_id: str | None = None) -> set[str]:
+    """Return goal types that already have an active goal for *channel_id*."""
+    return {g["type"] for g in load_goals(channel_id=channel_id) if g["status"] == STATUS_ACTIVE}
 
 
-def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dict:
+def analyze_and_generate_goals(stats: dict, insights: dict | None = None,
+                               channel_id: str | None = None) -> dict:
     """
     Analyze current channel stats + agent memory insights and create
-    smart, personalized goals based on real channel state.
-
-    stats keys accepted:
-        subscribers, total_views, watch_hours, upload_count,
-        monthly_uploads, monthly_views, total_likes, ypp_pct,
-        avg_views_per_video, engagement_rate, ctr
-
-    Returns:
-        {
-          "created": [list of created goal dicts],
-          "skipped": [list of {type, reason} skipped],
-          "analysis": str   — human-readable channel analysis
-        }
+    smart, personalized goals based on real channel state for *channel_id*.
     """
     ins        = insights or {}
-    active     = _active_types()
+    active     = _active_types(channel_id=channel_id)
     created    = []
     skipped    = []
     analysis   = []
@@ -323,7 +353,8 @@ def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dic
             pct_done = round(subs / target * 100)
             g = create_goal("subscriber", target,
                             title=f"Reach {target:,} Subscribers",
-                            notes=f"Currently at {subs:,} subs ({pct_done}% done). Agent-generated.")
+                            notes=f"Currently at {subs:,} subs ({pct_done}% done). Agent-generated.",
+                            channel_id=channel_id)
             created.append(g)
             analysis.append(f"🎯 Created subscriber goal: {subs:,} → {target:,}.")
     else:
@@ -335,7 +366,8 @@ def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dic
         label = " (YPP threshold!)" if target_wh == 4000 else ""
         g = create_goal("watch_hours", target_wh,
                         title=f"Reach {target_wh:,.0f} Watch Hours{label}",
-                        notes=f"Currently at {watch_h:.1f}h. Agent-generated.")
+                        notes=f"Currently at {watch_h:.1f}h. Agent-generated.",
+                        channel_id=channel_id)
         created.append(g)
         analysis.append(f"🎯 Created watch hours goal: {watch_h:.0f}h → {target_wh:.0f}h.")
     else:
@@ -346,7 +378,8 @@ def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dic
         target_v = _next_views_milestone(total_views)
         g = create_goal("view_count", target_v,
                         title=f"Reach {target_v:,} Total Views",
-                        notes=f"Currently at {total_views:,} views. Agent-generated.")
+                        notes=f"Currently at {total_views:,} views. Agent-generated.",
+                        channel_id=channel_id)
         created.append(g)
         analysis.append(f"🎯 Created total views goal: {total_views:,} → {target_v:,}.")
     else:
@@ -357,7 +390,8 @@ def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dic
         target_u = _next_upload_milestone(uploads)
         g = create_goal("upload_count", target_u,
                         title=f"Publish {target_u} Videos",
-                        notes=f"Currently at {uploads} videos published. Agent-generated.")
+                        notes=f"Currently at {uploads} videos published. Agent-generated.",
+                        channel_id=channel_id)
         created.append(g)
         analysis.append(f"🎯 Created upload count goal: {uploads} → {target_u} videos.")
     else:
@@ -368,7 +402,8 @@ def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dic
         target_mo = _smart_monthly_upload_target(mo_uploads)
         g = create_goal("monthly_uploads", target_mo,
                         title=f"Upload {target_mo} Videos This Month",
-                        notes=f"Last month: {mo_uploads} uploads. Agent-generated.")
+                        notes=f"Last month: {mo_uploads} uploads. Agent-generated.",
+                        channel_id=channel_id)
         created.append(g)
         analysis.append(f"🎯 Created monthly cadence goal: target {target_mo} uploads/month.")
     else:
@@ -379,7 +414,8 @@ def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dic
         target_mv = max(mo_views * 2, 1000)
         g = create_goal("monthly_views", target_mv,
                         title=f"Double Monthly Views to {target_mv:,}",
-                        notes=f"Current monthly views: {mo_views:,}. Agent-generated.")
+                        notes=f"Current monthly views: {mo_views:,}. Agent-generated.",
+                        channel_id=channel_id)
         created.append(g)
         analysis.append(f"🎯 Created monthly views goal: {mo_views:,} → {target_mv:,}.")
 
@@ -387,16 +423,18 @@ def analyze_and_generate_goals(stats: dict, insights: dict | None = None) -> dic
     if "ypp" not in active and ypp_pct < 100:
         g = create_goal("ypp", 100,
                         title="Complete YouTube Partner Program Requirements",
-                        notes=f"Currently {ypp_pct:.0f}% complete. Agent-generated.")
+                        notes=f"Currently {ypp_pct:.0f}% complete. Agent-generated.",
+                        channel_id=channel_id)
         created.append(g)
         analysis.append(f"🎯 Created YPP goal ({ypp_pct:.0f}% complete).")
     elif "ypp" not in active and ypp_pct >= 100:
         skipped.append({"type": "ypp", "reason": "YPP requirements already met"})
 
-    logger.info(f"Agent analysis: created {len(created)} goals, skipped {len(skipped)}")
+    logger.info(f"Agent analysis ({channel_id or 'main'}): created {len(created)} goals, skipped {len(skipped)}")
     return {
         "created":  created,
         "skipped":  skipped,
         "analysis": " ".join(analysis),
         "analysis_lines": analysis,
+        "channel_id": _normalize_channel_id(channel_id),
     }

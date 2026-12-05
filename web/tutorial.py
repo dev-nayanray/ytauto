@@ -1,15 +1,18 @@
 """Tutorial Studio routes: run/stop, live status, settings, videos, approve/upload, manual upload kit."""
 import asyncio
+import io
 import json
 import os
+import re
 import sys
+import time
 from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from jsonio import atomic_write_json, read_json
 from web import core as _core
@@ -17,6 +20,8 @@ from web import core as _core
 router = APIRouter()
 _proc: dict[str, Any] = {"running": False, "log": deque(maxlen=300)}
 _uploading: set[str] = set()
+_el_check: dict[str, tuple[float, bool, str]] = {}          # ElevenLabs key check, by key fingerprint
+_previews: dict[tuple, bytes] = {}                           # character preview pictures
 
 
 def _s():
@@ -62,8 +67,41 @@ def _videos(limit: int = 60) -> list[dict]:
             "thumbnail": f"/output_tutorial/{d.name}/thumbnail.jpg" if (d / "thumbnail.jpg").exists() else None,
             "video_url": f"/output_tutorial/{d.name}/video.mp4" if (d / "video.mp4").exists() else None,
             "outline": [{"kind": sg["kind"], "heading": sg.get("heading")} for sg in lesson.get("segments", [])],
+            # videos made before the role-play style have no field: they are classic narration
+            "video_style": man.get("video_style") or lesson.get("video_style") or "slides",
+            "characters": man.get("characters") or {},
         })
     return out
+
+
+def _elevenlabs_state() -> dict:
+    """Is the optional ElevenLabs voice provider usable? The check calls ElevenLabs, so it is repeated
+    at most every 10 minutes (never without a key)."""
+    import hashlib
+    from tutorial import voice as tts
+    key = tts.elevenlabs_key()
+    if not key:
+        return {"key": False, "ready": False, "reason": "ELEVENLABS_API_KEY is not set — the free Microsoft voices are used"}
+    fp = hashlib.sha256(key.encode()).hexdigest()[:16]
+    hit = _el_check.get(fp)
+    if hit is None or time.time() - hit[0] > 600:
+        ready, reason = tts.elevenlabs_ready()
+        hit = _el_check[fp] = (time.time(), ready, reason)
+    return {"key": True, "ready": hit[1], "reason": hit[2]}
+
+
+def _character_preview(key: tuple) -> bytes:
+    """Both characters as one PNG (Mentor talking, Learner listening), built once per name/colour/language."""
+    if key not in _previews:
+        from tutorial import characters, slides
+        lang, accent, mentor, learner = key
+        stage = characters.RolePlayStage(slides.Theme(1280, 720, lang, accent, ""), mentor, learner)
+        buf = io.BytesIO()
+        stage.preview("explaining", "curious").save(buf, "PNG", optimize=True)
+        if len(_previews) >= 16:
+            _previews.pop(next(iter(_previews)))
+        _previews[key] = buf.getvalue()
+    return _previews[key]
 
 
 @router.get("/api/tutorial/status")
@@ -79,11 +117,30 @@ async def tutorial_status() -> JSONResponse:
         "channel": channels.channel_title("main"), "channel_connected": channels.is_connected("main"),
         "claude": {"ok": ok, "reason": why, "model": s.claude_model},
         "pexels": bool(os.environ.get("PEXELS_API_KEY")),
+        "elevenlabs": _elevenlabs_state(),
         "current_run": read_json(s.out_root / "_current_run.json", default=None),
         "running": _proc["running"] or bool(runcontrol.lock_holder(runcontrol.TUTORIAL_LOCK_FILE)),
         "log_tail": list(_proc["log"])[-150:],
         "videos": await asyncio.to_thread(_videos),
     })
+
+
+@router.get("/api/tutorial/characters/preview.png")
+async def tutorial_characters_preview(request: Request) -> Response:
+    """The two characters with the given (or saved) names, so the dashboard can show them before a video is made."""
+    q = request.query_params
+    from tutorial import settings as ts
+    s = _s()
+    lang = q.get("lang") if q.get("lang") in ("en", "bn") else s.language
+    accent = q.get("accent", "") if re.fullmatch(r"#[0-9a-fA-F]{6}", q.get("accent") or "") else s.accent_color
+    names = [ts.safe_name(q.get(role) or getattr(s, f"{role}_name")) or getattr(s, f"{role}_name")
+             for role in ("mentor", "learner")]
+    key = (lang, accent.lower(), *names)
+    try:
+        png = await asyncio.to_thread(_character_preview, key)
+    except Exception as exc:
+        return JSONResponse({"error": f"preview failed: {type(exc).__name__}"}, status_code=500)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/tutorial/settings")
