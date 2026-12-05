@@ -1,10 +1,13 @@
 """Real-footage visuals, resolution presets and the new thumbnail style."""
+import io
+import json
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from meditation import footage, settings as ms
+from meditation.themes import THEMES
 
 
 def test_resolution_presets_set_frame_size_and_quality():
@@ -191,3 +194,160 @@ def test_too_dark_detects_black_previews(monkeypatch):
     assert footage.too_dark("u", Sess(png((4, 4, 6))))
     assert not footage.too_dark("u", Sess(png((90, 80, 70))))
     assert not footage.too_dark(None)
+
+
+# ── clip count, strict no-reuse and the quality screen ──────────────────────────
+
+THEME = THEMES["ocean_waves"]
+PLAN3 = {"scenes": [{"scene": "a", "seconds": 60}, {"scene": "b", "seconds": 90}, {"scene": "c", "seconds": 30}]}
+
+
+def _fake_footage(monkeypatch, tmp_path, search, download=None):
+    """collect_footage without network or FFmpeg: *search* is the stand-in for footage.search."""
+    monkeypatch.setattr(footage, "USED_FILE", tmp_path / "used.json")
+    monkeypatch.setattr(footage, "api_key", lambda: "k")
+    monkeypatch.setattr(footage, "search", search)
+    monkeypatch.setattr(footage, "download", download or (lambda url, dest, sess=None: dest))
+    monkeypatch.setattr(footage, "prepare_loop", lambda raw, loop, s: 30.0)
+    monkeypatch.setattr(footage, "still", lambda clip, dest, at: dest)
+
+
+def test_search_asks_for_the_requested_page_and_prefers_long_clips():
+    seen = {}
+
+    class R:
+        ok, status_code = True, 200
+
+        def json(self):
+            return {"videos": []}
+
+    class Sess:
+        def get(self, url, headers=None, timeout=0, params=None):
+            seen.update(params)
+            return R()
+
+    footage.search("calm lake", 1920, 1080, "key", Sess(), page=2)
+    assert seen["page"] == 2 and seen["per_page"] >= 40
+
+
+def test_clips_wanted_follows_the_setting_and_shots_keep_the_scene_order():
+    s = ms.MeditationSettings()
+    assert footage.clips_wanted(PLAN3, s) == 20                       # default setting, never fewer than 3 scenes
+    s.scenic_clips_count = 9
+    assert footage.clips_wanted(PLAN3, s) == 9
+    s.scenic_clips_count = 0                                          # not a valid setting: the scenes as planned
+    assert footage.clips_wanted(PLAN3, s) == 3
+    assert footage._shots(PLAN3["scenes"], 8) == [                  # scene by scene; the first two get a third shot
+        (0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]
+
+
+def test_collect_footage_uses_exactly_the_configured_number_of_clips(monkeypatch, tmp_path):
+    calls = []
+
+    def search(q, w, h, key, sess=None):
+        first = 100 * (len(calls) + 1)
+        calls.append(q)
+        return [{"id": first + j, "link": f"l{first + j}", "width": w, "height": h, "duration": 30,
+                 "credit": f"c{first + j}"} for j in range(6)]
+
+    _fake_footage(monkeypatch, tmp_path, search)
+    s = ms.MeditationSettings()
+    s.scenic_clips_count = 9
+    got = footage.collect_footage(PLAN3, THEME, tmp_path / "w", s, seed="x")
+    ids = [int(c[1:]) for c in got.credits]
+    assert len(ids) == len(set(ids)) == 9                             # exactly 9 different clips
+    assert sum(seconds for _, seconds in got.clips) == pytest.approx(180.0)
+    per_scene = [sum(seconds for _, seconds in got.clips[0:3]),          # scene by scene, in plan order
+                 sum(seconds for _, seconds in got.clips[3:6]),
+                 sum(seconds for _, seconds in got.clips[6:9])]
+    assert per_scene == pytest.approx([60.0, 90.0, 30.0])              # every scene keeps its planned time
+    assert set(footage.load_used()["ids"]) == set(ids)
+
+
+def test_a_stock_clip_from_an_earlier_video_is_never_reused(monkeypatch, tmp_path):
+    _fake_footage(monkeypatch, tmp_path, lambda q, w, h, key, sess=None: [
+        {"id": i, "link": f"l{i}", "width": w, "height": h, "duration": 30, "credit": f"c{i}"} for i in (1, 2)])
+    footage.remember_used([1, 2], ["old query"])
+    with pytest.raises(footage.FootageUnavailable):                   # no fallback to the old clips
+        footage.collect_footage(PLAN3, THEME, tmp_path / "w", ms.MeditationSettings(), seed="x")
+
+
+def test_a_clip_that_is_dark_after_download_is_replaced_and_not_blacklisted(monkeypatch, tmp_path):
+    asked = []
+
+    def search(q, w, h, key, sess=None):
+        return [{"id": 100 + j, "link": f"l{100 + j}", "width": w, "height": h, "duration": 30,
+                 "credit": f"c{100 + j}"} for j in range(6)]
+
+    def download(url, dest, sess=None):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(b"x")
+        return dest
+
+    def clip_problem(path, mood):
+        asked.append(path.name)
+        return "too dark (brightness 5, at least 24)" if len(asked) == 1 else ""
+
+    _fake_footage(monkeypatch, tmp_path, search, download)
+    monkeypatch.setattr(footage, "clip_problem", clip_problem)
+    monkeypatch.setattr(footage, "clip_is_calm", lambda path: True)
+    s = ms.MeditationSettings()
+    s.scenic_clips_count = 4
+    got = footage.collect_footage({"scenes": [{"scene": "a", "seconds": 60}]}, THEME, tmp_path / "w", s, seed="x")
+    ids = {int(c[1:]) for c in got.credits}
+    assert len(got.clips) == 4 and len(asked) == 5                     # the dark clip was replaced by a new one
+    assert sum(seconds for _, seconds in got.clips) == pytest.approx(60.0)
+    rejected_id = int(asked[0].split("_raw_")[1].split(".")[0])
+    assert rejected_id not in ids
+    cache = json.loads((tmp_path / "w" / "footage" / "choices.json").read_text(encoding="utf-8"))
+    assert str(rejected_id) in cache["_rejected"]
+    assert footage.load_used()["rejected"] == []                       # darkness is judged per video
+    assert set(footage.load_used()["ids"]) == ids
+
+
+def test_unusable_clips_are_remembered_for_every_video(monkeypatch, tmp_path):
+    monkeypatch.setattr(footage, "USED_FILE", tmp_path / "used.json")
+    footage.remember_used([3], ["q"], rejected=[9, 9, 8])
+    footage.remember_used([4], ["r"], rejected=[7])
+    used = footage.load_used()
+    assert used["ids"] == [3, 4] and used["rejected"] == [9, 8, 7]
+
+
+def test_picture_rules_reject_dark_murky_and_daytime_frames():
+    import io
+    from PIL import ImageDraw
+
+    def png_bytes(img):
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return buf.getvalue()
+
+    def sky(top, bottom, moon=None):
+        """A vertical gradient (the sky) with an optional moon."""
+        img = Image.new("RGB", (320, 180))
+        px = img.load()
+        for y in range(180):
+            for x in range(320):
+                px[x, y] = tuple(round(a + (b - a) * y / 179) for a, b in zip(top, bottom))
+        if moon:
+            ImageDraw.Draw(img).ellipse((200, 30, 260, 90), fill=moon)
+        return img
+
+    night = lambda img: footage.inspect_preview_bytes(png_bytes(img), mood="night")
+    assert "too dark" in night(sky((10, 12, 18), (16, 16, 22)))[2]            # nearly black night clip
+    assert "too bright" in night(sky((130, 130, 134), (100, 98, 96)))[2]     # as bright as daytime
+    ok, score, reason = night(sky((48, 70, 125), (14, 20, 40), moon=(235, 232, 220)))
+    assert ok, reason                                                        # a moonlit blue night picture
+    ok, _, reason = footage.inspect_preview_bytes(png_bytes(Image.new("RGB", (320, 180), (150, 160, 175))),
+                                                  mood="warm_indoor")
+    assert not ok and "cold bright outdoor" in reason
+    assert "too dark" in footage.inspect_preview_bytes(png_bytes(Image.new("RGB", (320, 180), (40, 40, 40))),
+                                                       mood="day")[2]
+
+
+def test_colour_grades_never_darken_a_clip():
+    for name, chain in footage.COLOR_GRADES.items():
+        assert "brightness=-" not in chain, name
+        divisor = float(chain.rsplit("PI/", 1)[1])
+        assert divisor >= 6.0, (name, "vignette too strong")
+    assert "vignette=PI/6.5" in footage.grade_filter("night_indigo")

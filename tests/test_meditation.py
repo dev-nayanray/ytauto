@@ -233,7 +233,8 @@ def test_upload_uses_own_token_category_and_daily_cap(s, fake_gapi, monkeypatch)
                             d1, s, preferred=pref)
     assert vid == "VIDmed1" and used_tokens == [s.token_path]
     assert used_scopes == [upload.MEDITATION_SCOPES]          # YouTube-only: never Drive/Analytics
-    assert bodies[0]["snippet"]["categoryId"] == "10" and bodies[0]["snippet"]["defaultAudioLanguage"] == "zxx"
+    # An instrumental track sends no audio language: YouTube rejects the "zxx" it serves itself.
+    assert bodies[0]["snippet"]["categoryId"] == "10" and "defaultAudioLanguage" not in bodies[0]["snippet"]
     # Sentinel makes it idempotent
     assert upload_meditation(d1 / "video.mp4", d1 / "thumbnail.jpg", {}, d1, s) == "VIDmed1"
 
@@ -243,6 +244,58 @@ def test_upload_uses_own_token_category_and_daily_cap(s, fake_gapi, monkeypatch)
     day1 = datetime.fromisoformat((d1 / "publish_at.txt").read_text()).date()
     day2 = datetime.fromisoformat((d2 / "publish_at.txt").read_text()).date()
     assert day2 > day1                                    # 1/day cap on the meditation channel's own slots
+
+
+def test_upload_retries_with_plain_metadata_when_youtube_rejects_fields(s, fake_gapi, monkeypatch):
+    """YouTube refuses values it cannot store (INVALID_REQUEST_METADATA): retry with the text fields only."""
+    import upload
+    from meditation.publish import upload_meditation
+    Path(s.token_file).write_text("{}")
+    bodies, bodies_seen_by_uploader = [], []
+    yt = mock.MagicMock()
+
+    class Rejected(Exception):
+        pass
+
+    def execute(req):
+        if not bodies_seen_by_uploader:       # the first attempt is refused at once, before any byte is sent
+            bodies_seen_by_uploader.append(req)
+            raise Rejected('HttpError 400 returned "Request contains an invalid argument." '
+                           "[{'domain': 'youtube.api.v3.VideoInsertResponse.Error', "
+                           "'reason': 'INVALID_REQUEST_METADATA'}]")
+        return "VIDok"
+
+    monkeypatch.setattr(upload, "get_youtube_service", lambda token_file=None, scopes=None: yt)
+    monkeypatch.setattr(upload, "_execute_resumable", execute)
+    monkeypatch.setattr(upload, "_set_thumbnail", lambda *a: None)
+    yt.videos().insert.side_effect = lambda **kw: bodies.append(kw["body"]) or mock.MagicMock()
+    d = _video_dir(s, "med_retry")
+    s.quran_channel_guard = False                       # the test channel is a general meditation channel
+    meta = {"title": "Surah Al-Mulk", "description": "x", "format_style": "quran_recitation"}
+    vid = upload_meditation(d / "video.mp4", d / "thumbnail.jpg", meta, d, s)
+    assert vid == "VIDok" and len(bodies) == 2
+    assert bodies[0]["snippet"]["defaultAudioLanguage"] == "ar" and bodies[0]["snippet"]["categoryId"] == "22"
+    assert set(bodies[1]["snippet"]) == {"title", "description", "tags", "categoryId"}
+    assert bodies[1]["status"] == bodies[0]["status"] and (d / "uploaded.txt").read_text() == "VIDok"
+
+
+def test_upload_does_not_retry_on_other_errors(s, fake_gapi, monkeypatch):
+    import upload
+    from meditation.publish import upload_meditation
+    Path(s.token_file).write_text("{}")
+    yt = mock.MagicMock()
+    bodies = []
+
+    def execute(req):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(upload, "get_youtube_service", lambda token_file=None, scopes=None: yt)
+    monkeypatch.setattr(upload, "_execute_resumable", execute)
+    yt.videos().insert.side_effect = lambda **kw: bodies.append(kw["body"]) or mock.MagicMock()
+    d = _video_dir(s, "med_other")
+    with pytest.raises(RuntimeError):
+        upload_meditation(d / "video.mp4", d / "thumbnail.jpg", {"title": "Rain", "description": "x"}, d, s)
+    assert len(bodies) == 1 and not (d / "publish_at.txt").exists() and not (d / "uploaded.txt").exists()
 
 
 def test_held_video_is_not_uploaded_until_approved(s, fake_gapi, monkeypatch):
