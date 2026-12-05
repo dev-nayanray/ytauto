@@ -50,7 +50,7 @@ def test_seo_limits():
     bad = {"title": "X" * 120, "description": "short", "tags": ["t" * 60] * 10, "hashtags": ["#a"] * 20}
     score, issues = auditor.check_seo({}, bad)
     texts = " ".join(i["issue"] for i in issues)
-    assert "over 100" in texts and "500" in texts and "15" in texts and "thin" in texts
+    assert "over 100" in texts and "limit 500" in texts and "15" in texts and "thin" in texts
     assert score < 40
     assert auditor.check_seo({}, {})[0] == 0
 

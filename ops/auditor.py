@@ -85,14 +85,16 @@ def check_seo(item: dict, seo: dict) -> tuple[float, list[dict]]:
         score -= 20
         issues.append(_issue("seo", "high", "Description is over YouTube's 5,000-char limit"))
     tags = [str(t) for t in (seo.get("tags") or [])]
-    tag_chars = sum(len(t) for t in tags) + max(0, len(tags) - 1)
+    # YouTube counts quotes around multi-word tags plus commas (same rule as upload.sanitize_metadata).
+    tag_chars = sum(len(t) + (2 if " " in t else 0) for t in tags) + max(0, len(tags) - 1)
     if not tags:
         score -= 10
         issues.append(_issue("seo", "low", "No tags"))
     elif tag_chars > 500:
-        score -= 15
-        issues.append(_issue("seo", "medium", f"Tags total {tag_chars} chars — YouTube's limit is 500",
-                             "Drop the weakest tags"))
+        score -= 5
+        issues.append(_issue("seo", "low", f"Tags total {tag_chars} chars (limit 500) — the uploader drops "
+                                           "the tags past the limit, so the last ones are never used",
+                             "Put the most important tags first"))
     hashtags = seo.get("hashtags") or []
     if len(hashtags) > 15:
         score -= 15
