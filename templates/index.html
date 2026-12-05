@@ -5350,7 +5350,7 @@
             <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Max minutes (up to 720)<input type="number" max="720" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Scenes per video<input type="number" min="1" max="40" x-model.number="medSet.scenes_per_video" class="input-field w-full mt-1"></label>
-            <label style="color:var(--text-3);">Scenic Film clips (4–40)<input type="number" min="4" max="40" x-model.number="medSet.scenic_clips_count" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);" title="How many different real clips one video uses. A stock clip is never used in two videos. More clips = more variety; fewer = each scene stays longer.">Different clips per video (4–40)<input type="number" min="4" max="40" x-model.number="medSet.scenic_clips_count" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Thumbnail template
               <select x-model="medSet.thumbnail_style" class="input-field w-full mt-1">
                 <option value="auto">Auto (per niche)</option><option value="cozy_ambience">Cozy Ambience (Ambient Renders)</option>

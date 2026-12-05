@@ -53,7 +53,7 @@ class MeditationSettings:
     visual_mode: str = "footage"
     resolution: str = "1080p"            # 720p | 1080p | 1440p (2K) | 2160p (4K)
     scenes_per_video: int = 4
-    scenic_clips_count: int = 20         # unique clips for scenic_film mode (12-40)
+    scenic_clips_count: int = 20         # different real clips per video (4-40); a stock clip is never reused
     vision_verify: bool = True           # verify footage previews with Claude Vision + mood heuristics
     color_grade: bool = True             # apply unified cinematic color grading per theme
     sleep_dim_minutes: int = 0           # 0 = off; gradually dim screen over first N minutes

@@ -93,22 +93,36 @@ def upload_meditation(video: Path, thumbnail: Path, meta: dict, out_dir: Path, s
             raise up.PublishBlocked(f"meditation daily cap reached ({s.uploads_per_day}/day)")
         pa_file.write_text(slot.isoformat(), encoding="utf-8")
 
+    def upload(body: dict) -> str:
+        from googleapiclient.http import MediaFileUpload
+        media = MediaFileUpload(str(video), mimetype="video/mp4", resumable=True, chunksize=16 * 1024 * 1024)
+        return up._execute_resumable(yt.videos().insert(part="snippet,status", body=body, media_body=media))
+
     try:
         yt = up.get_youtube_service(token_file=s.token_path, scopes=up.MEDITATION_SCOPES)
         title, description, tags = up.sanitize_metadata(
             meta["title"], meta["description"], meta.get("tags", []))
         is_quran = meta.get("format_style") == "quran_recitation"
-        body = {
-            "snippet": {"title": title, "description": description, "tags": tags,
-                        "categoryId": "22" if is_quran else s.category_id,
-                        "defaultLanguage": "en",
-                        "defaultAudioLanguage": "ar" if is_quran else "zxx"},
-            "status": up._build_status(slot, privacy=s.privacy),
-        }
-        from googleapiclient.http import MediaFileUpload
-        media = MediaFileUpload(str(video), mimetype="video/mp4", resumable=True, chunksize=16 * 1024 * 1024)
+        snippet = {"title": title, "description": description, "tags": tags,
+                   "categoryId": "22" if is_quran else s.category_id,
+                   "defaultLanguage": "ar" if is_quran else "en"}
+        if is_quran:
+            snippet["defaultAudioLanguage"] = "ar"
+        # An instrumental track sends no audio language on purpose. YouTube answers "zxx" (no
+        # linguistic content) when you read a video, but rejects it as input — sending it made
+        # every meditation upload fail with INVALID_REQUEST_METADATA.
+        body = {"snippet": snippet, "status": up._build_status(slot, privacy=s.privacy)}
         logger.info(f"Meditation upload: '{title}' ({video.stat().st_size / 1e9:.2f} GB)…")
-        video_id = up._execute_resumable(yt.videos().insert(part="snippet,status", body=body, media_body=media))
+        try:
+            video_id = upload(body)
+        except Exception as exc:          # the client library's own error type is not needed here
+            if "INVALID_REQUEST_METADATA" not in str(exc):
+                raise
+            logger.warning("YouTube rejected some of the video's metadata — retrying with title, "
+                           "description and tags only")
+            video_id = upload({"snippet": {"title": title, "description": description, "tags": tags,
+                                           "categoryId": snippet["categoryId"]},
+                               "status": body["status"]})
     except BaseException:
         pa_file.unlink(missing_ok=True)
         raise

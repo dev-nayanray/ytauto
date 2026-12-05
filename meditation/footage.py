@@ -8,11 +8,15 @@ Sources (combined automatically):
 
 Quality gates before a clip enters a video:
   - URL/tag filter (no people, traffic, logos, text)
-  - Local frame inspection (rejects pitch-black clips AND bright daytime clips on night themes)
+  - Local frame inspection: brightness floor per mood, grain in the shadows, detail, flat frames,
+    bright daytime clips on night themes
   - Claude Vision preview verification (when vision_verify=True and ANTHROPIC_API_KEY is set):
-    explicitly rejects signs, billboards, QR codes, people, vehicles, watermarks, or off-mood shots
-  - Unified cinematic color grading per theme (applied in-line with seamless looping)
-  - Clip deduplication across videos via data/meditation_footage_used.json
+    rejects signs, billboards, QR codes, people, vehicles, watermarks, off-mood, dull, grainy, hazy
+    or urban shots; a clip must score VISION_MIN_SCORE or better
+  - The downloaded clip itself is checked again (dark, grainy, without detail, shaky, fast cuts)
+  - Unified cinematic color grading per theme (applied in-line with seamless looping); the graded
+    loop must still pass the brightness floor
+  - A stock clip (Pexels/Pixabay) is used by one video only: data/meditation_footage_used.json
 """
 from __future__ import annotations
 
@@ -25,6 +29,10 @@ import random
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 logger = logging.getLogger(__name__)
 
@@ -52,50 +60,52 @@ _BAD_WORDS = (
 
 # Unified cinematic FFmpeg color grading filters per theme profile.
 COLOR_GRADES: dict[str, str] = {
+    # Only contrast, a touch of colour and a soft vignette. No grade darkens the picture: a night clip
+    # that passed the checks is already as dark as it should be.
     "cozy_warm": (
-        "eq=contrast=1.08:brightness=-0.04:saturation=1.10:gamma=0.95,"
-        "colorbalance=rs=0.05:gs=0.01:bs=-0.05:rm=0.04:bm=-0.04,"
-        "vignette=PI/5"
+        "eq=contrast=1.04:saturation=1.10,"
+        "colorbalance=rs=0.04:gs=0.01:bs=-0.04:rm=0.03:bm=-0.03,"
+        "vignette=PI/7"
     ),
     "rain_moody": (
-        "eq=contrast=1.10:brightness=-0.08:saturation=0.88:gamma=0.90,"
-        "colorbalance=rs=-0.04:gs=0.01:bs=0.06:rm=-0.02:bm=0.05,"
-        "vignette=PI/4.5"
-    ),
-    "storm_blue": (
-        "eq=contrast=1.14:brightness=-0.10:saturation=0.82:gamma=0.88,"
-        "colorbalance=rs=-0.06:gs=-0.01:bs=0.08:rm=-0.04:bm=0.06,"
-        "vignette=PI/4.2"
-    ),
-    "night_indigo": (
-        "eq=contrast=1.12:brightness=-0.07:saturation=0.95:gamma=0.92,"
-        "colorbalance=rs=-0.04:gs=-0.01:bs=0.07:rm=-0.02:bm=0.05,"
-        "vignette=PI/4.5"
-    ),
-    "twilight_teal": (
-        "eq=contrast=1.07:brightness=-0.03:saturation=1.08:gamma=0.96,"
-        "colorbalance=rs=-0.03:gs=0.02:bs=0.05:rh=0.03:bh=-0.02,"
-        "vignette=PI/5.5"
-    ),
-    "cinematic_nature": (
-        "eq=contrast=1.06:brightness=-0.01:saturation=1.12:gamma=0.98,"
-        "colorbalance=rs=-0.01:gs=0.01:bs=0.02:rh=0.02:gh=0.01,"
+        "eq=contrast=1.06:saturation=0.96:gamma=1.02,"
+        "colorbalance=rs=-0.03:bs=0.05:rm=-0.02:bm=0.04,"
         "vignette=PI/6.5"
     ),
+    "storm_blue": (
+        "eq=contrast=1.08:saturation=0.92:gamma=1.02,"
+        "colorbalance=rs=-0.05:bs=0.07:rm=-0.03:bm=0.05,"
+        "vignette=PI/6"
+    ),
+    "night_indigo": (
+        "eq=contrast=1.06:saturation=0.98:gamma=1.04,"
+        "colorbalance=rs=-0.03:bs=0.06:rm=-0.02:bm=0.05,"
+        "vignette=PI/6.5"
+    ),
+    "twilight_teal": (
+        "eq=contrast=1.05:saturation=1.10,"
+        "colorbalance=rs=-0.02:gs=0.02:bs=0.04:rh=0.02:bh=-0.02,"
+        "vignette=PI/7"
+    ),
+    "cinematic_nature": (
+        "eq=contrast=1.05:saturation=1.14,"
+        "colorbalance=rs=-0.01:gs=0.01:bs=0.02:rh=0.02:gh=0.01,"
+        "vignette=PI/8"
+    ),
     "forest_emerald": (
-        "eq=contrast=1.07:brightness=-0.03:saturation=1.06:gamma=0.96,"
-        "colorbalance=rs=-0.03:gs=0.04:bs=0.01:rm=-0.02:gm=0.03,"
-        "vignette=PI/5.5"
+        "eq=contrast=1.05:saturation=1.10,"
+        "colorbalance=rs=-0.02:gs=0.03:bs=0.01:rm=-0.02:gm=0.02,"
+        "vignette=PI/7"
     ),
     "golden_hour": (
-        "eq=contrast=1.06:brightness=-0.02:saturation=1.10:gamma=0.97,"
-        "colorbalance=rs=0.04:gs=0.02:bs=-0.04:rh=0.05:gh=0.02:bh=-0.03,"
-        "vignette=PI/5.5"
+        "eq=contrast=1.05:saturation=1.10,"
+        "colorbalance=rs=0.03:gs=0.02:bs=-0.03:rh=0.04:gh=0.02:bh=-0.02,"
+        "vignette=PI/7"
     ),
     "sacred_night": (
-        "eq=contrast=1.10:brightness=-0.08:saturation=0.92:gamma=0.90,"
-        "colorbalance=rs=0.01:gs=0.01:bs=0.05:rh=0.04:gh=0.02:bh=-0.02,"
-        "vignette=PI/4.5"
+        "eq=contrast=1.06:saturation=0.96:gamma=1.03,"
+        "colorbalance=rs=0.01:bs=0.04:rh=0.03:gh=0.01,"
+        "vignette=PI/6.5"
     ),
 }
 
@@ -177,12 +187,17 @@ def _match(query: str, text: str) -> float:
     return sum(w.rstrip("s") in slug for w in words) / max(1, len(words))
 
 
-def search(query: str, width: int, height: int, key: str, session=None, per_page: int = 20) -> list[dict]:
-    """Candidate Pexels clips for *query*, best first: [{id, link, width, height, duration, credit, page}]."""
+def search(query: str, width: int, height: int, key: str, session=None, per_page: int = 40,
+            page: int = 1) -> list[dict]:
+    """
+    Candidate Pexels clips for *query*, best first:
+    [{id, link, width, height, duration, credit, page}]. *page* 2, 3… bring clips that were not on
+    the earlier pages of the same search.
+    """
     import requests
     http = session or requests
     r = http.get(SEARCH_URL, headers={"Authorization": key}, timeout=20,
-                 params={"query": query, "orientation": "landscape", "per_page": per_page,
+                 params={"query": query, "orientation": "landscape", "per_page": per_page, "page": page,
                          "size": "large" if height >= 2160 else "medium"})
     if r.status_code in (401, 403):
         raise FootageUnavailable("Pexels rejected PEXELS_API_KEY")
@@ -203,12 +218,13 @@ def search(query: str, width: int, height: int, key: str, session=None, per_page
                     "duration": dur, "page": v.get("url"), "image": v.get("image"),
                     "credit": f"Video by {user} on Pexels: {v.get('url')}",
                     "_score": (f["height"] >= height) * 100 + _match(query, v.get("url") or "") * 25
-                              + min(dur, 60) - max(0.0, dur - 90) * 0.2})
+                              + min(dur, 90) - max(0.0, dur - 120) * 0.2})
     out.sort(key=lambda c: -c["_score"])
     return out
 
 
-def search_pixabay(query: str, width: int, height: int, key: str, session=None, per_page: int = 20) -> list[dict]:
+def search_pixabay(query: str, width: int, height: int, key: str, session=None, per_page: int = 40,
+                    page: int = 1) -> list[dict]:
     """Candidate Pixabay video clips for *query*, best first."""
     if not key:
         return []
@@ -217,7 +233,7 @@ def search_pixabay(query: str, width: int, height: int, key: str, session=None, 
     try:
         r = http.get(PIXABAY_VIDEO_URL, timeout=20,
                      params={"key": key, "q": query, "video_type": "film", "per_page": per_page,
-                             "safesearch": "true"})
+                             "page": page, "safesearch": "true"})
     except Exception as exc:
         logger.warning(f"Pixabay search '{query}' error: {type(exc).__name__}")
         return []
@@ -249,7 +265,7 @@ def search_pixabay(query: str, width: int, height: int, key: str, session=None, 
                     "duration": dur, "page": page, "image": thumb,
                     "credit": f"Video by {user} on Pixabay: {page}",
                     "_score": (chosen["height"] >= height) * 100 + _match(query, tags) * 25
-                              + min(dur, 60) - max(0.0, dur - 90) * 0.2})
+                              + min(dur, 90) - max(0.0, dur - 120) * 0.2})
     out.sort(key=lambda c: -c["_score"])
     return out
 
@@ -304,35 +320,87 @@ def too_dark(image_url: str | None, session=None, min_mean: float = 14.0) -> boo
         return False
 
 
+MOOD_FLOOR = {"night": 24.0, "warm_indoor": 28.0, "dusk": 32.0, "mystical": 32.0}   # darkest usable picture
+MOOD_CEILING = {"night": 95.0}                 # brighter than this, a "night" clip is really daytime
+MOOD_TARGET = {"night": 58.0, "warm_indoor": 72.0, "dusk": 88.0, "mystical": 75.0}
+
+
+def mood_floor(mood: str) -> float:
+    """Lowest mean brightness (0..255) a picture of this mood may have."""
+    return MOOD_FLOOR.get(mood, 44.0)
+
+
+def frame_metrics(img: "Image.Image", width: int = 640) -> dict:
+    """
+    Brightness, contrast, detail, grain in the shadows and colour of one picture.
+    Measured on a copy resized to *width* pixels, so previews and full-size frames give
+    comparable numbers.
+    """
+    import numpy as np
+    from PIL import Image, ImageFilter
+    w = max(160, int(width))
+    small = img.convert("RGB").resize((w, max(1, round(img.height * w / img.width))), Image.LANCZOS)
+    gray = small.convert("L")
+    g = np.asarray(gray, dtype=np.float32)
+    edges = np.asarray(gray.filter(ImageFilter.FIND_EDGES), dtype=np.float32)
+    dark = g < 62
+    r, gr, b = (np.asarray(c, dtype=np.float32) for c in small.split())
+    rg, yb = r - gr, 0.5 * (r + gr) - b
+    return {
+        "mean": float(g.mean()),                      # 0..255
+        "std": float(g.std()),
+        "detail": float(edges.mean()),                # near 0: empty sky or soft picture; over 3: rich texture
+        "grain": float((edges[dark] > 16).mean()) if dark.mean() > 0.02 else 0.0,   # noise in the shadows
+        "colour": float(np.sqrt(rg.std() ** 2 + yb.std() ** 2) + 0.3 * np.hypot(rg.mean(), yb.mean())),
+        "red": float(r.mean()),
+        "blue": float(b.mean()),
+    }
+
+
+def picture_problem(m: dict, mood: str) -> str:
+    """Why a picture is not good enough for the video ('' when it is good enough)."""
+    mean, std = m["mean"], m["std"]
+    # A fire, a lantern or a moon in a dark picture is fine: strong contrast allows a lower mean.
+    floor = mood_floor(mood) - min(6.0, max(0.0, std - 40.0) / 4.0)
+    if mean < floor:
+        return f"too dark (brightness {mean:.0f}, at least {floor:.0f})"
+    if mean > MOOD_CEILING.get(mood, 999.0):
+        return f"too bright/daytime for {mood} mood (brightness {mean:.0f})"
+    if mood == "warm_indoor" and mean > 110.0 and m["blue"] > m["red"] + 5.0:
+        return "cold bright outdoor shot for warm indoor mood"
+    if std < 10.0:
+        return f"flat/empty frame (contrast {std:.1f})"
+    if m["grain"] > 0.30:
+        return f"grainy shadows (grain {m['grain']:.2f})"
+    if m["detail"] < 0.3:
+        return "no detail (soft or empty picture)"
+    return ""
+
+
 def inspect_preview_bytes(raw: bytes, mood: str = "day") -> tuple[bool, float, str]:
     """
     Fast local visual QA on preview image bytes.
     Returns (ok, heuristic_score 0..10, reason).
-    Catches pitch-black frames and harsh bright daytime frames for night/warm-indoor themes.
+    Catches nearly black and grainy frames, harsh bright daytime frames on night/warm-indoor themes
+    and empty or soft pictures.
     """
-    from PIL import Image, ImageStat
+    from PIL import Image
     try:
-        rgb = Image.open(io.BytesIO(raw)).convert("RGB").resize((160, 90))
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
     except Exception:
         return True, 5.0, "unreadable preview"
-    gray = rgb.convert("L")
-    st_g = ImageStat.Stat(gray)
-    mean = st_g.mean[0]
-    std = st_g.stddev[0]
-    r_m, g_m, b_m = ImageStat.Stat(rgb).mean
-    if mean < 14.0:
-        return False, 1.0, f"too dark (mean={mean:.0f})"
-    if mood == "night" and mean > 142.0:
-        return False, 2.0, f"too bright/daytime for night mood (mean={mean:.0f})"
-    if mood == "warm_indoor" and mean > 155.0 and b_m > r_m + 10.0:
-        return False, 2.5, f"cold bright outdoor shot for warm indoor mood (mean={mean:.0f})"
-    if std < 10.0:
-        return False, 3.0, f"flat/empty frame (std={std:.1f})"
-    # Score 5..8.5 based on mood-aligned exposure + healthy tonal contrast
-    target = {"night": 58.0, "warm_indoor": 72.0, "dusk": 88.0, "mystical": 75.0}.get(mood, 110.0)
-    dist = abs(mean - target)
-    score = max(4.0, min(8.5, 8.2 - dist / 35.0 + min(std, 65.0) / 80.0))
+    m = frame_metrics(img)
+    problem = picture_problem(m, mood)
+    if problem:
+        return False, 1.5 if "dark" in problem else 3.0, problem
+    # Score 5..8.5 from how close the exposure is to the mood's ideal, plus healthy tonal contrast
+    target = MOOD_TARGET.get(mood, 110.0)
+    score = max(4.0, min(8.5, 8.2 - abs(m["mean"] - target) / 35.0 + min(m["std"], 65.0) / 80.0))
     return True, round(score, 2), "ok"
+
+
+VISION_MIN_SCORE = 7.0          # a clip must look genuinely good, not merely acceptable
+MAX_VISION_CHECKS_PER_SHOT = 18  # stop looking at new candidates after this many checks for one shot
 
 
 def vision_verify_preview(raw: bytes, query: str, theme_label: str, mood: str,
@@ -386,7 +454,13 @@ def vision_verify_preview(raw: bytes, query: str, theme_label: str, mood: str,
             "2. Prominent people, faces, cars, snowmobiles, or busy city traffic.\n"
             "3. Wrong time of day or mood (e.g. bright harsh daytime when mood is 'night' or 'warm_indoor').\n"
             "4. Subject clearly does not match the query or looks amateur/cluttered.\n"
-            "Score 0-10 for visual beauty and suitability as a 4K cinematic relaxation scene. Answer JSON only."
+            "5. The picture is dull or of poor technical quality: grainy/noisy low-light footage, blurry or\n"
+            "   soft focus, a hazy or smoggy sky, flat grey light, a washed-out or muddy picture.\n"
+            "6. Urban clutter: buildings, roads, tyre tracks, litter, power lines, fences, benches.\n"
+            "7. Almost black with only a few small lights.\n"
+            "Score 0-10 for how beautiful it would look as a 4K cinematic relaxation scene that could also\n"
+            "be the video's thumbnail: 8-10 = breathtaking, clean, rich, professional; 6-7 = pleasant but\n"
+            "ordinary; below 6 = weak. Answer JSON only."
         )
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         # Prefer fast Haiku for vision screening; fall back to configured model if needed.
@@ -406,7 +480,7 @@ def vision_verify_preview(raw: bytes, query: str, theme_label: str, mood: str,
         ans = json.loads(texts[-1])
         hard_fail = bool(ans.get("has_text_or_sign")) or bool(ans.get("has_people_or_vehicles")) or not bool(ans.get("matches_mood"))
         score = max(0.0, min(10.0, float(ans.get("score") or h_score)))
-        passed = bool(ans.get("ok")) and not hard_fail and score >= 5.5
+        passed = bool(ans.get("ok")) and not hard_fail and score >= VISION_MIN_SCORE
         return passed, round(score, 2), str(ans.get("reason") or ("ok" if passed else "rejected by vision"))
     except Exception as exc:
         logger.debug(f"Vision preview check skipped ({type(exc).__name__}: {exc})")
@@ -445,6 +519,37 @@ def download(url: str, dest: Path, session=None) -> Path:
                 fh.write(chunk)
     part.replace(dest)
     return dest
+
+
+def clip_frame(path: Path, at_share: float = 0.4, width: int = 1280) -> "Image.Image | None":
+    """One frame of a video file, shrunk to *width* pixels (None when it cannot be read)."""
+    from PIL import Image
+    from config import FFMPEG_EXE
+    try:
+        dur = probe_duration(path)
+        at = max(0.5, dur * at_share) if dur else 1.0
+        proc = subprocess.run(
+            [FFMPEG_EXE, "-v", "error", "-ss", f"{at:.2f}", "-i", str(path), "-frames:v", "1",
+             "-vf", f"scale={width}:-2", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True, timeout=60,
+        )
+        raw = proc.stdout
+        if len(raw) < width * 2 * 3:
+            return None
+        h = len(raw) // (width * 3)
+        return Image.frombytes("RGB", (width, h), raw[: width * h * 3])
+    except Exception:
+        return None
+
+
+def clip_problem(path: Path, mood: str) -> str:
+    """Why the real clip is not good enough ('' when it is): too dark, grainy or without detail."""
+    if not path.exists():
+        return ""
+    img = clip_frame(path)
+    if img is None:
+        return ""
+    return picture_problem(frame_metrics(img), mood)
 
 
 # ── preparing loops ─────────────────────────────────────────────────────────────
@@ -505,9 +610,15 @@ def loop_filter(length: float, width: int, height: int, fps: int, xfade: float,
             f"[A][B]xfade=transition=fade:duration={xfade:.3f}:offset={length - 2 * xfade:.3f},format=yuv420p[v]")
 
 
-def prepare_loop(raw: Path, dest: Path, s, max_len: float = 60.0, xfade: float = 2.5,
+LOOP_SECONDS = 90.0             # of a clip's length used for its loop: more = less repetition, slower render
+
+
+def prepare_loop(raw: Path, dest: Path, s, max_len: float = LOOP_SECONDS, xfade: float = 2.5,
                  grade: str | None = None) -> float:
-    """Turn a downloaded clip into a seamless loop at the video's size. Returns the loop length (s)."""
+    """
+    Turn a downloaded clip into a seamless loop at the video's size. Returns the loop length (s).
+    Up to *max_len* seconds of the source are used: the longer the loop, the less it repeats.
+    """
     from assemble import _ffmpeg
     length = min(probe_duration(raw), max_len)
     if length < 8:
@@ -539,19 +650,26 @@ USED_FILE = Path(__file__).resolve().parent.parent / "data" / "meditation_footag
 
 
 def load_used() -> dict:
-    """{"ids": [video ids used by earlier videos], "queries": [...]} — newest last."""
+    """{"ids": [clip ids used by earlier videos], "queries": [...], "rejected": [unusable ids]} — newest last."""
     try:
         data = json.loads(USED_FILE.read_text(encoding="utf-8"))
-        return {"ids": list(data.get("ids") or []), "queries": list(data.get("queries") or [])}
+        return {"ids": list(data.get("ids") or []), "queries": list(data.get("queries") or []),
+                "rejected": list(data.get("rejected") or [])}
     except (OSError, ValueError):
-        return {"ids": [], "queries": []}
+        return {"ids": [], "queries": [], "rejected": []}
 
 
-def remember_used(ids: list, queries: list[str], keep: int = 600) -> None:
+def remember_used(ids: list, queries: list[str], keep: int = 600, rejected: list | None = None) -> None:
     from jsonio import atomic_write_json
     data = load_used()
     data["ids"] = (data["ids"] + [i for i in ids if i not in data["ids"]])[-keep:]
     data["queries"] = (data["queries"] + queries)[-60:]
+    old_rejected = list(data.get("rejected") or [])
+    fresh = []
+    for i in rejected or []:
+        if i not in old_rejected and i not in fresh:
+            fresh.append(i)
+    data["rejected"] = (old_rejected + fresh)[-keep:]
     try:
         atomic_write_json(USED_FILE, data)
     except OSError as exc:
@@ -579,23 +697,81 @@ def scene_queries(scene: dict, theme: dict, rng=None) -> list[str]:
 
 
 def _search_all_sources(query: str, width: int, height: int, pexels_key: str, pb_key: str,
-                        vault_dir: Path | None, theme_key: str, session=None) -> list[dict]:
+                        vault_dir: Path | None, theme_key: str, session=None, page: int = 1) -> list[dict]:
     """Combine local vault + Pexels + Pixabay candidates for *query*, sorted by score."""
     cands: list[dict] = []
     if vault_dir:
         cands.extend(search_vault(vault_dir, theme_key, query))
     if pexels_key:
-        cands.extend(search(query, width, height, pexels_key, session))
+        cands.extend(_paged(search, query, width, height, pexels_key, session, page))
     if pb_key:
-        cands.extend(search_pixabay(query, width, height, pb_key, session))
+        cands.extend(_paged(search_pixabay, query, width, height, pb_key, session, page))
     cands.sort(key=lambda c: -float(c.get("_score", 0)))
     return cands
 
 
+def _paged(fn, query: str, width: int, height: int, key: str, session, page: int) -> list[dict]:
+    """Call a search with its page number (a stand-in without a *page* parameter is called without it)."""
+    import inspect
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return fn(query, width, height, key, session)
+    if "page" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(query, width, height, key, session, page=page)
+    return fn(query, width, height, key, session)
+
+
+def clips_wanted(plan: dict, s) -> int:
+    """
+    How many different clips this video needs: the number chosen in the settings
+    ("scenic_clips_count"), but never fewer than the plan's scenes. Without a valid setting
+    (4–40) the plan's scenes are used as they are.
+    """
+    scenes = len(plan.get("scenes") or [])
+    want = int(getattr(s, "scenic_clips_count", 0) or 0)
+    if not 4 <= want <= 40:
+        return max(1, scenes)
+    return max(scenes, want)
+
+
+def _shots(scenes: list[dict], n: int) -> list[tuple[int, int]]:
+    """
+    (scene index, search pass) for every shot of the video. The scenes keep their order and their
+    share of the running time (the chapter list in the video description stays true); a scene that
+    gets several shots is filmed from the later pages of its searches.
+    """
+    if not scenes:
+        return []
+    base, extra = divmod(max(n, len(scenes)), len(scenes))
+    return [(si, k) for si in range(len(scenes)) for k in range(base + (1 if si < extra else 0))]
+
+
+class _Reject(Exception):
+    """A downloaded clip turned out to be unusable. *permanent* clips are remembered as unusable."""
+
+    def __init__(self, reason: str, permanent: bool = False):
+        super().__init__(reason)
+        self.permanent = permanent
+
+
 def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, seed: str = "",
                     theme_key: str = "") -> FootageResult:
-    """Download + loop one verified real clip per scene of *plan*. Raises FootageUnavailable when none fit."""
+    """
+    Download + loop a new verified real clip for every shot of *plan*. Raises FootageUnavailable when
+    none fit.
+
+    - The number of different clips is the one chosen in the settings (see clips_wanted).
+    - A stock clip used by an earlier video is never used again, and no clip appears twice in one
+      video. (A clip from a local footage library may return when that library is the only source.)
+    - A clip must pass a strict beauty check (VISION_MIN_SCORE); a merely acceptable clip is used only
+      when a shot finds nothing better.
+    - Every clip is checked again after it is downloaded (darkness, grain, detail, shaky footage),
+      because a clip's preview can be a brighter frame than the clip itself.
+    - Longer clips get more time on screen, so all clips repeat about as often.
+    """
     import requests
+    from PIL import Image
     key = api_key()
     pb_key = pixabay_api_key()
     vault_dir = getattr(s, "footage_vault_path", None)
@@ -609,102 +785,187 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
         cache = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
     except ValueError:
         cache = {}
+    if not isinstance(cache, dict):
+        cache = {}
+
+    def save() -> None:
+        cache_file.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+
+    def chosen() -> list[dict]:
+        return [c for k, c in cache.items() if not str(k).startswith("_") and isinstance(c, dict)]
+
     session = requests.Session()
     rng = random.Random(seed or str(work))
-    history = load_used()
-    earlier = set(history["ids"])
-    used: set = {c.get("id") for c in cache.values()}
+    used = load_used()
+    vault_only = bool(has_vault and not key and not pb_key)
+    banned: set = set(used["ids"]) | set(used.get("rejected") or []) | {c.get("id") for c in chosen()}
+    banned |= set(cache.get("_rejected") or [])
+    refused: dict = {}                                   # clip id -> how often a check refused it in this run
+    pages: dict[tuple[str, int], list[dict]] = {}        # search results fetched in this run
+    verdicts: dict[tuple, tuple[bool, float, str]] = {}  # vision results of this run
+    rejected: list = []                                  # clips that are unusable for every video
     grade = (theme or {}).get("color_grade") if getattr(s, "color_grade", True) else None
-    res = FootageResult(clips=[])
+    mood = str((theme or {}).get("mood") or "day")
     scenes = plan.get("scenes") or []
-    for i, sc in enumerate(scenes):
-        if check_stop:
-            check_stop("while collecting footage")
-        loop = fdir / f"{i:02d}_loop_{s.width}x{s.height}.mp4"
-        choice = cache.get(str(i))
-        if not choice:
-            fallback = None
-            qs = scene_queries(sc, theme or {}, rng)
-            done_q = {c.get("query", "").lower() for c in cache.values()}
-            qs = [q for q in qs if q.lower() not in done_q] + [q for q in qs if q.lower() in done_q]
-            for q in qs[:8]:
+    shots = _shots(scenes, clips_wanted(plan, s))
+    res = FootageResult(clips=[])
+    taken: list[dict] = []                               # the shots that got a clip, in video order
+
+    def candidates(q: str, page: int) -> list[dict]:
+        if (q, page) not in pages:
+            pages[(q, page)] = _search_all_sources(q, s.width, s.height, key, pb_key, vault_dir, theme_key,
+                                                   session, page=page)
+        return pages[(q, page)]
+
+    def check(c: dict, q: str) -> tuple[bool, float, str]:
+        k = (c["id"], q)
+        if k not in verdicts:
+            verdicts[k] = evaluate_candidate(c, q, theme or {}, s=s, session=session)
+        return verdicts[k]
+
+    def pick(sc: dict, first_page: int) -> dict | None:
+        """Search, verify and choose one clip that was never used before (None when there is none).
+        The scene's own main query comes first, so the shots of one scene show the same kind of place."""
+        qs = scene_queries(sc, theme or {}, rng)
+        good: list[tuple[float, dict]] = []       # beautiful clips
+        reserve: list[tuple[float, dict]] = []    # acceptable clips: only used when nothing better is found
+        checks = 0
+        for page in range(first_page, first_page + 3):
+            for n, q in enumerate(qs[:8]):
                 try:
-                    cands = _search_all_sources(q, s.width, s.height, key, pb_key, vault_dir, theme_key, session)
+                    cands = candidates(q, page)
                 except FootageUnavailable:
                     raise
                 except Exception as exc:
                     logger.warning(f"Footage search '{q}' failed: {type(exc).__name__}")
                     continue
-                fresh = [c for c in cands if c["id"] not in used and c["id"] not in earlier]
-                verified: list[tuple[float, dict]] = []
-                for c in fresh[:6]:
-                    ok, vscore, reason = evaluate_candidate(c, q, theme or {}, s=s, session=session)
-                    if ok:
-                        verified.append((vscore, dict(c, query=q, vision_score=vscore, vision_reason=reason)))
-                    else:
+                fresh = [c for c in cands
+                         if (c["id"] not in banned and refused.get(c["id"], 0) < 2)
+                         or (vault_only and c.get("local_path"))]
+                found = 0
+                for c in fresh[: 8 if n == 0 else 5]:
+                    ok, vscore, reason = check(c, q)
+                    checks += 1
+                    if not ok:
+                        refused[c["id"]] = refused.get(c["id"], 0) + 1
                         logger.info(f"Footage skipped ({c.get('id')} for '{q}'): {reason}")
-                    if len(verified) >= 3:
+                        continue
+                    item = dict(c, query=q, vision_score=vscore, vision_reason=reason)
+                    (good if vscore >= VISION_MIN_SCORE else reserve).append((vscore, item))
+                    if vscore >= VISION_MIN_SCORE:
+                        found += 1
+                    if found >= 3:
                         break
-                if verified:
-                    verified.sort(key=lambda item: -item[0])
-                    best_score = verified[0][0]
-                    top_tier = [c for sc_, c in verified if sc_ >= best_score - 1.0]
-                    choice = rng.choice(top_tier)
-                if fallback is None:
-                    fb = next((c for c in cands if c["id"] not in used), None)
-                    if fb:
-                        fallback = dict(fb, query=q, vision_score=5.0, vision_reason="fallback")
-                if choice:
+                if good:
                     break
-            choice = choice or fallback
-            if choice:
-                choice = {k: v for k, v in choice.items() if not k.startswith("_")}
-            if not choice:
-                logger.warning(f"No real footage found for scene {i} ({sc.get('scene')})")
-                continue
-            cache[str(i)] = choice
-            cache_file.write_text(json.dumps(cache, indent=2), encoding="utf-8")
-        used.add(choice["id"])
-        raw = Path(choice["local_path"]) if choice.get("local_path") else (fdir / f"{i:02d}_raw_{choice['id']}.mp4")
-        try:
-            logger.info(
-                f"Footage {i + 1}: '{choice['query']}' -> {choice.get('width')}x{choice.get('height')}, "
-                f"{choice.get('duration', 0):.0f}s (score={choice.get('vision_score', '?')})"
-            )
-            if not choice.get("local_path"):
-                download(choice["link"], raw, session)
-            if getattr(s, "vision_verify", True) and not choice.get("local_path") and raw.exists() and raw.stat().st_size > 0:
-                if not clip_is_calm(raw):
-                    logger.info(f"Footage {i + 1}: rejected shaky/fast-cut clip {choice['id']}")
-                    cache.pop(str(i), None)
-                    continue
+            if good or checks >= MAX_VISION_CHECKS_PER_SHOT:
+                break
+        pool = good or reserve
+        if not pool:
+            return None
+        pool.sort(key=lambda item: (-item[0], -float(item[1].get("duration") or 0)))
+        best = pool[0][0]
+        return rng.choice([c for score, c in pool if score >= best - 0.7])
+
+    def drop(i: int, choice: dict, reason: str, permanent: bool) -> None:
+        """Forget a clip that turned out to be unusable and remove its files."""
+        logger.info(f"Footage {i + 1}: rejected clip {choice.get('id')} ({reason})")
+        cache.pop(str(i), None)
+        refused[choice.get("id")] = refused.get(choice.get("id"), 0) + 2
+        cache["_rejected"] = sorted({*[str(x) for x in (cache.get("_rejected") or [])], str(choice.get("id"))})
+        save()
+        if permanent:
+            rejected.append(choice.get("id"))
+        stem = f"{i:02d}_loop_{s.width}x{s.height}"
+        for f in (fdir / f"{i:02d}_raw_{choice.get('id')}.mp4", fdir / f"{stem}.mp4", fdir / f"{stem}.jpg"):
+            f.unlink(missing_ok=True)
+
+    for i, (si, pass_no) in enumerate(shots):
+        sc = scenes[si]
+        loop = fdir / f"{i:02d}_loop_{s.width}x{s.height}.mp4"
+        prev = loop.with_suffix(".jpg")
+        done = False
+        for attempt in range(3):
+            if check_stop:
+                check_stop("while collecting footage")
+            choice = cache.get(str(i))
+            if not isinstance(choice, dict):
+                choice = pick(sc, 1 + pass_no)
+                if not choice:
+                    logger.info(f"Footage {i + 1}/{len(shots)}: no new clip found for "
+                                f"'{sc.get('scene')}' — shot skipped")
+                    break
+                cache[str(i)] = choice = {k: v for k, v in choice.items() if not k.startswith("_")}
+                save()
+            banned.add(choice["id"])
+            stock = not choice.get("local_path")
+            raw = Path(choice["local_path"]) if not stock else (fdir / f"{i:02d}_raw_{choice['id']}.mp4")
+            length = 0.0
             try:
-                length = prepare_loop(raw, loop, s, grade=grade) if grade else prepare_loop(raw, loop, s)
-            except TypeError:
-                length = prepare_loop(raw, loop, s)
-        except FootageUnavailable as exc:
-            logger.warning(str(exc))
-            cache.pop(str(i), None)
-            continue
-        except Exception as exc:
-            logger.warning(f"Footage {i + 1} failed ({type(exc).__name__}: {exc}) — skipping this scene")
-            cache.pop(str(i), None)
-            continue
-        seconds = float(sc.get("seconds") or 180)
-        res.clips.append((loop, seconds))
-        prev = still(loop, loop.with_suffix(".jpg"), at=min(4.0, length / 3))
-        res.previews.append(prev)
-        res.scores[prev.name] = float(choice.get("vision_score") or 6.0)
+                if stock:
+                    download(choice["link"], raw, session)
+                if stock and raw.exists() and raw.stat().st_size > 0:
+                    problem = clip_problem(raw, mood)
+                    if problem:
+                        raise _Reject(problem, permanent=not problem.startswith("too dark"))
+                    if getattr(s, "vision_verify", True) and not clip_is_calm(raw):
+                        raise _Reject("shaky footage or fast scene cuts", permanent=True)
+                logger.info(
+                    f"Footage {i + 1}/{len(shots)}: '{choice['query']}' -> "
+                    f"{choice.get('width')}x{choice.get('height')}, {choice.get('duration', 0):.0f}s "
+                    f"(score={choice.get('vision_score', '?')})"
+                )
+                try:
+                    length = prepare_loop(raw, loop, s, grade=grade) if grade else prepare_loop(raw, loop, s)
+                except TypeError:                      # a stand-in without the grade parameter
+                    length = prepare_loop(raw, loop, s)
+            except _Reject as exc:
+                drop(i, choice, str(exc), permanent=exc.permanent)
+                continue
+            except Exception as exc:
+                logger.warning(f"Footage {i + 1} failed ({type(exc).__name__}: {exc}) — trying another clip")
+                drop(i, choice, f"{type(exc).__name__}: {exc}", permanent=False)
+                continue
+            still(loop, prev, at=min(4.0, length / 3))
+            # the finished loop (with its colour grade) must still be a picture, not a black frame
+            graded = None
+            if prev.exists():
+                try:
+                    graded = frame_metrics(Image.open(prev).convert("RGB"))
+                except Exception:
+                    graded = None
+            if graded is not None and graded["mean"] < mood_floor(mood) * 0.8:
+                drop(i, choice, f"too dark after grading (brightness {graded['mean']:.0f})", permanent=False)
+                continue
+            done = True
+            break
+        if done:
+            taken.append({"scene": si, "loop": loop, "length": max(1.0, length), "choice": choice})
+
+    for t in taken:
+        loop, choice = t["loop"], t["choice"]
+        res.clips.append((loop, t["length"]))
+        res.previews.append(loop.with_suffix(".jpg"))
         res.credits.append(choice["credit"])
         res.queries.append(choice["query"])
-        src = choice.get("source") or "pexels_video"
-        if src not in res.sources:
-            res.sources.append(src)
-    cache_file.write_text(json.dumps(cache, indent=2), encoding="utf-8")
-    if res.clips:
-        remember_used([c.get("id") for c in cache.values()], res.queries)
+        res.scores[loop.with_suffix(".jpg").name] = float(choice.get("vision_score") or 6.0)
+        src_name = choice.get("source") or "pexels_video"
+        if src_name not in res.sources:
+            res.sources.append(src_name)
+    if taken:
+        # time on screen: each scene keeps the running time it was planned with and shares it between
+        # its own shots in proportion to the loop lengths, so every clip repeats about as often
+        share = [float(sc.get("seconds") or 0) for sc in scenes]
+        if sum(share) <= 0:
+            share = [1.0 for _ in scenes]
+        for si in {t["scene"] for t in taken}:
+            mine = [k for k, t in enumerate(taken) if t["scene"] == si]
+            weight = sum(taken[k]["length"] for k in mine)
+            for k in mine:
+                res.clips[k] = (res.clips[k][0], share[si] * taken[k]["length"] / weight)
+        remember_used([t["choice"].get("id") for t in taken], res.queries, rejected=rejected)
     if len(res.clips) < 1:
-        raise FootageUnavailable("no usable real footage was found for this video's scenes")
-    if len(res.clips) == 1 and len(scenes) > 1:
+        raise FootageUnavailable("no new, good enough real footage was found for this video's scenes")
+    if len(res.clips) == 1 and len(shots) > 1:
         res.clips.append(res.clips[0])
     return res
