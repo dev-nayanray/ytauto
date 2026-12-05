@@ -34,6 +34,13 @@ def _base() -> str:
 recent_unknown_chats: dict[str, dict] = {}
 listener_state: dict[str, Any] = {"running": False, "bot": None, "error": None}
 _told_chat_id: set[str] = set()      # chats already told their id (once per run)
+_bg_tasks: set = set()               # keep references so background replies aren't garbage-collected
+
+
+def _background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
 
 # Commands shown in Telegram's menu
 _COMMANDS = [
@@ -53,6 +60,11 @@ _COMMANDS = [
     {"command": "reject",   "description": "Reject a held video  /reject <slug>"},
     {"command": "ask",      "description": "Ask the growth intelligence layer  /ask <question>"},
 ]
+try:
+    from ops.telegram import MENU as _OPS_MENU
+    _COMMANDS = _OPS_MENU + _COMMANDS
+except Exception:   # the manager is optional — the bot works without it
+    _OPS_MENU = []
 
 
 # ── Low-level HTTP ─────────────────────────────────────────────────────────────
@@ -158,7 +170,7 @@ async def start_listener(
                 params={
                     "offset":           offset,
                     "timeout":          25,
-                    "allowed_updates":  ["message"],
+                    "allowed_updates":  ["message", "callback_query"],
                 },
             )
             if not data.get("ok"):
@@ -169,6 +181,14 @@ async def start_listener(
             for update in data.get("result", []):
                 offset = update["update_id"] + 1
                 await asyncio.to_thread(_save_offset, offset)   # before acting on it
+                if update.get("callback_query"):
+                    # AI Manager Approve / Deny buttons (checks the chat id itself)
+                    try:
+                        from ops.telegram import handle_callback
+                        _background(handle_callback(update["callback_query"], TELEGRAM_CHAT_ID, _post))
+                    except Exception as exc:
+                        logger.debug(f"Telegram callback ignored: {exc}")
+                    continue
                 msg     = update.get("message", {})
                 text    = msg.get("text", "").strip()
                 chat_id = msg.get("chat", {}).get("id")
@@ -226,6 +246,15 @@ async def _dispatch(
     trigger_reject:   Callable | None = None,
     trigger_ask:      Callable | None = None,
 ) -> None:
+    try:
+        from ops import telegram as _ops_tg
+        if _ops_tg.is_ops(text):
+            # Plain messages and the AI Manager's commands; run in the background so a long
+            # answer never blocks the polling loop.
+            _background(_ops_tg.handle(text, chat_id, _reply, _post))
+            return
+    except ImportError:
+        pass
     parts = text.split()
     raw_cmd = parts[0].lower().lstrip("/").split("@")[0]
     args = parts[1:]
@@ -240,6 +269,11 @@ async def _dispatch(
     elif raw_cmd == "help":
         _reply(chat_id,
             "📋 <b>Available Commands</b>\n\n"
+            "🧭 <b>AI Manager</b> — just send a normal message to talk to it\n"
+            "/m &lt;text&gt; — Talk to the AI Manager\n"
+            "/brief — Today's brief · /report [channel] — Weekly or channel report\n"
+            "/health — System health check · /approvals — Actions waiting for you\n"
+            "/newchat — Start a new conversation\n\n"
             "/status — Pipeline status\n"
             "/run [N] [dry] — Start pipeline\n"
             "  e.g. <code>/run 2</code> or <code>/run 1 dry</code>\n"

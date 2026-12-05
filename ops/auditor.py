@@ -217,6 +217,8 @@ def check_quality(item: dict) -> tuple[Optional[float], list[dict]]:
     checks = h.get("checks") or {}
     q = checks.get("quality_score") if isinstance(checks, dict) else None
     score = float(q) if isinstance(q, (int, float)) else (85.0 if h.get("passed") else 45.0)
+    if not h.get("passed"):
+        score = min(score, 40.0)      # a held video must never look like an "A"
     issues = [] if h.get("passed") else [_issue("quality", "high", "Failed the Quality Gate",
                                                  "; ".join(map(str, (checks or {}).get("reasons") or []))[:300])]
     return min(100.0, max(0.0, score)), issues

@@ -469,7 +469,11 @@
       border-color: rgba(99,102,241,0.25);
       box-shadow: 0 10px 30px rgba(0,0,0,0.3);
     }
-  </style>
+    .ops-md ul { list-style: disc; padding-left: 1.2em; margin: .2em 0; }
+  .ops-md li { margin: .1em 0; }
+  .ops-md .ops-h { font-weight: 700; margin-top: .6em; color: var(--text-1); }
+  .ops-md code { font-family: ui-monospace, monospace; font-size: .9em; padding: 0 .25em; border-radius: 4px; background: rgba(255,255,255,.08); }
+</style>
 
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.5/dist/cdn.min.js"></script>
 </head>
@@ -827,6 +831,11 @@
         <span class="nav-label">Overview</span>
       </div>
 
+      <div class="nav-item" :class="activeSection==='ops' ? 'active' : ''" @click="navTo('ops')">
+        <span class="nav-icon">🧭</span>
+        <span class="nav-label">AI Manager</span>
+        <span x-show="(ops.status?.pending||0) > 0" class="nav-badge badge-red" x-text="ops.status?.pending"></span>
+      </div>
       <div class="nav-item" :class="activeSection==='pipeline' ? 'active' : ''" @click="navTo('pipeline')">
         <span class="nav-icon">▶</span>
         <span class="nav-label">Pipeline</span>
@@ -957,7 +966,7 @@
       <div class="flex items-center gap-2 min-w-0 flex-1">
         <span class="text-xs font-medium" style="color: var(--text-3);">ytauto</span>
         <span style="color: var(--text-4); font-size:10px;">/</span>
-        <span class="text-xs font-semibold capitalize" style="color: var(--text-1);" x-text="activeSection"></span>
+        <span class="text-xs font-semibold capitalize" style="color: var(--text-1);" x-text="activeSection==='ops' ? 'AI Manager' : activeSection"></span>
       </div>
 
       <!-- Running pill -->
@@ -993,6 +1002,266 @@
     <div id="content">
 
       <!-- ══════════════════════ OVERVIEW ══════════════════════ -->
+      <!-- ══ AI MANAGER ══════════════════════════════════════════════════ -->
+      <div x-show="activeSection==='ops'" class="slide-in">
+        <div class="section-header">
+          <div class="section-icon" style="background:linear-gradient(135deg,#22d3ee,#8b5cf6);">🧭</div>
+          <div>
+            <h2>AI Manager</h2>
+            <p class="text-xs mt-0.5" style="color:var(--text-3);">
+              <span x-text="(ops.status?.settings?.persona_name || 'Rafi') + ' runs operations across every channel, pipeline and engine'"></span>
+              · autonomy <b x-text="ops.status?.settings?.autonomy || '…'"></b>
+              · AI spend this month $<span x-text="(ops.status?.month_spend_usd ?? 0).toFixed(2)"></span>
+              / $<span x-text="(ops.status?.settings?.monthly_budget_usd ?? 0).toFixed(2)"></span>
+            </p>
+          </div>
+          <div class="ml-auto flex gap-2">
+            <button @click="loadOps()" class="h-8 px-4 rounded-xl text-xs btn-ghost">🔄 Refresh</button>
+          </div>
+        </div>
+
+        <div x-show="ops.status && !ops.status.ready" class="glass rounded-2xl p-3 mb-3 text-xs" style="border:1px solid #f59e0b55;color:#fbbf24;"
+             x-text="'⚠ ' + (ops.status?.not_ready_reason || '')"></div>
+
+        <div class="flex gap-1.5 flex-wrap mb-4">
+          <template x-for="t in [['chat','💬 Chat'],['approvals','⏳ Approvals'],['reports','📄 Reports'],['health','🩺 Health'],['plan','📅 Plan & Scores'],['activity','🧾 Activity'],['settings','⚙ Settings']]" :key="t[0]">
+            <button @click="opsTab(t[0])" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
+                    :class="ops.tab===t[0] ? 'btn-primary' : 'btn-ghost'">
+              <span x-text="t[1]"></span>
+              <span x-show="t[0]==='approvals' && (ops.status?.pending||0) > 0" class="nav-badge badge-red" x-text="ops.status?.pending"></span>
+            </button>
+          </template>
+        </div>
+
+        <!-- Chat -->
+        <div x-show="ops.tab==='chat'" class="grid gap-4" style="grid-template-columns: 220px 1fr;">
+          <div class="glass rounded-2xl p-3 text-xs space-y-1" style="max-height:640px;overflow:auto;">
+            <button @click="opsNewChat()" class="w-full h-8 rounded-xl btn-primary text-xs mb-2">＋ New conversation</button>
+            <template x-for="c in (ops.status?.conversations || [])" :key="c.id">
+              <div @click="opsOpenConv(c.id)" class="px-2 py-1.5 rounded-lg cursor-pointer truncate"
+                   :style="ops.cid===c.id ? 'background:var(--surface-2,rgba(255,255,255,.08));color:var(--text-1);' : 'color:var(--text-2);'"
+                   :title="c.title" x-text="(c.source==='telegram' ? '✈ ' : c.source==='scheduler' ? '⏰ ' : '') + (c.title || 'Conversation')"></div>
+            </template>
+            <div x-show="!(ops.status?.conversations || []).length" style="color:var(--text-3);">No conversations yet.</div>
+          </div>
+          <div class="glass rounded-2xl p-4 flex flex-col" style="min-height:520px;">
+            <div x-ref="opsScroll" class="flex-1 space-y-3 overflow-auto pr-1" style="max-height:520px;">
+              <div x-show="!ops.messages.length" class="text-sm" style="color:var(--text-3);">
+                Ask anything about your channels, videos, costs or the system — or tell the manager what to do.
+                <div class="flex flex-wrap gap-2 mt-3">
+                  <template x-for="q in ['How are my channels doing this week?','Audit my recent videos and tell me what to fix','What should I publish next on each channel?','Make me a publishing plan for next week','Is anything broken right now?','How close am I to monetization?']" :key="q">
+                    <button @click="ops.input=q; opsSend()" class="px-3 py-1.5 rounded-xl text-xs btn-ghost" x-text="q"></button>
+                  </template>
+                </div>
+              </div>
+              <template x-for="(m, i) in ops.messages" :key="i">
+                <div>
+                  <div x-show="m.role==='user'" class="flex justify-end">
+                    <div class="rounded-2xl px-3 py-2 text-sm max-w-[80%] whitespace-pre-wrap" style="background:#6366f133;color:var(--text-1);" x-text="m.text"></div>
+                  </div>
+                  <div x-show="m.role==='tool'" class="text-[11px] mono" style="color:var(--text-3);" x-text="'· ' + m.tool"></div>
+                  <div x-show="m.role==='assistant'" class="rounded-2xl px-3 py-2 text-sm ops-md" style="background:var(--surface-2,rgba(255,255,255,.04));color:var(--text-1);" x-html="opsMd(m.text)"></div>
+                </div>
+              </template>
+              <div x-show="ops.sending" class="text-xs flex flex-col gap-0.5" style="color:var(--text-3);">
+                <span><span class="spin-slow">◉</span> Working…</span>
+                <template x-for="(p, i) in ops.progress" :key="i"><span class="mono" x-text="'· ' + p"></span></template>
+              </div>
+            </div>
+            <template x-for="a in ops.lastActions.filter(a => a.status==='queued')" :key="a.action_id">
+              <div class="mt-2 rounded-xl p-2 text-xs flex items-center gap-2" style="border:1px solid #f59e0b55;">
+                <span class="flex-1" x-text="'⏳ Waiting for your approval: ' + a.summary"></span>
+                <button @click="opsApprove(a.action_id)" class="h-7 px-3 rounded-lg btn-primary text-xs">Approve</button>
+                <button @click="opsDeny(a.action_id)" class="h-7 px-3 rounded-lg btn-ghost text-xs">Deny</button>
+              </div>
+            </template>
+            <div x-show="ops.error" class="mt-2 text-xs" style="color:#f87171;" x-text="ops.error"></div>
+            <div class="flex gap-2 mt-3">
+              <textarea x-model="ops.input" rows="2" @keydown.enter.prevent="if(!$event.shiftKey) opsSend()"
+                        placeholder="Message the AI Manager…  (Enter to send, Shift+Enter for a new line)"
+                        class="input-field flex-1 text-sm" style="resize:vertical;"></textarea>
+              <button @click="opsSend()" :disabled="ops.sending || !ops.input.trim()" class="px-4 rounded-xl btn-primary text-sm">Send</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Approvals -->
+        <div x-show="ops.tab==='approvals'" class="space-y-2">
+          <div class="flex gap-2 mb-2">
+            <template x-for="s in ['pending','executed','denied','failed','expired','all']" :key="s">
+              <button @click="ops.actionFilter=s; opsLoadActions()" class="h-7 px-3 rounded-lg text-xs" :class="ops.actionFilter===s ? 'btn-primary' : 'btn-ghost'" x-text="s"></button>
+            </template>
+          </div>
+          <template x-for="a in ops.actions" :key="a.id">
+            <div class="glass rounded-2xl p-3 text-xs flex items-center gap-3">
+              <div class="flex-1">
+                <div class="text-sm" style="color:var(--text-1);" x-text="a.summary"></div>
+                <div class="mt-0.5" style="color:var(--text-3);" x-text="(a.reason ? a.reason + ' · ' : '') + a.created_at + ' · ' + a.status + (a.decided_by ? ' by ' + a.decided_by : '')"></div>
+                <div x-show="a.result && a.status!=='pending'" class="mono mt-1 truncate" style="color:var(--text-3);" x-text="JSON.stringify(a.result)"></div>
+              </div>
+              <template x-if="a.status==='pending'">
+                <div class="flex gap-2">
+                  <button @click="opsApprove(a.id)" class="h-8 px-4 rounded-lg btn-primary text-xs">✅ Approve</button>
+                  <button @click="opsDeny(a.id)" class="h-8 px-4 rounded-lg btn-ghost text-xs">✖ Deny</button>
+                </div>
+              </template>
+            </div>
+          </template>
+          <div x-show="!ops.actions.length" class="text-sm" style="color:var(--text-3);">Nothing here.</div>
+        </div>
+
+        <!-- Reports -->
+        <div x-show="ops.tab==='reports'" class="grid gap-4" style="grid-template-columns: 260px 1fr;">
+          <div class="glass rounded-2xl p-3 text-xs space-y-1">
+            <div class="flex gap-1 mb-2">
+              <button @click="opsGenerate('daily')" :disabled="ops.generating" class="flex-1 h-8 rounded-lg btn-ghost text-xs">＋ Daily brief</button>
+              <button @click="opsGenerate('weekly')" :disabled="ops.generating" class="flex-1 h-8 rounded-lg btn-ghost text-xs">＋ Weekly</button>
+            </div>
+            <div x-show="ops.generating" style="color:var(--text-3);"><span class="spin-slow">◉</span> Writing the report…</div>
+            <template x-for="r in ops.reports" :key="r.id">
+              <div @click="opsOpenReport(r.id)" class="px-2 py-1.5 rounded-lg cursor-pointer"
+                   :style="ops.report?.id===r.id ? 'background:var(--surface-2,rgba(255,255,255,.08));color:var(--text-1);' : 'color:var(--text-2);'">
+                <div class="truncate" x-text="r.title"></div>
+                <div style="color:var(--text-3);" x-text="r.created_at"></div>
+              </div>
+            </template>
+            <div x-show="!ops.reports.length" style="color:var(--text-3);">No reports yet.</div>
+          </div>
+          <div class="glass rounded-2xl p-5 text-sm ops-md" style="color:var(--text-1);min-height:300px;"
+               x-html="ops.report ? opsMd(ops.report.body) : '<span style=\'color:var(--text-3)\'>Pick a report or write a new one.</span>'"></div>
+        </div>
+
+        <!-- Health -->
+        <div x-show="ops.tab==='health'" class="space-y-2">
+          <div class="flex items-center gap-3 mb-2">
+            <button @click="opsRunHealth()" :disabled="ops.healthRunning" class="h-8 px-4 rounded-xl btn-primary text-xs">
+              <span x-show="!ops.healthRunning">🩺 Run health check now</span><span x-show="ops.healthRunning">Checking…</span></button>
+            <span class="text-xs" style="color:var(--text-3);" x-show="ops.health?.checked_at" x-text="'Last check: ' + ops.health?.checked_at"></span>
+            <span class="text-xs font-semibold" x-show="ops.health?.summary"
+                  :style="ops.health?.summary?.status==='critical' ? 'color:#f87171' : ops.health?.summary?.status==='warning' ? 'color:#fbbf24' : 'color:#34d399'"
+                  x-text="'Status: ' + ops.health?.summary?.status"></span>
+          </div>
+          <div x-show="(ops.health?.auto_fixed||[]).length" class="text-xs" style="color:#34d399;" x-text="'🛠 Fixed automatically: ' + (ops.health?.auto_fixed||[]).join('; ')"></div>
+          <template x-for="f in (ops.health?.findings || [])" :key="f.id">
+            <div class="glass rounded-2xl p-3 text-xs flex gap-3">
+              <span x-text="f.severity==='critical' ? '🔴' : f.severity==='warning' ? '🟠' : '🔵'"></span>
+              <div class="flex-1">
+                <div class="text-sm" style="color:var(--text-1);" x-text="f.title"></div>
+                <div style="color:var(--text-3);" x-text="f.detail"></div>
+              </div>
+              <button x-show="f.fix" @click="ops.tab='chat'; ops.input='Please fix this: ' + f.title; opsSend()" class="h-7 px-3 rounded-lg btn-ghost text-xs">Ask manager to fix</button>
+            </div>
+          </template>
+          <div x-show="ops.health && !(ops.health.findings||[]).length" class="text-sm" style="color:#34d399;">🟢 Everything looks healthy.</div>
+        </div>
+
+        <!-- Plan & scorecards -->
+        <div x-show="ops.tab==='plan'" class="space-y-4">
+          <div class="flex gap-2">
+            <button @click="opsLoadPlan()" :disabled="ops.planLoading" class="h-8 px-4 rounded-xl btn-ghost text-xs">
+              <span x-show="!ops.planLoading">🔄 Rebuild plan & scores</span><span x-show="ops.planLoading">Scoring…</span></button>
+          </div>
+          <div class="grid gap-3" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
+            <template x-for="(c, role) in (ops.scorecards?.channels || {})" :key="role">
+              <div class="glass rounded-2xl p-4 text-xs">
+                <div class="flex items-center gap-2 mb-2">
+                  <span class="text-sm font-semibold flex-1" style="color:var(--text-1);" x-text="(role==='meditation' ? '🧘 ' : '▶ ') + (c.title || role)"></span>
+                  <span class="text-lg font-bold" :style="c.health_score>=70 ? 'color:#34d399' : c.health_score>=55 ? 'color:#fbbf24' : 'color:#f87171'" x-text="c.grade"></span>
+                  <span class="mono" style="color:var(--text-3);" x-text="c.health_score"></span>
+                </div>
+                <div style="color:var(--text-2);">Subscribers <b x-text="c.subscribers ?? '?'"></b> · uploads (30d) <b x-text="c.uploads_last_30_days"></b> · ready <b x-text="c.backlog_ready"></b> · held <b x-text="c.held_for_review"></b></div>
+                <div class="mt-1" style="color:var(--text-2);" x-show="c.ypp">Partner Program: subs <b x-text="(c.ypp?.subscribers_pct ?? '?') + '%'"></b><span x-show="c.ypp?.watch_hours_pct != null"> · watch hours <b x-text="c.ypp?.watch_hours_pct + '%'"></b></span></div>
+                <template x-for="r in (c.recommendations||[])" :key="r"><div class="mt-1" style="color:var(--text-3);" x-text="'➜ ' + r"></div></template>
+              </div>
+            </template>
+          </div>
+          <div class="glass rounded-2xl p-4 text-xs">
+            <div class="text-sm font-semibold mb-2" style="color:var(--text-1);">📅 Proposed publishing plan (next 7 days)</div>
+            <template x-for="(s, i) in (ops.calendar?.slots || [])" :key="i">
+              <div class="flex gap-3 py-1" style="border-bottom:1px solid var(--border);">
+                <span class="mono w-24" style="color:var(--text-3);" x-text="s.date"></span>
+                <span class="w-10" style="color:var(--text-3);" x-text="s.weekday.slice(0,3)"></span>
+                <span class="mono w-12" x-text="s.time"></span>
+                <span class="w-24" x-text="s.channel"></span>
+                <span class="flex-1 truncate" style="color:var(--text-1);" x-text="s.action==='publish_backlog' ? 'Publish: ' + s.title : 'Make a new ' + s.pipeline + ' video'"></span>
+              </div>
+            </template>
+            <template x-for="n in (ops.calendar?.notes || [])" :key="n"><div class="mt-1" style="color:var(--text-3);" x-text="'• ' + n"></div></template>
+            <button @click="ops.tab='chat'; ops.input='Apply the proposed publishing plan for next week (ask me to approve each change).'; opsSend()"
+                    class="mt-3 h-8 px-4 rounded-xl btn-primary text-xs" x-show="(ops.calendar?.slots||[]).length">Ask manager to apply this plan</button>
+          </div>
+          <div class="glass rounded-2xl p-4 text-xs">
+            <div class="text-sm font-semibold mb-2" style="color:var(--text-1);">🎬 Recent video scores <span style="color:var(--text-3);" x-text="'(average ' + (ops.scorecards?.videos?.average_score ?? '—') + ')'"></span></div>
+            <template x-for="v in (ops.scorecards?.videos?.videos || [])" :key="v.slug">
+              <div class="flex gap-3 py-1 items-center" style="border-bottom:1px solid var(--border);">
+                <span class="w-6 font-bold" :style="v.score>=70 ? 'color:#34d399' : v.score>=55 ? 'color:#fbbf24' : 'color:#f87171'" x-text="v.grade"></span>
+                <span class="mono w-10" x-text="v.score"></span>
+                <span class="w-20" style="color:var(--text-3);" x-text="v.pipeline"></span>
+                <span class="flex-1 truncate" style="color:var(--text-1);" :title="v.slug" x-text="v.title"></span>
+                <span class="truncate max-w-[40%]" style="color:var(--text-3);" x-text="(v.top_issues||[]).map(i => i.issue).join(' · ')"></span>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- Activity -->
+        <div x-show="ops.tab==='activity'" class="glass rounded-2xl p-4 text-xs">
+          <template x-for="a in ops.audit" :key="a.id">
+            <div class="flex gap-3 py-1" style="border-bottom:1px solid var(--border);">
+              <span class="mono w-40" style="color:var(--text-3);" x-text="a.ts"></span>
+              <span class="w-20" x-text="a.actor"></span>
+              <span class="w-40 mono" style="color:var(--text-1);" x-text="a.tool"></span>
+              <span class="w-16" :style="a.outcome==='ok' ? 'color:#34d399' : a.outcome==='queued' ? 'color:#fbbf24' : 'color:#f87171'" x-text="a.outcome"></span>
+              <span class="flex-1 truncate" style="color:var(--text-3);" :title="a.detail" x-text="a.detail"></span>
+            </div>
+          </template>
+          <div x-show="!ops.audit.length" style="color:var(--text-3);">No actions yet.</div>
+        </div>
+
+        <!-- Settings -->
+        <template x-if="ops.tab==='settings' && ops.settings">
+        <div class="glass rounded-2xl p-4 text-xs space-y-3" style="max-width:720px;">
+          <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.enabled"> AI Manager enabled</label>
+          <div>
+            <div class="mb-1" style="color:var(--text-2);">Autonomy</div>
+            <select x-model="ops.settings.autonomy" class="input-field w-full">
+              <option value="observe">Observe — only look and report</option>
+              <option value="suggest">Suggest — every action waits for my approval</option>
+              <option value="approve">Act with approval — safe actions run, the rest wait for me (recommended)</option>
+              <option value="autopilot">Autopilot — also run the actions I tick below without asking</option>
+            </select>
+          </div>
+          <div x-show="ops.settings.autonomy==='autopilot'">
+            <div class="mb-1" style="color:var(--text-2);">Actions autopilot may run without asking</div>
+            <template x-for="t in ops.approvalTools" :key="t">
+              <label class="flex items-center gap-2"><input type="checkbox" :value="t" x-model="ops.settings.autopilot_allow"> <span class="mono" x-text="t"></span></label>
+            </template>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <label style="color:var(--text-3);">Manager name<input x-model="ops.settings.persona_name" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Monthly AI budget for the manager (USD)<input type="number" step="1" min="0" x-model.number="ops.settings.monthly_budget_usd" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Thinking effort
+              <select x-model="ops.settings.effort" class="input-field w-full mt-1"><option>low</option><option>medium</option><option>high</option></select></label>
+            <label style="color:var(--text-3);">Watchdog interval (minutes)<input type="number" min="5" x-model.number="ops.settings.watchdog.interval_minutes" class="input-field w-full mt-1"></label>
+            <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.daily_brief.enabled"> Daily brief at
+              <input x-model="ops.settings.daily_brief.time" class="input-field w-20" placeholder="08:00"></label>
+            <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.weekly_report.enabled"> Weekly report
+              <select x-model.number="ops.settings.weekly_report.weekday" class="input-field">
+                <template x-for="(d, i) in ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']" :key="i"><option :value="i" x-text="d" :selected="ops.settings.weekly_report.weekday===i"></option></template>
+              </select>
+              <input x-model="ops.settings.weekly_report.time" class="input-field w-20" placeholder="09:00"></label>
+            <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.watchdog.enabled"> Watchdog on</label>
+            <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.watchdog.auto_fix"> Watchdog may apply safe repairs</label>
+            <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.notify_telegram"> Send briefs, alerts and approvals to Telegram</label>
+          </div>
+          <div class="flex items-center gap-3">
+            <button @click="opsSaveSettings()" class="h-8 px-4 rounded-xl btn-primary text-xs">Save</button>
+            <span x-text="ops.settingsMsg" :style="ops.settingsMsg.startsWith('✓') ? 'color:#34d399' : 'color:#f87171'"></span>
+          </div>
+        </div>
+        </template>
+      </div>
+
       <div x-show="activeSection==='overview'" class="slide-in">
 
         <!-- ── CHANNEL HERO ─────────────────────────────────────────── -->
@@ -6268,6 +6537,12 @@ function dash() {
     competitorSuggesting:  false,
     competitorSuggestions: [],
 
+    // AI Operations Manager
+    ops: { tab: 'chat', status: null, cid: null, messages: [], input: '', sending: false, progress: [],
+           lastActions: [], error: '', actions: [], actionFilter: 'pending', reports: [], report: null,
+           generating: false, health: null, healthRunning: false, calendar: null, scorecards: null,
+           planLoading: false, audit: [], settings: null, approvalTools: [], settingsMsg: '' },
+
     // Growth Intelligence
     intelSummary:    null,
     intelLoading:    false,
@@ -6507,6 +6782,7 @@ function dash() {
       if (section === 'review') this.loadReviewQueue();
       if (section === 'competitors') this.loadCompetitors();
       if (section === 'intelligence') this.loadIntelligence();
+      if (section === 'ops') this.loadOps();
       if (section === 'engines') this.loadEngines();
       if (section === 'meditation') this.loadMeditation();
       if (section === 'tutorial') this.loadTutorial();
@@ -6938,6 +7214,133 @@ function dash() {
     },
 
     // ── Growth Intelligence ──────────────────────────────────────────────────
+    // ── AI Operations Manager ─────────────────────────────────────────────
+    opsMd(text) {
+      // Tiny Markdown renderer: escape first, then format (safe for x-html).
+      const esc = String(text || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      const lines = esc.split('\n');
+      let html = '', inList = false;
+      for (let ln of lines) {
+        ln = ln.replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/(^|[^*\w])\*(?!\s)(.+?)\*(?!\w)/g,'$1<i>$2</i>')
+               .replace(/`([^`]+)`/g,'<code>$1</code>');
+        const h = ln.match(/^(#{1,6})\s+(.*)$/);
+        const li = ln.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+        if (li) { if (!inList) { html += '<ul>'; inList = true; } html += '<li>' + li[1] + '</li>'; continue; }
+        if (inList) { html += '</ul>'; inList = false; }
+        if (h) html += '<div class="ops-h">' + h[2] + '</div>';
+        else if (ln.trim() === '') html += '<div style="height:.5em"></div>';
+        else html += '<div>' + ln + '</div>';
+      }
+      if (inList) html += '</ul>';
+      return html;
+    },
+    async loadOps() {
+      try { this.ops.status = await (await fetch('/api/ops/status')).json(); } catch(_) {}
+      if (this.ops.status) this.ops.health = this.ops.status.health || this.ops.health;
+      this.opsTab(this.ops.tab);
+    },
+    opsTab(t) {
+      this.ops.tab = t;
+      if (t === 'approvals') this.opsLoadActions();
+      if (t === 'reports') this.opsLoadReports();
+      if (t === 'plan' && !this.ops.scorecards) this.opsLoadPlan();
+      if (t === 'activity') this.opsLoadAudit();
+      if (t === 'settings') this.opsLoadSettings();
+    },
+    opsNewChat() { this.ops.cid = null; this.ops.messages = []; this.ops.lastActions = []; this.ops.error = ''; },
+    async opsOpenConv(cid) {
+      try {
+        const d = await (await fetch('/api/ops/conversations/' + encodeURIComponent(cid))).json();
+        this.ops.cid = cid; this.ops.messages = d.messages || []; this.ops.lastActions = [];
+        this.$nextTick(() => { const el = this.$refs.opsScroll; if (el) el.scrollTop = el.scrollHeight; });
+      } catch(_) {}
+    },
+    async opsSend() {
+      const text = (this.ops.input || '').trim();
+      if (!text || this.ops.sending) return;
+      this.ops.input = ''; this.ops.error = ''; this.ops.sending = true; this.ops.progress = [];
+      this.ops.messages.push({ role: 'user', text });
+      this.$nextTick(() => { const el = this.$refs.opsScroll; if (el) el.scrollTop = el.scrollHeight; });
+      try {
+        const r = await fetch('/api/ops/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: text, conversation_id: this.ops.cid }) });
+        const d = await r.json();
+        if (!r.ok) { this.ops.error = d.error || ('Request failed (' + r.status + ')'); }
+        else {
+          const fresh = !this.ops.cid;
+          this.ops.cid = d.conversation_id;
+          await this.opsOpenConv(d.conversation_id);
+          this.ops.lastActions = d.actions || [];
+          if (fresh) this.loadOps();
+          else try { this.ops.status = await (await fetch('/api/ops/status')).json(); } catch(_) {}
+        }
+      } catch (e) { this.ops.error = 'Could not reach the dashboard: ' + e; }
+      this.ops.sending = false;
+    },
+    async opsLoadActions() {
+      try { this.ops.actions = (await (await fetch('/api/ops/actions?status=' + this.ops.actionFilter)).json()).actions || []; } catch(_) {}
+    },
+    async opsApprove(id) {
+      const r = await fetch('/api/ops/actions/' + id + '/approve', { method: 'POST' });
+      const d = await r.json();
+      this.ops.lastActions = this.ops.lastActions.filter(a => a.action_id !== id);
+      this.ops.error = r.ok ? '' : ('Action failed: ' + (d.error || JSON.stringify(d.result || d)).slice(0, 300));
+      this.opsLoadActions(); this.loadOps();
+    },
+    async opsDeny(id) {
+      await fetch('/api/ops/actions/' + id + '/deny', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      this.ops.lastActions = this.ops.lastActions.filter(a => a.action_id !== id);
+      this.opsLoadActions(); this.loadOps();
+    },
+    async opsLoadReports() {
+      try { this.ops.reports = (await (await fetch('/api/ops/reports')).json()).reports || []; } catch(_) {}
+      if (!this.ops.report && this.ops.reports.length) this.opsOpenReport(this.ops.reports[0].id);
+    },
+    async opsOpenReport(id) {
+      try { this.ops.report = await (await fetch('/api/ops/reports/' + id)).json(); } catch(_) {}
+    },
+    async opsGenerate(kind) {
+      this.ops.generating = true;
+      try {
+        const r = await fetch('/api/ops/reports/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind }) });
+        const d = await r.json();
+        if (r.ok) { this.ops.report = d; }
+      } catch(_) {}
+      this.ops.generating = false;
+      this.opsLoadReports();
+    },
+    async opsRunHealth() {
+      this.ops.healthRunning = true;
+      try { this.ops.health = await (await fetch('/api/ops/health/run', { method: 'POST' })).json(); } catch(_) {}
+      this.ops.healthRunning = false;
+    },
+    async opsLoadPlan() {
+      this.ops.planLoading = true;
+      try {
+        const [c, s] = await Promise.all([fetch('/api/ops/calendar'), fetch('/api/ops/scorecards')]);
+        this.ops.calendar = await c.json(); this.ops.scorecards = await s.json();
+      } catch(_) {}
+      this.ops.planLoading = false;
+    },
+    async opsLoadAudit() {
+      try { this.ops.audit = (await (await fetch('/api/ops/audit?limit=150')).json()).audit || []; } catch(_) {}
+    },
+    async opsLoadSettings() {
+      try {
+        const d = await (await fetch('/api/ops/settings')).json();
+        this.ops.settings = d.settings; this.ops.approvalTools = d.approval_tools || [];
+      } catch(_) {}
+    },
+    async opsSaveSettings() {
+      this.ops.settingsMsg = '';
+      const r = await fetch('/api/ops/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(this.ops.settings) });
+      const d = await r.json();
+      if (r.ok) { this.ops.settings = d.settings; this.ops.settingsMsg = '✓ Saved'; this.loadOps(); }
+      else this.ops.settingsMsg = d.error || 'Could not save';
+    },
+
     async loadIntelligence() {
       this.intelLoading = true;
       try {
@@ -7902,6 +8305,15 @@ function dash() {
         }
         this.loadSysInfo();
         return;
+      }
+      if (msg.type === 'ops_event' && msg.event === 'tool_start' && this.ops.sending
+          && (!this.ops.cid || msg.conversation_id === this.ops.cid)) {
+        this.ops.progress.push(msg.tool);
+      }
+      if (msg.type === 'ops_pending' || msg.type === 'ops_report' || msg.type === 'ops_health') {
+        fetch('/api/ops/status').then(r => r.json()).then(d => { this.ops.status = d; if (d.health) this.ops.health = d.health; }).catch(() => {});
+        if (msg.type === 'ops_pending' && this.ops.tab === 'approvals') this.opsLoadActions();
+        if (msg.type === 'ops_report' && this.ops.tab === 'reports') this.opsLoadReports();
       }
       if (msg.type === 'meditation_end') { this.loadMeditation(); }
       if (msg.type === 'tutorial_end') { this.loadTutorial(); }

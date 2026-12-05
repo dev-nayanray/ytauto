@@ -117,7 +117,7 @@ def get_conversation(cid: str) -> Optional[dict]:
 def list_conversations(limit: int = 30) -> list[dict]:
     ensure_schema()
     with db.get_conn() as conn:
-        rows = conn.execute("SELECT * FROM ops_conversations ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute("SELECT * FROM ops_conversations ORDER BY updated_at DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -182,10 +182,10 @@ def list_actions(status: Optional[str] = "pending", limit: int = 50) -> list[dic
     ensure_schema()
     with db.get_conn() as conn:
         if status:
-            rows = conn.execute("SELECT * FROM ops_pending_actions WHERE status=? ORDER BY created_at DESC LIMIT ?",
+            rows = conn.execute("SELECT * FROM ops_pending_actions WHERE status=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
                                 (status, limit)).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM ops_pending_actions ORDER BY created_at DESC LIMIT ?",
+            rows = conn.execute("SELECT * FROM ops_pending_actions ORDER BY created_at DESC, rowid DESC LIMIT ?",
                                 (limit,)).fetchall()
     return [_row_to_action(r) for r in rows]
 
@@ -281,9 +281,9 @@ def list_reports(kind: Optional[str] = None, limit: int = 30) -> list[dict]:
     with db.get_conn() as conn:
         if kind:
             rows = conn.execute("SELECT id, kind, title, created_at FROM ops_reports WHERE kind=? "
-                                "ORDER BY created_at DESC LIMIT ?", (kind, limit)).fetchall()
+                                "ORDER BY created_at DESC, rowid DESC LIMIT ?", (kind, limit)).fetchall()
         else:
-            rows = conn.execute("SELECT id, kind, title, created_at FROM ops_reports ORDER BY created_at DESC LIMIT ?",
+            rows = conn.execute("SELECT id, kind, title, created_at FROM ops_reports ORDER BY created_at DESC, rowid DESC LIMIT ?",
                                 (limit,)).fetchall()
     return [dict(r) for r in rows]
 

@@ -15,6 +15,7 @@ routes live in the web/ package, one module per area:
   web/review.py       Quality Gate review queue (approve / reject)
   web/growth.py       milestones, costs, goals, agent, competitors, intelligence
   web/channel_seo.py  channel-level SEO tools
+  web/ops.py          AI Operations Manager: chat, approvals, reports, health, audit log
 """
 import asyncio
 import json
@@ -41,7 +42,7 @@ setup_logging()
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 from web import core as _core  # noqa: E402
-from web import channel_seo, growth, meditation, pipeline, review, tutorial, videos, youtube  # noqa: E402
+from web import channel_seo, growth, meditation, ops, pipeline, review, tutorial, videos, youtube  # noqa: E402
 from web import growth as _growth, pipeline as _pipeline, review as _review, videos as _videos  # noqa: E402
 
 logger = _core.logger
@@ -72,6 +73,7 @@ async def lifespan(app_: FastAPI):  # type: ignore[override]
         asyncio.create_task(_growth._agent_auto_learn_loop()),
         asyncio.create_task(_growth._competitor_scan_loop()),
         asyncio.create_task(meditation._meditation_scheduler_loop()),
+        asyncio.create_task(_ops_loop()),
     ]
     yield
     for t in tasks + [_telegram["task"]]:
@@ -80,6 +82,17 @@ async def lifespan(app_: FastAPI):  # type: ignore[override]
 
 
 _telegram: dict = {"task": None}
+
+
+async def _ops_loop() -> None:
+    """AI Operations Manager: daily brief, weekly report, watchdog, approval expiry."""
+    try:
+        from ops.scheduler import ops_loop
+        await ops_loop(broadcast=_core._broadcast)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _core.logger.warning(f"AI Manager loop stopped: {exc}")
 
 
 async def _migrate_channels() -> None:
@@ -124,7 +137,7 @@ _tut_root.mkdir(parents=True, exist_ok=True)
 app.mount("/output_tutorial", StaticFiles(directory=str(_tut_root)), name="output_tutorial")
 _tmpl = Jinja2Templates(directory=str(BASE / "templates"))
 
-for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditation, tutorial):
+for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditation, tutorial, ops):
     app.include_router(_module.router)
 
 
