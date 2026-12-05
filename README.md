@@ -58,7 +58,7 @@ happened so the next video starts smarter.
 16. [Automation (Task Scheduler)](#automation-task-scheduler)
 17. [Troubleshooting](#troubleshooting)
 18. [Environment variable reference](#environment-variable-reference)
-19. 
+19. [AI Operations Manager](#ai-operations-manager)
 ---
 
 ## What's actually in here
@@ -419,6 +419,68 @@ Settings live in `meditation_settings.json` (editable from the dashboard); outpu
 
 Painting the scenes takes about 8–15 minutes on a desktop CPU (about 0.2–0.5 s per 1080p frame, 1,440 frames per scene). After that, the length of the video barely matters.
 
+## AI Operations Manager
+
+The AI Manager (default name "Rafi") supervises the whole system: every channel,
+all three pipelines (main, Meditation Studio, Tutorial Studio) and every AI engine.
+You can talk to it, ask it for reports, and let it do routine operations work.
+Anything that changes what gets made or published waits for your approval.
+
+**Where to find it**
+- Dashboard → **🧭 AI Manager**: chat, approvals inbox, reports, health board,
+  7-day publishing plan with channel/video scorecards, activity log, settings.
+- Telegram: send any normal message to talk to it, or use `/m <text>`, `/brief`,
+  `/report [channel]`, `/health`, `/approvals`, `/newchat`. Approval requests
+  arrive with ✅ Approve / ✖ Deny buttons.
+- Terminal: `python -m ops` (interactive) or `python -m ops "how are my channels doing?"`.
+
+**What it can do** (`ops/tools.py`, 36 tools)
+
+| Tier | Runs | Examples |
+|---|---|---|
+| read | always | system overview, channels, videos, review queue, costs, engine health, goals, growth/learning insights, competitor signals, logs, video/channel scorecards, trend opportunities, earnings & YPP status, publishing plan, health check |
+| safe | by itself (from autonomy *approve* up) | refresh analytics, scan competitors, queue keywords, write a report, save a note about your preferences, apply safe repairs |
+| approval | only after you approve | start/stop a pipeline, approve/reject/upload a video, regenerate a thumbnail, change a daily schedule |
+
+It cannot delete videos, disconnect channels or change API keys. Those tools
+don't exist. Every action and approval is written to the activity log
+(`ops_audit` table).
+
+**Autonomy levels** (AI Manager → Settings): *observe* (look and report only),
+*suggest* (every action waits for you), *approve* (default: safe actions run, the
+rest wait), *autopilot* (also runs the approval-tier actions you tick, e.g.
+`stop_pipeline`). Unanswered approval requests expire after 72 hours.
+
+**Scheduled work** (runs while the dashboard is running)
+- Daily brief at 08:00 and a weekly report on Mondays at 09:00 (dashboard + Telegram).
+- Watchdog every 30 minutes. It checks run locks, stuck/failed videos, Anthropic
+  credit, AI budget, YouTube quota, config, disk space, channel logins, missed
+  schedules, the review backlog and log errors. It only fixes two things by
+  itself: dead run-lock files and leftover stop flags. Everything else is
+  reported, and new warnings go to Telegram at most every 12 hours.
+
+**Video and channel scorecards** (`ops/auditor.py`). Each video gets a 0–100 score
+across SEO (YouTube's title/description/tag/hashtag limits), thumbnail (size,
+16:9, 2 MB, brightness/contrast, plus an optional Claude vision review),
+Quality Gate, content policy, **originality** and performance. Originality
+flags near-duplicate titles and descriptions, because YouTube demonetizes
+repetitive, mass-produced uploads. Channel scorecards cover upload cadence,
+backlog, held videos and YouTube Partner Program progress (1,000 subscribers +
+4,000 watch hours in 12 months).
+
+**Earnings.** `earnings_status` reads 12-month watch hours and subscribers. It
+shows estimated revenue only when the channel's login has the
+`yt-analytics-monetary.readonly` permission (useful once a channel is in YPP).
+The manager never promises income. It reports what the data shows and
+recommends what is most likely to help.
+
+**Cost.** The manager runs on `claude-opus-5-5` with prompt caching. Expect a few
+cents per chat message and roughly $0.03–0.15 per brief or report. It has its own
+monthly budget (default $15, AI Manager → Settings). It stops chatting when the
+budget is reached or the Anthropic account is out of credit. Spend is logged
+under the `ops_*` stages on the Costs page. Reports fall back to a plain template
+when Claude is unavailable.
+
 ## Data & storage
 
 | File / path | Contents |
@@ -492,6 +554,7 @@ ytauto/
 ├── master.py              orchestrator — research → … → upload, per keyword
 ├── dashboard.py            FastAPI web UI + Telegram bot host
 ├── web/                    dashboard API routes, one module per area
+├── ops/                    AI Operations Manager: tools, policy, chat loop, auditor, reports, watchdog
 │   ├── core.py             shared state, websocket broadcast, task tracker
 │   ├── youtube.py          OAuth, channel info, analytics
 │   ├── videos.py           per-video actions, settings
