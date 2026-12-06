@@ -112,6 +112,35 @@ for what each module actually does and how to point it at a file.
 
 ---
 
+## One-click start (Windows and Mac)
+
+After `git clone`, double-click **`START-WINDOWS.bat`** (Windows) or
+**`START-MAC.command`** (Mac). The file checks the computer step by step and
+fixes what it can, then the dashboard opens in the browser:
+
+1. **Python 3.10+** — when missing, the download page opens with instructions.
+2. **FFmpeg** — offered through `winget` (Windows) or Homebrew (Mac).
+3. **Python packages** — installed with pip. You choose once between the small
+   download (no NVIDIA graphics card) and the large one (NVIDIA card).
+4. **.env** — created from `.env.example` and opened so you can paste your
+   Anthropic key and the free Pexels key; press Enter in the start window when
+   the file is saved.
+
+To only see what is ready (nothing is installed, nothing is started):
+
+```powershell
+START-WINDOWS.bat --check        # Windows
+./START-MAC.command --check      # Mac
+python launch.py --check         # any system
+```
+
+Mac notes: if macOS refuses to open the file the first time, right-click it →
+**Open**. If it says "permission denied", run `chmod +x "START-MAC.command"`
+once. On a Mac the packages go into a private `.venv` folder inside the
+project, created automatically.
+
+---
+
 ## Install
 
 ```powershell

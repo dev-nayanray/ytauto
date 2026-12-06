@@ -187,7 +187,6 @@ def build_ambient_room_loop(hero_clip: Path, dest: Path, s) -> float:
     encoded once with calm-motion bitrate capping so 8-10h 4K stays compact (~4-8 GB).
     """
     from assemble import _ffmpeg
-    dur = max(10.0, float(probe(hero_clip).get("duration") or 30.0))
     if not dest.exists():
         _ffmpeg(
             "-i", str(hero_clip), "-an",
@@ -195,25 +194,76 @@ def build_ambient_room_loop(hero_clip: Path, dest: Path, s) -> float:
             *_encode_args(s, tune="stillimage", rate_factor=0.65),
             str(dest),
         )
+    # The real length of the cycle: callers loop it by this number, so it must match the file.
+    dur = float(probe(dest).get("duration") or probe(hero_clip).get("duration") or 0.0)
+    if dur <= 0:
+        raise RuntimeError(f"could not read the length of {dest.name}")
     return dur
 
 
+def _feed(src: Path, start: float, dur: float) -> list[str]:
+    """FFmpeg input arguments: *dur* seconds of a loop file, starting *start* seconds in."""
+    return ["-stream_loop", "-1", "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", str(src)]
+
+
+def _xfade_chain(count: int, lengths: list[float], xfade_s: float, labels: list[str]) -> tuple[list[str], float]:
+    """Filter graph lines that cross-fade `labels[0] .. labels[count - 1]` one into the next.
+    Returns (lines, total length)."""
+    chain, prev, length = [], f"[{labels[0]}]", lengths[0]
+    for i in range(1, count):
+        xf = min(xfade_s, length / 3.0, lengths[i] / 3.0)
+        chain.append(f"{prev}[{labels[i]}]xfade=transition=fade:duration={xf:.3f}:offset={length - xf:.3f}[x{i}]")
+        prev = f"[x{i}]"
+        length += lengths[i] - xf
+    chain.append(f"{prev}format=yuv420p[v]")
+    return chain, length
+
+
+def _xfade_from_loops(plan: list[tuple[Path, float, float]], dest: Path, s, xfade_s: float) -> float:
+    """Cross-fade (trimmed) loop files into *dest* with one FFmpeg graph: no files in between."""
+    from assemble import _ffmpeg
+    inputs: list[str] = []
+    labels: list[str] = []
+    for i, (src, start, dur) in enumerate(plan):
+        inputs += _feed(src, start, dur)
+        labels.append(f"s{i}")
+    prep = ";".join(
+        f"[{i}:v]scale={s.width}:{s.height}:flags=lanczos,fps={s.fps},format=yuv420p,setpts=PTS-STARTPTS[{lab}]"
+        for i, lab in enumerate(labels))
+    chain, length = _xfade_chain(len(plan), [p[2] for p in plan], xfade_s, labels)
+    _ffmpeg(*inputs, "-filter_complex", prep + ";" + ";".join(chain), "-map", "[v]",
+            *_encode_args(s, tune="film"), str(dest))
+    return length
+
+
 def _xfade_chunk(segs: list[tuple[Path, float]], dest: Path, s, xfade_s: float) -> float:
-    """Cross-fade a small batch (<= 6 segments) in one FFmpeg filter graph."""
+    """Cross-fade a small batch of finished files in one FFmpeg filter graph."""
     from assemble import _ffmpeg
     inputs: list[str] = []
     for seg, _ in segs:
         inputs += ["-i", str(seg)]
-    chain, prev, length = [], "[0:v]", segs[0][1]
-    for i in range(1, len(segs)):
-        xf = min(xfade_s, length / 3.0, segs[i][1] / 3.0)
-        chain.append(f"{prev}[{i}:v]xfade=transition=fade:duration={xf:.3f}:offset={length - xf:.3f}[x{i}]")
-        prev = f"[x{i}]"
-        length += segs[i][1] - xf
-    chain.append(f"{prev}format=yuv420p[v]")
+    chain, length = _xfade_chain(len(segs), [d for _, d in segs], xfade_s, [f"{i}:v" for i in range(len(segs))])
     _ffmpeg(*inputs, "-filter_complex", ";".join(chain), "-map", "[v]",
             *_encode_args(s, tune="film"), str(dest))
     return length
+
+
+def _free_memory_gb() -> float:
+    try:
+        import psutil
+        return psutil.virtual_memory().available / 2 ** 30
+    except Exception:
+        return 0.0
+
+
+def _per_input_gb(s) -> float:
+    """Memory one open input of the cross-fade graph holds (measured: 120 MB per 4K clip)."""
+    return 0.2 * max(1, s.width * s.height) / (3840 * 2160)
+
+
+def _graph_memory_gb(inputs: int, s) -> float:
+    """Free memory needed to build the whole cross-fade graph in one go."""
+    return _per_input_gb(s) * inputs + 1.5
 
 
 def build_scene_loop(scene_clips: list[tuple[Path, float]], dest: Path, work: Path, s,
@@ -221,71 +271,46 @@ def build_scene_loop(scene_clips: list[tuple[Path, float]], dest: Path, work: Pa
     """
     Cross-fade rendered scene clips into ONE seamless visual cycle with bitrate caps.
     - Single clip (ambient_room): optimizes that single hero loop directly (no self-jump).
-    - 2-6 clips: single-pass FFmpeg xfade directly from looped inputs (no double encode).
-    - 7-40 clips (scenic_film): memory-safe chunked xfade so 4K scenic films never OOM.
+    - Several clips: one FFmpeg graph straight from the loop files, so every second of the film is
+      encoded once (encoded once more per generation before). Every open 4K input holds about
+      200 MB incl. its share of the encoder; when little memory is free the same graph is built in
+      batches that are joined afterwards (each second encoded twice, as before at most).
     """
     if not scene_clips:
         raise ValueError("no scene clips to loop")
     if len(scene_clips) == 1 or format_style == "ambient_room":
         return build_ambient_room_loop(scene_clips[0][0], dest, s)
 
-    from assemble import _ffmpeg
-    seg_dir = work / "cycle"
-    seg_dir.mkdir(parents=True, exist_ok=True)
     xfade_s = 4.0 if format_style == "scenic_film" else xfade_s
-
     first = scene_clips[0][0]
-    plan = [(first, xfade_s, scene_clips[0][1])] + [(p, 0.0, d) for p, d in scene_clips[1:]] + [(first, 0.0, xfade_s)]
+    plan = ([(first, xfade_s, scene_clips[0][1])] + [(p, 0.0, d) for p, d in scene_clips[1:]]
+            + [(first, 0.0, xfade_s)])
 
-    # Fast single-pass graph when <= 6 clips (skips writing multi-GB part_XX.mp4 intermediates!)
-    if len(plan) <= 6:
-        inputs: list[str] = []
-        chain: list[str] = []
-        for i, (src, start, dur) in enumerate(plan):
-            inputs += ["-stream_loop", "-1", "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", str(src)]
-            chain.append(f"[{i}:v]scale={s.width}:{s.height}:flags=lanczos,fps={s.fps},format=yuv420p,setpts=PTS-STARTPTS[s{i}]")
-        prev, length = "[s0]", plan[0][2]
-        for i in range(1, len(plan)):
-            xf = min(xfade_s, length / 3.0, plan[i][2] / 3.0)
-            chain.append(f"{prev}[s{i}]xfade=transition=fade:duration={xf:.3f}:offset={length - xf:.3f}[x{i}]")
-            prev = f"[x{i}]"
-            length += plan[i][2] - xf
-        chain.append(f"{prev}format=yuv420p[v]")
-        _ffmpeg(*inputs, "-filter_complex", ";".join(chain), "-map", "[v]",
-                *_encode_args(s, tune="film"), str(dest))
-        return length
+    if _free_memory_gb() >= _graph_memory_gb(len(plan), s):
+        return _xfade_from_loops(plan, dest, s, xfade_s)
 
-    # Batched crossfade for 7-40 scenic clips (keeps RAM bounded at 4K)
-    segs: list[tuple[Path, float]] = []
-    for i, (src, start, dur) in enumerate(plan):
-        seg = seg_dir / f"part_{i:02d}.mp4"
-        if not seg.exists():
-            _ffmpeg("-stream_loop", "-1", "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", str(src), "-an",
-                    "-vf", f"scale={s.width}:{s.height}:flags=lanczos,fps={s.fps},format=yuv420p",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", str(getattr(s, "video_crf", 19)),
-                    "-maxrate", f"{getattr(s, 'effective_maxrate_mbps', 12.0) * 1.2:.1f}M",
-                    "-bufsize", f"{getattr(s, 'effective_maxrate_mbps', 12.0) * 2.4:.1f}M",
-                    "-pix_fmt", "yuv420p", str(seg))
-        segs.append((seg, dur))
-
-    batch_size = 5
+    import shutil
+    seg_dir = work / "cycle"
+    shutil.rmtree(seg_dir, ignore_errors=True)   # parts written by an older version are not used any more
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    n = len(plan)
+    per_input_gb = _per_input_gb(s)
+    batch = 8 if _free_memory_gb() >= per_input_gb * 9 + 1.0 else 5
+    starts = list(range(0, n, batch))
+    if len(starts) > 1 and n - starts[-1] == 1:      # never leave a batch with a single clip
+        starts.pop()
+    bounds = starts + [n]
     chunks: list[tuple[Path, float]] = []
-    idx = 0
-    while idx < len(segs):
-        batch = segs[idx:idx + batch_size]
-        if len(batch) == 1 and chunks:
-            # Merge single leftover with last batch
-            chunks.append(batch[0])
-            break
-        chunk_out = seg_dir / f"chunk_{len(chunks):02d}.mp4"
-        clen = _xfade_chunk(batch, chunk_out, s, xfade_s)
-        chunks.append((chunk_out, clen))
-        idx += batch_size
-
+    for k, start in enumerate(starts):
+        chunk_out = seg_dir / f"chunk_{k:02d}.mp4"
+        chunks.append((chunk_out, _xfade_from_loops(plan[start:bounds[k + 1]], chunk_out, s, xfade_s)))
     if len(chunks) == 1:
         chunks[0][0].replace(dest)
+        shutil.rmtree(seg_dir, ignore_errors=True)
         return chunks[0][1]
-    return _xfade_chunk(chunks, dest, s, xfade_s)
+    length = _xfade_chunk(chunks, dest, s, xfade_s)
+    shutil.rmtree(seg_dir, ignore_errors=True)
+    return length
 
 
 def _escape_ass_path(path: Path) -> str:
@@ -308,7 +333,9 @@ def mux_loop(loop: Path, soundtrack: Path, duration_s: float, dest: Path,
 
     if subtitles_ass and subtitles_ass.exists():
         ass_esc = _escape_ass_path(subtitles_ass)
-        enc = _encode_args(s, tune="film") if s is not None else ["-c:v", "libx264", "-preset", "faster", "-crf", "20"]
+        enc = (_encode_args(s, tune="film") if s is not None else
+               ["-c:v", "libx264", "-preset", "faster", "-crf", "20", "-maxrate", "6M", "-bufsize", "12M",
+                "-pix_fmt", "yuv420p"])
         _ffmpeg("-stream_loop", "-1", "-i", str(loop), "-i", str(soundtrack),
                 "-map", "0:v", "-map", "1:a",
                 "-vf", f"ass='{ass_esc}'",

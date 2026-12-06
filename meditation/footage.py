@@ -521,6 +521,35 @@ def download(url: str, dest: Path, session=None) -> Path:
     return dest
 
 
+def save_hero_frame(choice: dict, dest: Path, session, mood: str) -> bool:
+    """
+    Store the frame that was approved for a clip next to its still ("<still>.hero.jpg") so the
+    thumbnail can use it. Stock sites serve this frame larger than a preview. False when there is none.
+    """
+    url = str(choice.get("image") or "")
+    if not url or dest.exists():
+        return False
+    try:
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        from PIL import Image
+        parts = urlsplit(url)
+        if parts.hostname and parts.hostname.endswith("pexels.com"):
+            query = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("fit", "h", "w")]
+            parts = parts._replace(query=urlencode(query + [("fit", "crop"), ("h", "1080"), ("w", "1920")]))
+            url = urlunsplit(parts)
+        raw = _fetch_preview_bytes(url, session)
+        if not raw:
+            return False
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        if img.width < 960 or picture_problem(frame_metrics(img), mood):
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        img.save(dest, "JPEG", quality=92)
+        return True
+    except Exception:
+        return False
+
+
 def clip_frame(path: Path, at_share: float = 0.4, width: int = 1280) -> "Image.Image | None":
     """One frame of a video file, shrunk to *width* pixels (None when it cannot be read)."""
     from PIL import Image
@@ -940,6 +969,8 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
             done = True
             break
         if done:
+            if stock:                       # the frame that was approved for this clip, for the thumbnail
+                save_hero_frame(choice, prev.with_name(f"{prev.stem}.hero{prev.suffix}"), session, mood)
             taken.append({"scene": si, "loop": loop, "length": max(1.0, length), "choice": choice})
 
     for t in taken:

@@ -169,6 +169,10 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
     duration = minutes * 60.0
     prog = Progress(s.out_root, dry_run)
     stage = "research"
+    try:
+        clean_finished_work(s.out_root, skip=slug)
+    except Exception as exc:
+        logger.debug(f"work cleanup skipped: {exc}")
     if not (slug and (s.out_root / slug / "video.mp4").exists()):
         # Final video + the temporary loop parts at their peak (~2.5 loops of ~12 min).
         rate_gb_min = TYPICAL_MBPS.get(s.resolution, 12.0) * 60 / 8 / 1000
@@ -193,33 +197,40 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
     try:
         # 1-2. research + script (Claude); reused when resuming an existing video
         saved = read_json(s.out_root / slug / "plan.json", default=None) if slug else None
-        if saved:
-            concept, plan = saved["concept"], saved["plan"]
-            c_by, p_by = saved.get("concept_by"), saved.get("plan_by")
+        plan, p_by = None, None
+        claude_ok, why = director.claude_status(s)
+        if saved and saved.get("concept"):
+            concept, c_by = saved["concept"], saved.get("concept_by")
             prog.start("research")
             prog.done("research", "reused from the earlier run", by=c_by)
-            prog.start("script")
-            prog.done("script", "reused from the earlier run", by=p_by)
+            if saved.get("plan"):
+                plan, p_by = saved["plan"], saved.get("plan_by")
+                prog.start("script")
+                prog.done("script", "reused from the earlier run", by=p_by)
         else:
-            claude_ok, why = director.claude_status(s)
             prog.start("research", by="claude" if claude_ok else "local",
                        detail="Claude is researching trends" if claude_ok else f"local planner ({why})")
             recent = _recent_videos(s.out_root)
             concept, c_by = director.research(s, recent, slug or "med_research", theme=theme, minutes=minutes)
             prog.done("research", f"{THEMES[concept['theme']]['label']}: {concept['angle']}", by=c_by)
-            _check_stop()
-            stage = "script"
-            prog.start("script", by="claude" if claude_ok else "local")
-            plan, p_by = director.write_script(concept, minutes, s, slug or "med_script")
-            prog.done("script", " -> ".join(f"{x['scene'].replace('_', ' ')} ({x['variant'].replace('_', ' ')})"
-                                           for x in plan["scenes"]), by=p_by)
-        th = director.sound_recipe(concept, plan)
-        theme_key = concept["theme"]
-        slug = slug or make_slug(theme_key, minutes, s.out_root)
+        # The video gets its folder as soon as the research exists, so a stop or crash from here on
+        # resumes with the same research instead of paying for it again (it used to end with slug None).
+        slug = slug or make_slug(concept["theme"], minutes, s.out_root)
         out_dir = s.out_root / slug
         work = out_dir / "work"
         work.mkdir(parents=True, exist_ok=True)
         prog.attach(slug, out_dir)
+        if plan is None:
+            atomic_write_json(out_dir / "plan.json", {"concept": concept, "concept_by": c_by, "plan": None,
+                                                      "minutes": minutes})
+            _check_stop()
+            stage = "script"
+            prog.start("script", by="claude" if claude_ok else "local")
+            plan, p_by = director.write_script(concept, minutes, s, slug)
+            prog.done("script", " -> ".join(f"{x['scene'].replace('_', ' ')} ({x['variant'].replace('_', ' ')})"
+                                           for x in plan["scenes"]), by=p_by)
+        th = director.sound_recipe(concept, plan)
+        theme_key = concept["theme"]
         atomic_write_json(out_dir / "plan.json", {"concept": concept, "concept_by": c_by, "plan": plan,
                                                   "plan_by": p_by, "minutes": minutes})
         keyword = f"{concept.get('angle') or th['label']} {med_seo.length_label(minutes)}"
@@ -461,10 +472,10 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         })
         recent = (state_store.load("meditation_recent", {}) or {}).get("themes", [])
         state_store.save("meditation_recent", {"themes": (recent + [theme_key])[-10:]})
-        if s.visual_mode in ("footage", "animated"):
-            shutil.rmtree(work / "cycle", ignore_errors=True)
-            for raw in (work / "footage").glob("*_raw_*.mp4"):     # big originals; the loops are kept
-                raw.unlink(missing_ok=True)
+        # The video, Short and thumbnail are final: the loops, footage and stems behind them are not needed.
+        freed = clean_work(out_dir)
+        if freed:
+            logger.info(f"Freed {freed / 1e9:.1f} GB of working files for {slug}")
 
         import content_policy
         policy = content_policy.check_text(f"{meta['title']}\n{meta['description']}")
@@ -561,6 +572,54 @@ def ensure_disk_space(where: Path, need_gb: float, s, margin_gb: float = 1.0) ->
             f"{have:.1f} GB is free on {Path(where).anchor or where}. Choose a lower resolution or a shorter "
             f"length in Meditation Studio, or free some space (old videos in {s.out_root.name}), then press "
             "Generate again to resume.")
+
+
+# Working files of a finished video that can be large and are never read again: the visual cycle,
+# prepared footage loops, rendered scenes, music stems, dim/black intros. Preview images and JSON stay
+# (the dashboard gallery and thumbnail regeneration read them).
+WORK_MEDIA_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".ts", ".wav", ".flac", ".mp3", ".m4a", ".aac",
+                       ".ogg", ".opus", ".npy", ".raw"}
+
+
+def clean_work(out_dir: Path) -> int:
+    """Delete the media files under *out_dir*/work of a finished video. Returns the bytes freed."""
+    work = Path(out_dir) / "work"
+    if not work.is_dir():
+        return 0
+    freed = 0
+    for f in work.rglob("*"):
+        if f.is_file() and f.suffix.lower() in WORK_MEDIA_SUFFIXES:
+            try:
+                size = f.stat().st_size
+                f.unlink()
+                freed += size
+            except OSError:
+                pass
+    for d in sorted((p for p in work.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        try:
+            d.rmdir()                      # only removes folders left empty
+        except OSError:
+            pass
+    return freed
+
+
+def is_finished(out_dir: Path) -> bool:
+    """A run is finished once the final video and its manifest (written last) both exist."""
+    return (Path(out_dir) / "video.mp4").exists() and (Path(out_dir) / "manifest.json").exists()
+
+
+def clean_finished_work(out_root: Path, skip: str | None = None) -> int:
+    """Free the work media of every finished video under *out_root* (except *skip*). Returns bytes freed."""
+    freed = 0
+    root = Path(out_root)
+    if not root.is_dir():
+        return 0
+    for d in root.iterdir():
+        if d.is_dir() and d.name != skip and is_finished(d):
+            freed += clean_work(d)
+    if freed:
+        logger.info(f"Freed {freed / 1e9:.1f} GB of working files from finished meditation videos")
+    return freed
 
 
 def _free_intermediates(work: Path) -> None:

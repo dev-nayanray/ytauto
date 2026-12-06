@@ -163,6 +163,9 @@ def available_assets(s, theme: dict | None = None) -> dict:
         "ai_music_provider": ai_prov,
         "has_real_music": bool(music_by_cat) or bool(ai_prov),
         "has_real_sfx": bool(stems_found),
+        # what the built-in studio engine plays when the real files are missing
+        "built_in_instruments": built_in_instruments(theme or {}) if not (music_by_cat or ai_prov) else [],
+        "nature_layers": [LAYER_NAMES[k] for k in nature_layers(theme or {})] if not stems_found else [],
         "music_fade_out_minutes": int(getattr(s, "music_fade_out_minutes", 0) or 0),
         "sleep_dim_minutes": int(getattr(s, "sleep_dim_minutes", 0) or 0),
         "black_screen_after": int(getattr(s, "black_screen_after", 0) or 0),
@@ -381,19 +384,17 @@ def _fit_partials(f: float, wanted: int) -> int:
 
 
 def _scatter(left: np.ndarray, right: np.ndarray, start: int, mono: np.ndarray, pan: float = 0.5) -> None:
-    """Add a mono sound at sample *start* (it wraps around the end of the loop); pan 0 = left, 1 = right."""
+    """Add a mono sound at sample *start*; it wraps around the end of the loop as often as needed.
+    pan 0 = left, 1 = right."""
     n, k = len(left), len(mono)
-    end = start + k
     gl, gr = float(np.cos(pan * np.pi / 2)), float(np.sin(pan * np.pi / 2))
-    if end <= n:
-        left[start:end] += mono * gl
-        right[start:end] += mono * gr
-    else:
-        head = n - start
-        left[start:] += mono[:head] * gl
-        right[start:] += mono[:head] * gr
-        left[:end - n] += mono[head:] * gl
-        right[:end - n] += mono[head:] * gr
+    pos, offset = start % n, 0
+    while offset < k:
+        head = min(n - pos, k - offset)
+        left[pos:pos + head] += mono[offset:offset + head] * gl
+        right[pos:pos + head] += mono[offset:offset + head] * gr
+        offset += head
+        pos = 0
 
 
 # ── harmony ──
@@ -718,7 +719,7 @@ def _fire(n: int, loop_s: float, rng: np.random.Generator) -> tuple[np.ndarray, 
         burst = np.diff(np.diff(burst))                       # brighter than the noise it came from
         pop = (burst * np.exp(-np.arange(length, dtype=np.float32) / (rng.uniform(0.002, 0.012) * SR)) * rng.uniform(0.1, 1.0) ** 3 * 1.4).astype(np.float32)
         _scatter(left, right, int(rng.integers(0, n)), pop, float(rng.uniform(0.05, 0.95)))
-    return _norm_stereo(left, right)
+    return _norm_stereo(*_tame_peaks(left, right, 3.0, 5.0))
 
 
 def _thunder(n: int, loop_s: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
@@ -733,7 +734,7 @@ def _thunder(n: int, loop_s: float, rng: np.random.Generator) -> tuple[np.ndarra
         rumble *= _env(m, float(rng.uniform(0.6, 2.0))) * np.exp(-tt / (length / 3.0)) * (0.6 + 0.4 * _slow_noise(m, 3.0, rng, length))
         _scatter(left, right, int(t * SR), rumble * 0.8, 0.5)
         t += float(rng.uniform(28.0, 75.0))
-    return _norm_stereo(left, right)
+    return _norm_stereo(*_tame_peaks(left, right, 3.5, 6.0))
 
 
 def _norm_stereo(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -755,6 +756,17 @@ def nature_layers(theme: dict) -> dict[str, float]:
         if kind and kind not in levels:
             levels[kind] = level
     return levels
+
+
+LAYER_NAMES = {"rain": "rain", "ocean": "ocean waves", "wind": "soft wind", "stream": "stream water",
+               "fire": "crackling fireplace", "thunder": "distant thunder"}
+INSTRUMENT_NAMES = {"piano": "soft felt piano", "ambient_pads": "warm ambient pads", "handpan": "handpan",
+                    "cinematic_orchestral": "cinematic strings", "tibetan_bowls": "singing bowls"}
+
+
+def built_in_instruments(theme: dict) -> list[str]:
+    """The instruments the studio engine plays for a theme that has no real music files."""
+    return [INSTRUMENT_NAMES[c] for c in (theme.get("music_categories") or []) if c in INSTRUMENT_NAMES]
 
 
 def _render_loop(theme: dict, loop_s: float, rng: np.random.Generator, binaural: bool, music_level: float,
@@ -810,27 +822,30 @@ def _render_loop(theme: dict, loop_s: float, rng: np.random.Generator, binaural:
         right += room_r
 
     peak = float(max(np.abs(left).max(), np.abs(right).max()))
-    if peak > _LIMIT_KNEE:
-        left, right = _soft_limit(left, right)
+    if peak > 0.5:
+        left *= 0.5 / peak
+        right *= 0.5 / peak
     return left, right
 
 
-_LIMIT_KNEE = 0.18           # peaks above this are tamed smoothly, so the loop keeps a healthy level
-
-
-def _soft_limit(left: np.ndarray, right: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Smoothly bend peaks above _LIMIT_KNEE (a raised curve with no corner) so they stay under 0.5.
-    Cracks of a fire and rolls of thunder have very tall peaks; without this they would push the
-    whole soundtrack down."""
+def _tame_peaks(left: np.ndarray, right: np.ndarray, knee_rms: float, ceiling_rms: float) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Bend the tallest peaks of one layer with a smooth curve: above *knee_rms* times the layer's own
+    level, a peak never gets further than *ceiling_rms* times it. Used for the lone tall events of a
+    layer (a fire's pops, a roll of thunder) so they cannot push the whole soundtrack down; steady
+    beds such as rain keep their natural dynamics.
+    """
+    rms = float(np.sqrt((np.mean(left.astype(np.float64) ** 2) + np.mean(right.astype(np.float64) ** 2)) / 2.0))
+    if rms <= 0:
+        return left, right
+    knee, span = knee_rms * rms, (ceiling_rms - knee_rms) * rms
     out = []
     for ch in (left, right):
         mag = np.abs(ch)
-        over = mag > _LIMIT_KNEE
+        over = mag > knee
         if over.any():
-            span = 0.5 - _LIMIT_KNEE
-            shaped = _LIMIT_KNEE + span * np.tanh((mag[over] - _LIMIT_KNEE) / span)
             ch = ch.copy()
-            ch[over] = np.sign(ch[over]) * shaped
+            ch[over] = np.sign(ch[over]) * (knee + span * np.tanh((mag[over] - knee) / span))
         out.append(ch)
     return out[0], out[1]
 
@@ -879,11 +894,9 @@ def generate_ambient_loop(theme: dict, dest: Path, loop_s: float = 300.0, seed: 
     fade = _ramp(blend)
 
     def pack(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-        stereo = np.stack([left, right], axis=1)
-        peak = float(np.abs(stereo).max())
-        if peak > 0.99:
-            stereo = stereo * (0.99 / peak)
-        return stereo * 32767.0
+        # Every piece is written at the same scale (a loop's peak stays far below full scale), so the
+        # joined loops never change level at a junction.
+        return (np.clip(np.stack([left, right], axis=1), -0.999, 0.999) * 32767.0).astype(np.int16)
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.stem + ".part.wav")

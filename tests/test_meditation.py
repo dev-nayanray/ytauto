@@ -556,3 +556,33 @@ def test_e2e_animated_dry_run_runs_all_ten_stages(s, monkeypatch):
     assert plan["concept_by"] == "local" and plan["plan"]["scenes"]
     for f in ("seo.json", "manifest.json", "thumbnail.jpg"):
         assert (res.out_dir / f).exists()
+
+
+def test_stop_right_after_research_keeps_the_research_for_the_resume(s, monkeypatch):
+    """The 13:02 run stopped after research with slug None, so the paid research was lost."""
+    import runcontrol
+    from meditation import pipeline
+    monkeypatch.setattr(pipeline, "_notify", lambda t: None)
+    concept = {"theme": "deep_sleep", "angle": "pytest snowy pines"}
+    researched, scripted = [], []
+
+    def research(s_, recent, slug, theme=None, minutes=None):
+        researched.append(slug)
+        return dict(concept), "claude"
+    monkeypatch.setattr(med_director, "research", research)
+    monkeypatch.setattr(runcontrol, "stop_requested", lambda f=None: True)
+    first = pipeline.run_one(minutes=90, s=s)
+    assert first.state == "stopped" and first.slug.startswith("med_") and "deep_sleep" in first.slug
+    saved = json.loads((first.out_dir / "plan.json").read_text(encoding="utf-8"))
+    assert saved["concept"]["angle"] == "pytest snowy pines" and saved["plan"] is None
+    current = json.loads((s.out_root / "_current_run.json").read_text(encoding="utf-8"))
+    assert current["slug"] == first.slug and current["state"] == "stopped"
+
+    def write_script(concept_, minutes, s_, slug):
+        scripted.append(slug)
+        raise RuntimeError("pytest: stop the resumed run here")
+    monkeypatch.setattr(med_director, "write_script", write_script)
+    monkeypatch.setattr(runcontrol, "stop_requested", lambda f=None: False)
+    second = pipeline.run_one(s=s)
+    assert researched == ["med_research"] and scripted == [first.slug]   # research reused, not paid again
+    assert second.state == "failed" and second.slug == first.slug

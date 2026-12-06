@@ -75,16 +75,20 @@ def _audio_grounding(s, theme: dict) -> tuple[dict, str]:
         lines.append(f"- Real music instruments available: {', '.join(assets['music_categories'])}.")
     elif assets.get("ai_music_provider"):
         lines.append(f"- Original AI-composed instrumental music ({assets['ai_music_provider']}).")
+    elif assets.get("built_in_instruments"):
+        lines.append(f"- Built-in studio instruments (synthesised, royalty-free): "
+                     f"{', '.join(assets['built_in_instruments'])}. "
+                     "Only these instruments may be named in titles, thumbnails and descriptions.")
     else:
         lines.append("- NO piano, handpan, harp, guitar, or orchestral recordings are loaded. "
-                     "Audio is a warm ambient soundscape / drone pad + nature textures ONLY. "
+                     "Audio is a pure nature soundscape. "
                      "DO NOT mention 'piano', 'handpan', 'harp', 'cello', or 'guitar' in titles, thumbnails, or descriptions!")
     if assets.get("sfx_stems"):
         lines.append(f"- Real field-recording nature stems active: {', '.join(assets['sfx_stems'])}.")
     else:
-        tex = list((theme.get("textures") or {}).keys())
-        lines.append(f"- Nature sound textures: {', '.join(tex) if tex else 'none'} (warm synthesized ambience). "
-                     "DO NOT promise 'crackling fireplace' or 'thunder' unless present in active stems.")
+        layers = assets.get("nature_layers") or list((theme.get("textures") or {}).keys())
+        lines.append(f"- Nature sounds (studio layers): {', '.join(layers) if layers else 'none'}. "
+                     "DO NOT promise 'crackling fireplace', 'thunder', 'birds' or any other sound that is not listed here.")
     if assets.get("music_fade_out_minutes"):
         lines.append(f"- Music genuinely fades out after {assets['music_fade_out_minutes']} minutes, leaving nature ambience.")
     else:

@@ -277,3 +277,79 @@ def test_overview_lists_every_channel_with_totals_and_errors(monkeypatch, reg):
     assert channels.overview() is data
     channels.assign("meditation", None)
     assert channels.overview() is not data
+
+
+# ── the checklist score and the step that completes a text to 100 ─────────────
+
+_KEYWORDS = ["deep sleep music", "rain sounds", "relaxing music", "sleep sounds", "meditation music",
+             "calming music", "ocean waves", "nature sounds", "study music", "stress relief music",
+             "white noise for sleep", "432 Hz music", "fireplace sounds", "night ambience", "Calm Waves"]
+
+
+def test_channel_seo_checklist_scores_the_same_way_as_the_dashboard():
+    from web import channel_seo as cs
+    short = cs.rate_channel_seo("Welcome.", "sleep music")
+    assert 0 < short["score"] < 40 and short["missing_keywords"] == ["sleep music"]
+    full = ("Deep sleep music and rain sounds for calm nights. " * 10
+            + "New videos every day. Check out our playlists. Subscribe for more. "
+            + ", ".join(_KEYWORDS[1:]) + ".")
+    rating = cs.rate_channel_seo(full, _KEYWORDS)
+    assert rating["score"] == 100 and rating["grade"] == "A" and rating["kws_in_desc"] == 15
+    assert cs.rate_channel_seo(full, ", ".join(_KEYWORDS))["score"] == 100      # a string works too
+
+
+def test_completion_brings_a_description_to_100_without_changing_its_meaning():
+    from web import channel_seo as cs
+    desc = ("Welcome to Calm Waves. Peaceful nature videos for quiet evenings, made for sleeping, "
+            "studying and unwinding.")
+    before = cs.rate_channel_seo(desc, _KEYWORDS)
+    assert before["score"] < 50 and "relaxing music" in before["missing_keywords"]
+    new_desc, new_kws = cs.complete_channel_seo(desc, _KEYWORDS, schedule="1 video daily")
+    after = cs.rate_channel_seo(new_desc, new_kws)
+    assert after["score"] == 100 and after["missing_keywords"] == []
+    assert new_desc.startswith("Deep sleep music, rain sounds and relaxing music. ") and desc in new_desc
+    assert "New videos daily." in new_desc and "Check out our playlists" in new_desc
+    assert "Subscribe and turn on notifications" in new_desc and 700 <= len(new_desc) <= 1000
+    assert new_kws == _KEYWORDS
+
+
+def test_completion_keeps_what_matters_when_the_text_is_too_long_for_youtube():
+    from web import channel_seo as cs
+    base = " ".join(f"Filler sentence number {n} says nothing that the checklist needs." for n in range(60))
+    new_desc, new_kws = cs.complete_channel_seo(base, _KEYWORDS, schedule="")
+    assert len(new_desc) <= 1000
+    assert cs.rate_channel_seo(new_desc, new_kws)["score"] == 100       # filler gave way, nothing required did
+    assert "Check out our playlists" in new_desc and "Subscribe" in new_desc
+
+
+def test_generated_channel_seo_is_completed_before_it_is_returned(monkeypatch, reg):
+    from web import channel_seo
+    import claude_json
+    channels.register("UC_CALM", "Calm Waves", _token())
+    channels.save_profile("UC_CALM", {"name": "Calm Waves", "niche": "sleep music",
+                                      "upload_schedule": "New videos every day."})
+    monkeypatch.setattr(channel_seo, "_channel_seo_save", lambda data, cid="main": None)
+    monkeypatch.setattr(channel_seo, "_channel_seo_load", lambda cid="main": {})
+
+    def fake_ask(schema, prompt, stage, system="", effort="medium", **kw):
+        # a good text that still misses two keywords and the "Check out" line
+        text = ("Deep sleep music by Calm Waves. " + ", ".join(_KEYWORDS[:13])
+                + ". New videos every day. Subscribe and turn on notifications so you never miss a new video.")
+        return {"description": text, "keywords": list(_KEYWORDS), "improvement_notes": [], "trailer_hook": "",
+                "banner_tagline": "", "about_links": [], "featured_sections": [], "seo_tips": []}
+
+    monkeypatch.setattr(claude_json, "ask_json", fake_ask)
+    data = json.loads(asyncio.run(channel_seo.generate_channel_seo(_Req({"channel": "UC_CALM"}))).body)
+    assert data["seo_score"] == 100 and data["seo_missing_keywords"] == []
+    assert channel_seo.rate_channel_seo(data["description"], data["keywords"])["score"] == 100
+
+
+def test_complete_endpoint_needs_text_and_adds_nothing_when_nothing_is_missing():
+    from web import channel_seo
+    assert asyncio.run(channel_seo.complete_seo(_Req({"channel": "main", "description": "  "}))).status_code == 400
+    full = ("Deep sleep music and rain sounds for calm nights. " * 10
+            + "New videos every day. Check out our playlists. Subscribe for more. " + ", ".join(_KEYWORDS[1:]) + ".")
+    body = json.loads(asyncio.run(channel_seo.complete_seo(
+        _Req({"channel": "main", "description": full, "keywords": _KEYWORDS}))).body)
+    assert body["score"] == 100 and body["description"] == full
+

@@ -351,8 +351,15 @@ async def analyze_channel_seo(request: Request) -> JSONResponse:
         f"CURRENT CHANNEL DESCRIPTION:\n\"\"\"\n{current_desc or '(empty — no description set)'}\n\"\"\"\n\n"
         f"CURRENT CHANNEL KEYWORDS: {', '.join(current_kws) if current_kws else '(none)'}\n\n"
         "Identify every issue: mismatch with the channel identity, missing search terms its audience uses, "
-        "weak first 150 characters, missing schedule / call to subscribe, keyword problems. overall_score is "
-        "0-100. Be specific and actionable; if the description is empty, say so clearly."
+        "weak first 150 characters, missing schedule / call to subscribe, keyword problems.\n"
+        "Score with this rubric, exactly. Start at 100. Subtract 15 if the description is empty or shorter than "
+        "700 characters (an empty description scores 0). Subtract 10 for each missing item: a call to subscribe; "
+        "the upload schedule; a 'check out' or link line. Subtract 5 for each of the first five current keywords "
+        "that is not in the description word-for-word (at most 25). Subtract 15 if none of the first three current "
+        "keywords is in the first 150 characters. Subtract up to 10 if the text does not match the channel "
+        "identity. If nothing is missing, overall_score is 100. overall_grade is A for 85+, B for 70+, C for 50+, "
+        "D below.\n"
+        "Be specific and actionable; if the description is empty, say so clearly."
     )
     try:
         analysis = await asyncio.to_thread(ask_json, _ANALYSIS_SCHEMA, prompt, "channel_seo_analyze",
@@ -393,10 +400,13 @@ async def generate_channel_seo(request: Request) -> JSONResponse:
         f"Stats: {int(body.get('subscriber_count', 0) or 0)} subscribers, {int(body.get('video_count', 0) or 0)} videos\n"
         f"Most-viewed recent uploads (real data):\n{top_txt}\n\n{current_block}"
         f"{'Extra notes from the owner: ' + custom_notes if custom_notes else ''}\n\n"
-        "Rules:\n- description: 800-1000 characters, in the channel's language and tone. Open with the value for "
-        "the viewer and the main search phrase in the first 150 characters; weave in 8-12 keywords naturally; "
-        "mention the upload schedule; end with a call to subscribe. Human-readable, not spammy. No '<' or '>'.\n"
-        "- keywords: exactly 15, broad + long-tail, most important first, matching what this audience searches.\n"
+        "Rules:\n- description: 700-820 characters, in the channel's language and tone. Open with the value for "
+        "the viewer and put the first keyword word-for-word in the first 150 characters. Use EVERY keyword from "
+        "your keyword list word-for-word at least once (same words, same order), woven naturally into sentences. "
+        "State the upload schedule with the words 'every day' or 'every week'. Include one sentence that starts "
+        "with 'Check out'. End with a call to subscribe. Human-readable, not spammy. No '<' or '>'.\n"
+        "- keywords: exactly 15, broad + long-tail, most important first, matching what this audience searches; "
+        "each one must be a phrase that also appears in the description.\n"
         "- improvement_notes: what changed vs the current version and why.\n"
         "- trailer_hook: a 30-second channel trailer hook (problem → what the channel gives → who it's for → CTA).\n"
         "- banner_tagline: max 8 words. about_links: links worth adding (use the profile's links if any). "
@@ -407,8 +417,13 @@ async def generate_channel_seo(request: Request) -> JSONResponse:
                                       keyword=f"channel_seo:{cid}")
     except ClaudeUnavailable as exc:
         return JSONResponse({"error": str(exc)}, status_code=503)
-    seo["description"] = clean_channel_description(seo.get("description", ""))
-    seo["keywords"] = [k for k in (seo.get("keywords") or []) if str(k).strip()][:20]
+    # Complete whatever the model left out, so the result satisfies the whole checklist (rate_channel_seo).
+    seo["description"], seo["keywords"] = complete_channel_seo(
+        str(seo.get("description", "")), [k for k in (seo.get("keywords") or []) if str(k).strip()],
+        schedule=str(prof.get("upload_schedule") or ""))
+    rating = rate_channel_seo(seo["description"], seo["keywords"])
+    seo["seo_score"] = rating["score"]
+    seo["seo_missing_keywords"] = rating["missing_keywords"]
     previous = _channel_seo_load(cid)
     result = {
         **seo,
@@ -541,90 +556,176 @@ async def revert_channel_seo(request: Request, channel: str = "") -> JSONRespons
         return JSONResponse({"error": str(exc)}, status_code=500)
 
 
+_CTA_WORDS = ("subscribe", "hit the bell", "click subscribe", "join us", "follow")
+_SCHEDULE_WORDS = ("every week", "weekly", "every day", "daily", "every month",
+                   "monday", "tuesday", "wednesday", "thursday", "friday")
+_LINK_WORDS = ("instagram", "twitter", "tiktok", "link in", "discord", "newsletter", "website", "check out")
+_FILLER_LINES = (
+    "Every video is made with care, so you can press play and enjoy.",
+    "Save the videos you like so you can come back to them anytime.",
+    "Thank you for watching, and for being part of this community.",
+    "New viewers can start with any video, because each one stands on its own.",
+    "Play them in the background while you read, work, study or rest.",
+    "Tell us in the comments what you would like to see next.",
+)
+
+
+def rate_channel_seo(desc: str, keywords) -> dict:
+    """
+    Score a channel description and its keywords with the dashboard's checklist (0-100):
+    length 700+, a call to subscribe, the upload schedule, a link / "check out" line, every keyword
+    in the text, at least 12 keywords, and a top keyword in the first 150 characters.
+    *keywords* is a comma-separated string or a list.
+    """
+    desc = str(desc or "")
+    items = keywords.split(",") if isinstance(keywords, str) else list(keywords or [])
+    kw_list = [str(k).strip().lower() for k in items if str(k).strip()]
+    low = desc.lower()
+    score, issues, tips = 0, [], []
+
+    if len(desc) >= 700:
+        score += 20
+    elif len(desc) >= 400:
+        score += 12
+        tips.append("Expand to 700-1000 characters for maximum SEO impact")
+    else:
+        score += 4
+        issues.append(f"Description too short ({len(desc)} chars) — aim for 700-1000")
+    if any(w in low for w in _CTA_WORDS):
+        score += 15
+    else:
+        issues.append("Missing subscribe CTA in description")
+    if any(w in low for w in _SCHEDULE_WORDS):
+        score += 10
+    else:
+        tips.append("Mention your upload schedule to set viewer expectations")
+    if any(w in low for w in _LINK_WORDS):
+        score += 10
+    else:
+        tips.append("Add social media links or community links")
+
+    missing = [k for k in kw_list if k not in low]
+    if kw_list:
+        score += int((len(kw_list) - len(missing)) / len(kw_list) * 20)
+        if len(missing) > len(kw_list) * 0.7:
+            tips.append("Embed more of your keywords naturally in the description")
+    if len(kw_list) >= 12:
+        score += 15
+    elif len(kw_list) >= 8:
+        score += 10
+        tips.append("Add more keywords (aim for 12-15)")
+    elif kw_list:
+        score += 5
+        issues.append(f"Only {len(kw_list)} keywords — add more (12-15 ideal)")
+    else:
+        issues.append("No keywords provided")
+    if desc:
+        first_150 = low[:150]
+        if any(k in first_150 for k in kw_list[:3]):
+            score += 10
+        else:
+            tips.append("Put your most important keyword in the first 150 characters")
+
+    score = min(100, score)
+    return {
+        "score": score,
+        "grade": "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 50 else "D",
+        "issues": issues,
+        "tips": tips,
+        "length": len(desc),
+        "kw_count": len(kw_list),
+        "kws_in_desc": len(kw_list) - len(missing),
+        "missing_keywords": missing,
+    }
+
+
+def _join_and(items: list[str]) -> str:
+    items = [str(i).strip() for i in items if str(i).strip()]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def complete_channel_seo(desc: str, keywords: list, schedule: str = "") -> tuple[str, list[str]]:
+    """
+    Make a channel description satisfy every point of the checklist without changing what it says:
+    the top keywords open the text, every keyword appears word-for-word, the upload schedule, a
+    "Check out" line and the call to subscribe are there, and the length stays within 700-1000.
+    Returns (description, keywords).
+    """
+    d = re.sub(r"[ \t]*\n[ \t]*", "\n", clean_channel_description(str(desc or ""))).strip()
+    seen, kws = set(), []
+    for k in keywords or []:
+        k = str(k).replace('"', "").replace("<", "").replace(">", "").strip()
+        if k and k.lower() not in seen:
+            seen.add(k.lower())
+            kws.append(k)
+    kws = kws[:15]
+
+    def carries_required_text(sentence: str) -> bool:
+        low = sentence.lower()
+        return (any(k in low for k in seen)
+                or any(w in low for w in _CTA_WORDS + _SCHEDULE_WORDS + _LINK_WORDS))
+
+    if kws and not any(k.lower() in d[:150].lower() for k in kws[:3]):
+        opener = _join_and(kws[:3])
+        d = opener[:1].upper() + opener[1:] + ". " + d
+    missing = [k for k in kws if k.lower() not in d.lower()]
+    if missing:
+        lead = "You'll also find " if len(missing) <= 3 else "More to explore here: "
+        d = d.rstrip() + " " + lead + _join_and(missing) + "."
+    cadence = next((w for w in ("every day", "daily", "every week", "weekly") if w in str(schedule or "").lower()), "")
+    low = d.lower()
+    if not any(w in low for w in _SCHEDULE_WORDS):
+        d = d.rstrip() + f" New videos {cadence or 'every week'}."
+    if not any(w in low for w in _LINK_WORDS):
+        d = d.rstrip() + " Check out our playlists to find the right video for you."
+    if not any(w in d.lower() for w in _CTA_WORDS):
+        d = d.rstrip() + " Subscribe and turn on notifications so you never miss a new video."
+
+    # Too long for YouTube: drop the sentences that carry nothing required, last ones first.
+    if len(d) > _MAX_CHANNEL_DESCRIPTION:
+        parts = re.split(r"(?<=[.!?])\s+", d)
+        for i in range(len(parts) - 1, 0, -1):
+            if len(d) <= _MAX_CHANNEL_DESCRIPTION:
+                break
+            if not carries_required_text(parts[i]):
+                parts[i] = ""
+        d = re.sub(r"[ \t]{2,}", " ", " ".join(p for p in parts if p)).strip()
+    line = 0
+    while len(d) < 700 and line < len(_FILLER_LINES):
+        d = d.rstrip() + " " + _FILLER_LINES[line]
+        line += 1
+    for k in kws:                                    # still short: one plain sentence per keyword
+        if len(d) >= 700:
+            break
+        d = d.rstrip() + f" Looking for {k}? You will find it here."
+    return clean_channel_description(d), kws
+
+
+@router.post("/api/channel-seo/complete")
+async def complete_seo(request: Request) -> JSONResponse:
+    """Complete an (edited) description + keywords so they satisfy the whole checklist. No AI call."""
+    body = await _body(request)
+    desc = str(body.get("description", "") or "")
+    if not desc.strip():
+        return JSONResponse({"error": "description is required"}, status_code=400)
+    import channels
+    try:
+        prof = channels.load_profile(_cid(body.get("channel")))
+    except Exception:
+        prof = {}
+    new_desc, new_kws = complete_channel_seo(desc, [str(k) for k in (body.get("keywords") or [])],
+                                             schedule=str((prof or {}).get("upload_schedule") or ""))
+    return JSONResponse({"description": new_desc, "keywords": new_kws,
+                         **rate_channel_seo(new_desc, new_kws)})
+
+
 @router.get("/api/channel-seo/score")
 async def score_channel_seo(request: Request) -> JSONResponse:
     """
     Score the current channel description and keywords against SEO best practices.
     Returns a score (0-100) with breakdown and tips.
     """
-    desc     = request.query_params.get("description", "")
-    keywords = request.query_params.get("keywords", "")
-
-    score    = 0
-    issues   = []
-    tips     = []
-
-    # Length check (ideal 700-1000 chars)
-    dlen = len(desc)
-    if dlen >= 700:
-        score += 20
-    elif dlen >= 400:
-        score += 12
-        tips.append("Expand to 700-1000 characters for maximum SEO impact")
-    else:
-        score += 4
-        issues.append(f"Description too short ({dlen} chars) — aim for 700-1000")
-
-    # Has CTA
-    cta_words = ["subscribe", "hit the bell", "click subscribe", "join us", "follow"]
-    if any(w in desc.lower() for w in cta_words):
-        score += 15
-    else:
-        issues.append("Missing subscribe CTA in description")
-
-    # Has upload schedule mention
-    schedule_words = ["every week", "weekly", "every day", "daily", "every month", "monday", "tuesday", "wednesday", "thursday", "friday"]
-    if any(w in desc.lower() for w in schedule_words):
-        score += 10
-    else:
-        tips.append("Mention your upload schedule to set viewer expectations")
-
-    # Has links / social mention
-    link_words = ["instagram", "twitter", "tiktok", "link in", "discord", "newsletter", "website", "check out"]
-    if any(w in desc.lower() for w in link_words):
-        score += 10
-    else:
-        tips.append("Add social media links or community links")
-
-    # Keywords present in description
-    kw_list = [k.strip().lower() for k in keywords.split(",") if k.strip()]
-    kws_in_desc = sum(1 for k in kw_list if k in desc.lower())
-    if kw_list:
-        kw_ratio = kws_in_desc / len(kw_list)
-        score += int(kw_ratio * 20)
-        if kw_ratio < 0.3:
-            tips.append("Embed more of your keywords naturally in the description")
-
-    # Keywords count
-    if len(kw_list) >= 12:
-        score += 15
-    elif len(kw_list) >= 8:
-        score += 10
-        tips.append("Add more keywords (aim for 12-15)")
-    elif len(kw_list) > 0:
-        score += 5
-        issues.append(f"Only {len(kw_list)} keywords — add more (12-15 ideal)")
-    else:
-        issues.append("No keywords provided")
-
-    # First 150 chars are most important (appear in Google snippets)
-    if desc and len(desc) > 0:
-        first_150 = desc[:150].lower()
-        niche_words = keywords.lower().split(",")[:3] if keywords else []
-        if any(nw.strip() in first_150 for nw in niche_words):
-            score += 10
-        else:
-            tips.append("Put your most important keyword in the first 150 characters")
-
-    score = min(100, score)
-    grade = "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 50 else "D"
-
-    return JSONResponse({
-        "score":  score,
-        "grade":  grade,
-        "issues": issues,
-        "tips":   tips,
-        "length": dlen,
-        "kw_count": len(kw_list),
-        "kws_in_desc": kws_in_desc,
-    })
+    return JSONResponse(rate_channel_seo(request.query_params.get("description", ""),
+                                         request.query_params.get("keywords", "")))
