@@ -275,6 +275,11 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         # The video gets its folder as soon as the research exists, so a stop or crash from here on
         # resumes with the same research instead of paying for it again (it used to end with slug None).
         slug = slug or make_slug(concept["theme"], minutes, s.out_root)
+        try:
+            import cost_tracker
+            cost_tracker.set_default_slug(slug)      # e.g. footage Vision checks count toward this video
+        except Exception:
+            pass
         out_dir = s.out_root / slug
         work = out_dir / "work"
         work.mkdir(parents=True, exist_ok=True)
@@ -399,13 +404,22 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
                 prog.done("motion", "reused")
             _check_stop()
             stage = "music"
-            prog.start("music")
+            mb = th.get("music_brief") or {}
+            prog.start("music", detail=(f"composing {mb.get('style')} ({', '.join(mb.get('instruments') or [])})"
+                                        if mb else ""))
             music = med_music.build_soundtrack(th, duration, work, s, slug)
             _state(slug, "voiced")
             soundtrack_for_short = music.path
             parts = []
-            if music.library_tracks:
+            ai = music.ai_music or {}
+            if ai.get("generated") or ai.get("reused"):
+                parts.append(f"{(ai.get('brief') or {}).get('style', 'AI music')}: {len(ai.get('generated') or [])} new"
+                             f" + {len(ai.get('reused') or [])} from library"
+                             + (f" (${ai['cost_usd']:.2f})" if ai.get("cost_usd") else ""))
+            elif music.library_tracks:
                 parts.append(f"{music.provider}: {len(music.library_tracks)} track(s)")
+            if ai.get("skipped"):
+                parts.append(f"no new music: {ai['skipped']}")
             if music.sfx_stems:
                 parts.append("SFX: " + ", ".join(music.sfx_stems))
             if music.ambient:
@@ -534,6 +548,8 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             "library_tracks": music.library_tracks if music else [],
             "sfx_stems": music.sfx_stems if music else [],
             "music_provider": music.provider if music else ("quran" if quran_pkg else "ambient"),
+            "music_brief": (plan.get("music") or {}).get("brief"),
+            "ai_music": music.ai_music if music else {},
             "has_short": short_file.exists(),
             "quran": ({"surah_number": quran_pkg.surah_number, "surah_name": quran_pkg.surah_name,
                        "reciter": quran_pkg.reciter_name, "ayah_count": quran_pkg.ayah_count}

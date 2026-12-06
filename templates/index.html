@@ -6058,6 +6058,27 @@
                    x-text="'≈ ' + medSizeGb().toFixed(1) + ' GB for ' + (medForm.minutes || medSet.target_minutes) + ' min · ' + med.disk_free_gb + ' GB free on disk'
                            + (medSizeGb() + 2 > med.disk_free_gb ? ' — not enough space: pick a lower resolution or shorter length' : '')"></div>
             </div>
+            <div x-show="med.music_costs?.estimate" class="rounded-lg p-2" style="background:rgba(255,255,255,.03);color:var(--text-3);">
+              <div>💰 Estimated cost of this video:
+                <b style="color:var(--text-1);" x-text="'$' + (med.music_costs?.estimate?.per_video||0).toFixed(2)"></b>
+                <span x-text="'(Claude + Vision ≈ $' + (med.music_costs?.estimate?.claude_and_vision||0).toFixed(2)
+                              + ' · music $' + (med.music_costs?.estimate?.music||0).toFixed(2)
+                              + ' · nature sounds ≤ $' + (med.music_costs?.estimate?.nature_sounds_max||0).toFixed(2) + ')'"></span></div>
+              <div x-text="'≈ $' + (med.music_costs?.estimate?.per_month||0).toFixed(0) + ' / month at ' + (med.music_costs?.estimate?.uploads_per_day||1) + ' video(s) a day'
+                           + (med.music_costs?.estimate?.cap ? ' · cap $' + med.music_costs.estimate.cap.toFixed(2) + ' per video' : '')"></div>
+              <div x-show="!med.music_costs?.estimate?.music_on" style="color:#fbbf24;"
+                   x-text="'🎵 No new AI music: ' + (med.music_costs?.estimate?.music_reason||'') + (med.music_costs?.library?.tracks ? ' — reuses ' + med.music_costs.library.tracks + ' library track(s) not played in recent videos' : ' — the built-in synth is used')"></div>
+              <div x-show="med.music_costs?.library?.tracks" x-text="'🎼 AI music library: ' + (med.music_costs?.library?.tracks||0) + ' tracks · $' + (med.music_costs?.library?.spent_usd||0).toFixed(2) + ' spent'"></div>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap" style="color:var(--text-3);">
+              <span>➕ Add your own CC0 recording:</span>
+              <select x-model="medImportFolder" class="input-field" style="height:28px;">
+                <template x-for="st in Object.keys(med.sfx_stems||{})" :key="'s'+st"><option :value="st" x-text="'🌧 ' + st"></option></template>
+                <template x-for="c in Object.keys(med.music_categories||{})" :key="'m'+c"><option :value="c" x-text="'🎵 ' + c"></option></template>
+              </select>
+              <input type="file" accept="audio/*" @change="importAudio($event)" style="max-width:190px;">
+              <span x-show="medImportMsg" x-text="medImportMsg"></span>
+            </div>
             <label class="flex items-center gap-2" style="color:var(--text-3);">
               <input type="checkbox" x-model="medForm.dry_run"> Dry run (make &amp; check, don't upload)
             </label>
@@ -6205,6 +6226,20 @@
                   <span x-show="v.script_review" class="med-pill" style="height:20px;font-size:10px;"
                         :title="(v.script_review?.problems||[]).join('; ') || 'Script editor score'"
                         x-text="'Script ' + v.script_review?.score + '/100'"></span>
+                  <span x-show="v.music_brief" class="med-pill" style="height:20px;font-size:10px;"
+                        :class="(v.ai_music?.generated||[]).length ? 'med-ok' : ''"
+                        :title="v.music_brief ? ((v.music_brief.instruments||[]).join(', ') + ' · ' + v.music_brief.tempo_bpm + ' BPM · ' + v.music_brief.mood
+                                 + (v.music_brief.trend_note ? '\n' + v.music_brief.trend_note : '')
+                                 + '\nNew tracks: ' + (v.ai_music?.generated||[]).length + ' · from library: ' + (v.ai_music?.reused||[]).length
+                                 + ((v.ai_music?.rejected||[]).length ? ' · discarded by quality check: ' + v.ai_music.rejected.length : '')
+                                 + (v.ai_music?.skipped ? '\n' + v.ai_music.skipped : '')
+                                 + (v.music_provider ? '\nPlayed: ' + v.music_provider : '')) : ''"
+                        x-text="'🎵 ' + (v.music_brief?.style || '') + ((v.ai_music?.generated||[]).length || (v.ai_music?.reused||[]).length ? '' : ' (synth)')"></span>
+                  <span x-show="v.cost" class="med-pill" style="height:20px;font-size:10px;"
+                        :class="v.cost && med.music_costs?.estimate?.cap && v.cost.total > med.music_costs.estimate.cap ? 'med-warn' : ''"
+                        :title="v.cost ? ('Claude $' + v.cost.claude.toFixed(2) + ' · music $' + v.cost.music.toFixed(2) + ' · nature sounds $' + v.cost.nature_sounds.toFixed(2)
+                                 + ' · Vision $' + v.cost.vision.toFixed(2) + ' · web search $' + v.cost.web_search.toFixed(2) + ' · images $' + v.cost.images.toFixed(2)) : ''"
+                        x-text="'💰 $' + (v.cost?.total||0).toFixed(2)"></span>
                 </div>
                 <div x-show="(v.thumbnail_variants||[]).length > 1" class="flex gap-1.5 items-center">
                   <span style="color:var(--text-3);">Designs:</span>
@@ -6300,8 +6335,14 @@
                 <option value="quran">Quran Recitation</option><option value="classic">Classic centered</option></select></label>
             <label style="color:var(--text-3);">Music source
               <select x-model="medSet.music_provider" class="input-field w-full mt-1">
-                <option value="library">Local music/ folders</option><option value="elevenlabs">ElevenLabs AI Music</option>
+                <option value="library">My music/ folders, then fresh AI music</option><option value="elevenlabs">ElevenLabs AI Music</option>
                 <option value="replicate">Replicate MusicGen</option><option value="ambient">Procedural ambient only</option></select></label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.ai_music"> 🎵 New AI music every video (ElevenLabs)</label>
+            <label style="color:var(--text-3);">AI tracks per video<input type="number" min="0" max="6" x-model.number="medSet.ai_music_tracks" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Minutes per AI track (1-5)<input type="number" min="1" max="5" step="0.5" x-model.number="medSet.ai_music_track_minutes" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Don't repeat music of last N videos<input type="number" min="0" max="100" x-model.number="medSet.music_avoid_recent" class="input-field w-full mt-1"></label>
+            <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.ai_sfx"> 🌧 Real-sounding AI nature sounds</label>
+            <label style="color:var(--text-3);">💰 Max cost per video $ (0 = no cap)<input type="number" min="0" step="0.25" x-model.number="medSet.max_cost_per_video_usd" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Sleep dim after (min, 0=off)<input type="number" min="0" x-model.number="medSet.sleep_dim_minutes" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Black screen after (min, 0=off)<input type="number" min="0" x-model.number="medSet.black_screen_after" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Music fade-out at (min, 0=off)<input type="number" min="0" x-model.number="medSet.music_fade_out_minutes" class="input-field w-full mt-1"></label>
@@ -7097,6 +7138,8 @@ function dash() {
     csCaptionStyle:      'classic',
     med: { videos: [], themes: {}, running: false },
     medSeoBusy: {},
+    medImportFolder: '',
+    medImportMsg: '',
     aiGuard: { master: true, features: [], total: 0 },
     aiGuardMsg: '',
     medForm: Object.assign({ theme: '', minutes: 90, dry_run: false, custom_theme: '', mood: '', purpose: '', clips: 0 },
@@ -9084,6 +9127,19 @@ function dash() {
       this.medMsg = d.ok ? '✅ client_secrets.json saved. Now press 🔗 Connect channel.' : ('Error: ' + d.error);
       ev.target.value = '';
       await this.loadMeditation();
+    },
+    async importAudio(ev) {
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      const folder = this.medImportFolder || Object.keys(this.med.sfx_stems || {})[0];
+      const fd = new FormData(); fd.append('folder', folder); fd.append('file', f);
+      this.medImportMsg = '⏳ checking ' + f.name + '…';
+      try {
+        const d = await (await fetch('/api/meditation/audio-import', { method: 'POST', body: fd })).json();
+        this.medImportMsg = d.error ? '❌ ' + d.error : '✅ added to ' + folder;
+        if (!d.error) this.loadMeditation?.();
+      } catch (e) { this.medImportMsg = '❌ ' + e; }
+      ev.target.value = '';
     },
     async runMeditation() {
       this.medBusy = true; this.medMsg = '';

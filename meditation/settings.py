@@ -82,6 +82,17 @@ class MeditationSettings:
     loudness_lufs: float = -20.0         # meditation audio sits quieter than speech videos
     binaural: bool = True                # binaural beat in the generated ambient (headphones)
     pure_ambience_no_drone: bool = True  # when real SFX stems exist for rain/nature themes, skip synth drone
+    # Fresh AI music (ElevenLabs Music, needs ELEVENLABS_API_KEY on a paid plan) - see meditation/music_ai.py
+    ai_music: bool = True                # compose new music per video when the key is set
+    ai_music_tracks: int = 2             # new tracks per video (they play in turn, cross-faded)
+    ai_music_track_minutes: float = 3.0  # length of each track (1-5 minutes)
+    ai_music_price_per_min: float = 0.15 # ElevenLabs music price per minute, for the cost log
+    music_avoid_recent: int = 10         # never reuse a music style / track of the last N videos
+    ai_music_dir: str = "music_ai"       # library of every AI track made (reused later for free)
+    ai_sfx: bool = True                  # make real-sounding nature recordings when sfx/<stem> has too few
+    ai_sfx_variants: int = 3             # stop making new recordings for a stem once it has this many
+    ai_sfx_cost_usd: float = 0.20        # estimated price of one 30-second ElevenLabs sound effect
+    max_cost_per_video_usd: float = 2.0  # paid music / sounds stop when the video has cost this much (0 = no cap)
     # Quran Recitation mode (recommended on a separate YouTube channel)
     quran_surah: int = 0                 # 0 = rotate curated surahs; 1-114 = specific surah
     quran_reciter: str = "Alafasy_128kbps"
@@ -171,6 +182,14 @@ class MeditationSettings:
             problems.append(f"resolution must be one of {', '.join(RESOLUTIONS)}")
         if not 1 <= self.scenes_per_video <= 40:
             problems.append("scenes_per_video must be 1-40")
+        if not 0 <= self.ai_music_tracks <= 6:
+            problems.append("ai_music_tracks must be 0-6")
+        if not 1 <= self.ai_music_track_minutes <= 5:
+            problems.append("ai_music_track_minutes must be 1-5")
+        if not 0 <= self.music_avoid_recent <= 100:
+            problems.append("music_avoid_recent must be 0-100")
+        if self.max_cost_per_video_usd < 0 or self.ai_music_price_per_min < 0 or self.ai_sfx_cost_usd < 0:
+            problems.append("costs and budgets cannot be negative")
         if not 0 <= self.min_seo_score <= 100:
             problems.append("min_seo_score must be 0-100")
         if not 4 <= self.scenic_clips_count <= 40:

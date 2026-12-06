@@ -430,8 +430,22 @@ def _script_schema() -> dict:
                     "base_hz": {"type": "number"}, "chord": {"type": "array", "items": {"type": "integer"}},
                     "beat_hz": {"type": "number"}, "rain": {"type": "number"}, "ocean": {"type": "number"},
                     "wind": {"type": "number"}, "stream": {"type": "number"}, "bowls_per_minute": {"type": "number"},
+                    "brief": {
+                        "type": "object",
+                        "description": "the music this video gets, composed fresh for it",
+                        "properties": {
+                            "style": {"type": "string", "description": "2-5 word music style name"},
+                            "instruments": {"type": "array", "items": {"type": "string"}},
+                            "tempo_bpm": {"type": "integer"},
+                            "mood": {"type": "string"},
+                            "trend_note": {"type": "string", "description": "why this style works in the niche now"},
+                        },
+                        "required": ["style", "instruments", "tempo_bpm", "mood", "trend_note"],
+                        "additionalProperties": False,
+                    },
                 },
-                "required": ["base_hz", "chord", "beat_hz", "rain", "ocean", "wind", "stream", "bowls_per_minute"],
+                "required": ["base_hz", "chord", "beat_hz", "rain", "ocean", "wind", "stream", "bowls_per_minute",
+                             "brief"],
                 "additionalProperties": False,
             },
             "thumbnail_text": {"type": "string"},
@@ -541,7 +555,8 @@ def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str
         f"Length: {minutes:.0f} minutes. Theme sound defaults: root {th['base_hz']} Hz, chord {th['chord']} "
         f"semitones, binaural beat {th.get('beat_hz')} Hz, textures {th.get('textures')}, bowls/min {th.get('bowls')}.\n\n"
         f"{grounding}\n\n"
-        f"{variety_brief(getattr(s, 'out_root', None))}\n\n"
+        f"{variety_brief(getattr(s, 'out_root', None))}\n"
+        f"{_music_avoid(s)}\n\n"
         f"Animated scenes (only a BACKUP used when no real footage is found; pick the closest one for the "
         f"'scene' field - it never names the video):\n{scenes_txt}\n{footage_txt}\n"
         f"Rules:\n{scene_rule}\n"
@@ -556,6 +571,11 @@ def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str
         "- music: base_hz 60-300, chord = 2-5 semitone offsets from the root (-12..24), beat_hz 0.5-16 "
         "(delta 1-4 sleep, theta 4-8 meditation, alpha 8-12 relaxation, 12-15 focus), textures 0-0.8 "
         "(0 = off), bowls_per_minute 0-4.\n"
+        "- music.brief: the instrumental music composed for THIS video, as the top channels of this niche use "
+        "now: style (2-5 words, e.g. 'felt piano lullaby', 'handpan meditation', 'nordic ambient strings'), "
+        "2-4 instruments, tempo_bpm 40-100 (sleep 45-60, meditation 50-66, relaxation 60-75, focus 70-90), "
+        "mood (3 words) and trend_note. It must suit the place and purpose and differ from the styles of the "
+        "channel's last videos listed above. Never vocals.\n"
         "- thumbnail_text: 1-3 big words in the style of top channels (max 20 characters), strictly truthful "
         "(e.g. 'HEAVY RAIN NIGHT', 'NORWAY 4K', 'SNOWY CABIN'); thumbnail_sub: max 40 characters, short truthful "
         "benefit line.\n"
@@ -654,7 +674,8 @@ def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
     music = {"base_hz": round(_clamp(m.get("base_hz"), 60, 300, th["base_hz"]), 2), "chord": chord,
              "beat_hz": round(_clamp(m.get("beat_hz"), 0.5, 16, th.get("beat_hz") or 6), 2),
              "textures": {k: v for k, v in textures.items() if v > 0},
-             "bowls": round(_clamp(m.get("bowls_per_minute"), 0, 4, th.get("bowls") or 0), 2)}
+             "bowls": round(_clamp(m.get("bowls_per_minute"), 0, 4, th.get("bowls") or 0), 2),
+             "brief": _music_brief(m.get("brief"), th, s, concept)}
     return {"scenes": scenes, "music": music,
             "place": " ".join(str(data.get("place") or "").split())[:80],
             "title_idea": " ".join(str(data.get("title_idea") or "").split())[:100],
@@ -722,7 +743,8 @@ def local_script(concept: dict, minutes: float, s, slug: str) -> dict:
     names = rng.sample(_LOCAL_CHAPTERS.get(th.get("purpose", ""), _LOCAL_CHAPTERS["relaxation"]), 4)
     return {"scenes": scenes, "place": "", "title_idea": "",
             "music": {"base_hz": th["base_hz"], "chord": list(th["chord"]), "beat_hz": th.get("beat_hz") or 6,
-                      "textures": dict(th.get("textures") or {}), "bowls": th.get("bowls") or 0},
+                      "textures": dict(th.get("textures") or {}), "bowls": th.get("bowls") or 0,
+                      "brief": _music_brief(None, th, s, slug)},
             "thumbnail_text": th["label"][:20], "thumbnail_sub": "",
             "chapters": clean_chapters([{"minute": i * q, "title": n} for i, n in enumerate(names)], minutes),
             "creative_notes": "local planner (Claude not used)"}
@@ -734,7 +756,24 @@ def sound_recipe(concept: dict, plan: dict) -> dict:
     m = plan["music"]
     th.update(base_hz=m["base_hz"], chord=m["chord"], beat_hz=m["beat_hz"],
               textures=m["textures"], bowls=m["bowls"])
+    th["key"] = concept["theme"]
+    if m.get("brief"):
+        th["music_brief"] = m["brief"]
     return th
+
+
+def _music_avoid(s) -> str:
+    from meditation import music_ai
+    return music_ai.avoid_text(getattr(s, "out_root", None), int(getattr(s, "music_avoid_recent", 10) or 10))
+
+
+def _music_brief(raw, th: dict, s, seed) -> dict:
+    """The video's music brief: Claude's, unless it is missing or repeats a recent video's style."""
+    from meditation import music_ai
+    recent = music_ai.recent_styles(getattr(s, "out_root", None), int(getattr(s, "music_avoid_recent", 10) or 10))
+    if not isinstance(seed, str):
+        seed = str((seed or {}).get("angle") or (seed or {}).get("theme") or "")
+    return music_ai.clean_brief(raw, th, recent, seed)
 
 
 # ── stage: SEO ──────────────────────────────────────────────────────────────────

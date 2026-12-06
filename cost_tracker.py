@@ -106,6 +106,20 @@ def compute_cost(model: str, input_tokens: int, output_tokens: int) -> float:
     return (input_tokens * pricing["input"] + output_tokens * pricing["output"]) / 1_000_000
 
 
+# The meditation pipeline runs one video per process: it sets this so costs logged deep inside a step
+# (e.g. the footage Vision check) still count toward that video.
+_default_slug = ""
+
+
+def set_default_slug(slug: str) -> None:
+    global _default_slug
+    _default_slug = slug or ""
+
+
+def _slug_for(stage: str, slug: str) -> str:
+    return slug or (_default_slug if (stage or "").startswith("meditation_") else "")
+
+
 def log_usage(
     stage: str,
     model: str,
@@ -117,6 +131,7 @@ def log_usage(
 ) -> float:
     """Append one API call entry. Returns cost in USD."""
     cost = compute_cost(model, input_tokens, output_tokens)
+    slug = _slug_for(stage, slug)
     _migrate_json_once()
     _insert_entries([{
         "id":            str(uuid.uuid4()),
@@ -270,6 +285,7 @@ def anthropic_preflight() -> tuple[bool, str]:
 
 def log_fixed_cost(stage: str, model: str, cost_usd: float, slug: str = "", keyword: str = "") -> None:
     """Record a non-token API cost (e.g. one AI image) so it counts toward the monthly budget."""
+    slug = _slug_for(stage, slug)
     _migrate_json_once()
     _insert_entries([{
         "id": str(uuid.uuid4()), "timestamp": datetime.utcnow().isoformat(),

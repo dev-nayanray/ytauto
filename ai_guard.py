@@ -34,6 +34,8 @@ FEATURES: dict[str, dict] = {
                             "stages": ("meditation_",), "background": False},
     "meditation_vision": {"label": "Meditation: footage beauty check (Vision)",
                           "stages": ("meditation_vision",), "background": False},
+    "meditation_music": {"label": "Meditation: AI music + nature sounds (ElevenLabs)",
+                         "stages": ("meditation_music", "meditation_sfx"), "background": False},
     "tutorial_planner": {"label": "Tutorial Studio: lesson planner", "stages": ("tutorial_plan",),
                          "background": False},
     "channel_seo_ai": {"label": "Channel SEO (analyze / generate)", "stages": ("channel_seo",),

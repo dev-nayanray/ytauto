@@ -64,6 +64,7 @@ class MusicResult:
     music_categories_used: list[str] = field(default_factory=list)
     provider: str = "ambient"
     music_fade_out_minutes: int = 0
+    ai_music: dict = field(default_factory=dict)    # brief + generated / reused / rejected tracks + cost
 
 
 # ── folder scaffolding & asset discovery ────────────────────────────────────────
@@ -174,7 +175,9 @@ def available_assets(s, theme: dict | None = None) -> dict:
 
 def _active_ai_music_provider(s) -> str | None:
     prov = getattr(s, "music_provider", "library")
-    if prov == "elevenlabs" and os.environ.get("ELEVENLABS_API_KEY", "").strip():
+    # "library" = your own music/ files first, then fresh AI music when an ElevenLabs key is set
+    if (prov in ("library", "elevenlabs") and getattr(s, "ai_music", True)
+            and os.environ.get("ELEVENLABS_API_KEY", "").strip()):
         return "elevenlabs"
     if prov == "replicate" and os.environ.get("REPLICATE_API_TOKEN", "").strip():
         return "replicate"
@@ -1006,6 +1009,18 @@ def _prepare_sfx_stem_loop(src: Path, dest: Path, xfade: float = 4.0) -> Path:
     return dest
 
 
+def _ai_library_has(s, theme: dict) -> bool:
+    """Earlier AI tracks of this niche exist (reusable for free when no new one can be made)."""
+    try:
+        from meditation import music_ai
+        root = music_ai.library_dir(s)
+        niche = music_ai.niche_of(theme)
+        return any(t.get("niche") == niche and (root / t["file"]).exists()
+                   for t in music_ai.load_index(root)["tracks"])
+    except Exception:
+        return False
+
+
 def build_soundtrack(theme: dict, duration_s: float, work: Path, s, slug: str) -> MusicResult:
     """
     Build the final AAC soundtrack of exactly *duration_s* seconds using the 3-bus mixer:
@@ -1023,8 +1038,14 @@ def build_soundtrack(theme: dict, duration_s: float, work: Path, s, slug: str) -
     sfx_dir = getattr(s, "sfx_path", s.music_path.parent / "sfx")
     wanted_stems = list(theme.get("sfx_stems") or [])
     for st in wanted_stems:
-        if not sfx_tracks(sfx_dir, [st]):
-            fetch_sfx_stem(st, sfx_dir)
+        have = len(sfx_tracks(sfx_dir, [st]).get(st, []))
+        if not have and fetch_sfx_stem(st, sfx_dir):
+            have = 1
+        try:                                        # real-sounding recordings instead of synthesised noise
+            from meditation import music_ai
+            music_ai.ensure_sfx_stem(st, sfx_dir, s, slug, have=have)
+        except Exception as exc:
+            logger.debug(f"AI nature sound '{st}' skipped: {exc}")
     found_stems = sfx_tracks(sfx_dir, wanted_stems)
     chosen_stems: list[tuple[str, Path]] = []
     for st_name, files in list(found_stems.items())[:3]:
@@ -1044,11 +1065,20 @@ def build_soundtrack(theme: dict, duration_s: float, work: Path, s, slug: str) -
         tracks = library_tracks(s.music_path, categories=cats)
         if tracks:
             provider = "library"
+    ai_report: dict = {}
     if not tracks and (cats is None or len(cats) > 0):
-        ai_tracks = generate_ai_music_tracks(theme, work, s, count=3)
+        prov = _active_ai_music_provider(s)
+        if prov == "elevenlabs" or (getattr(s, "music_provider", "library") in ("library", "elevenlabs")
+                                    and getattr(s, "ai_music", True) and _ai_library_has(s, theme)):
+            from meditation import music_ai
+            ai_tracks, ai_report = music_ai.tracks_for_video(theme, work, s, slug)
+            if ai_report.get("skipped"):
+                logger.info(f"AI music: {ai_report['skipped']}")
+        else:
+            ai_tracks = generate_ai_music_tracks(theme, work, s, count=3)
         if ai_tracks:
             tracks = ai_tracks
-            provider = _active_ai_music_provider(s) or "ai_music"
+            provider = "elevenlabs" if ai_report else (prov or "ai_music")
 
     xfade = 6.0
     fade_out_min = int(getattr(s, "music_fade_out_minutes", 0) or 0)
@@ -1094,7 +1124,7 @@ def build_soundtrack(theme: dict, duration_s: float, work: Path, s, slug: str) -
                 tail + _linear_loudnorm(loop, float(s.loudness_lufs)),
                 "-c:a", "aac", "-b:a", "192k", "-ar", str(SR), str(out))
         logger.info("Meditation music: generated ambient soundtrack")
-        return MusicResult(out, duration_s, library_tracks=[], ambient=True, provider="ambient")
+        return MusicResult(out, duration_s, library_tracks=[], ambient=True, provider="ambient", ai_music=ai_report)
 
     args: list[str] = []
     chain: list[str] = []
@@ -1162,4 +1192,5 @@ def build_soundtrack(theme: dict, duration_s: float, work: Path, s, slug: str) -
         music_categories_used=cats_used,
         provider=provider if playlist else ("sfx" if stem_names else "ambient"),
         music_fade_out_minutes=fade_out_min,
+        ai_music=ai_report,
     )

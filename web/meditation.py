@@ -51,6 +51,11 @@ def _videos(limit: int = 50) -> list[dict]:
         states = {r["slug"]: r for r in _db.get_video_states() if r["slug"].startswith("med_")}
     except Exception:
         states = {}
+    try:
+        from meditation import music_ai
+        costs = music_ai.video_costs()
+    except Exception:
+        costs = {}
     out = []
     for d in sorted((p for p in s.out_root.iterdir() if p.is_dir() and p.name.startswith("med_")),
                     key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
@@ -106,8 +111,20 @@ def _videos(limit: int = 50) -> list[dict]:
             "thumbnail_pick": man.get("thumbnail_pick"),
             "quality": (read_json(d / "quality_report.json", default={}) or {}).get("summary"),
             "place": (plan.get("plan") or {}).get("place"),
+            "music_brief": man.get("music_brief") or ((plan.get("plan") or {}).get("music") or {}).get("brief"),
+            "ai_music": {k: v for k, v in (man.get("ai_music") or {}).items() if k != "brief"},
+            "cost": costs.get(d.name),
         })
     return out
+
+
+def _music_costs(s) -> dict:
+    try:
+        from meditation import music_ai
+        return {"estimate": music_ai.estimate(s), "library": music_ai.library_summary(s),
+                "elevenlabs": bool(music_ai.api_key())}
+    except Exception as exc:
+        return {"error": str(exc)}
 
 
 @router.get("/api/meditation/status")
@@ -153,6 +170,7 @@ async def meditation_status() -> JSONResponse:
         "pexels": bool(os.environ.get("PEXELS_API_KEY")),
         "pixabay": bool(os.environ.get("PIXABAY_API_KEY")),
         "freesound": bool(os.environ.get("FREESOUND_API_KEY")),
+        "music_costs": await asyncio.to_thread(_music_costs, s),
         "disk_free_gb": round(__import__("meditation.pipeline", fromlist=["free_gb"]).free_gb(s.out_root), 1),
         "typical_mbps": __import__("meditation.pipeline", fromlist=["TYPICAL_MBPS"]).TYPICAL_MBPS,
         "schedule": sched,
@@ -183,6 +201,52 @@ async def meditation_init_libraries() -> JSONResponse:
         "sfx_dir": str(s.sfx_path),
         "footage_vault_dir": str(s.footage_vault_path),
     })
+
+
+@router.get("/api/meditation/cost-estimate")
+async def meditation_cost_estimate(minutes: float | None = None) -> JSONResponse:
+    """What the next video will probably cost (Claude + Vision + music + nature sounds) and a 30-day forecast."""
+    from meditation import music_ai
+    s = _s()
+    est = await asyncio.to_thread(music_ai.estimate, s, minutes)
+    return JSONResponse(est)
+
+
+@router.post("/api/meditation/audio-import")
+async def meditation_audio_import(request: Request) -> JSONResponse:
+    """Add your own royalty-free / CC0 recording to sfx/<stem>/ or music/<category>/ after a quality check."""
+    from meditation import music_ai
+    from meditation.music import AUDIO_EXTS, MUSIC_CATEGORIES, SFX_STEMS
+    s = _s()
+    try:
+        form = await request.form()
+    except Exception as exc:
+        return JSONResponse({"error": f"send the file as a form upload ({exc})"}, status_code=400)
+    folder = str(form.get("folder") or "")
+    up = form.get("file")
+    if folder in SFX_STEMS:
+        dest_dir = s.sfx_path / folder
+    elif folder in MUSIC_CATEGORIES:
+        dest_dir = s.music_path / folder
+    else:
+        return JSONResponse({"error": "folder must be a nature sound or a music category"}, status_code=400)
+    name = Path(str(getattr(up, "filename", "") or "")).name
+    if not up or not hasattr(up, "read") or Path(name).suffix.lower() not in AUDIO_EXTS:
+        return JSONResponse({"error": "choose an audio file (" + ", ".join(sorted(AUDIO_EXTS)) + ")"}, status_code=400)
+    data = await up.read()
+    if not 20_000 <= len(data) <= 300_000_000:
+        return JSONResponse({"error": "the file must be between 20 KB and 300 MB"}, status_code=400)
+    safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in name)[:120]
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / safe
+    dest.write_bytes(data)
+    q = await asyncio.to_thread(music_ai.check_track, dest)
+    bad = [p for p in q.get("problems") or [] if folder not in SFX_STEMS or "repeated" not in p]
+    if bad:
+        dest.unlink(missing_ok=True)
+        return JSONResponse({"error": "rejected by the quality check: " + "; ".join(bad), "quality": q},
+                            status_code=400)
+    return JSONResponse({"ok": True, "saved": str(dest.relative_to(dest_dir.parent.parent)), "quality": q})
 
 
 @router.post("/api/meditation/storyboard")
