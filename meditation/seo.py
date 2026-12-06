@@ -218,7 +218,8 @@ def rescore_video(out_dir, settings, use_llm: bool = True) -> dict:
     from meditation import seo_score
     base = template_metadata(theme, minutes, settings, random.Random(out_dir.name))
     before = seo_score.score_metadata(meta, seo_context(theme, minutes, settings, concept, plan, base))["score"]
-    new = optimize(dict(meta), intro, describe, theme, minutes, settings, out_dir.name, concept, plan, base, use_llm)
+    new = optimize(dict(meta), intro, describe, theme, minutes, settings, out_dir.name, concept, plan, base, use_llm,
+                   own_titles=[meta.get("title") or ""])
     atomic_write_json(out_dir / "seo.json", new)
     return {"before": before, "after": new["seo_score"], "title": new["title"]}
 
@@ -278,7 +279,8 @@ def seo_context(theme: dict, minutes: float, settings, concept: dict | None, pla
 
 
 def optimize(meta: dict, intro: str, describe, theme: dict, minutes: float, settings, slug: str,
-             concept: dict | None, plan: dict | None, base: dict, use_llm: bool) -> dict:
+             concept: dict | None, plan: dict | None, base: dict, use_llm: bool,
+             own_titles: list[str] | None = None) -> dict:
     """
     Score the metadata (meditation.seo_score) and bring it to 100: fix what can be fixed from known
     facts, and when rules still fail ask Claude to rewrite the title / intro / tags (twice at most).
@@ -287,6 +289,11 @@ def optimize(meta: dict, intro: str, describe, theme: dict, minutes: float, sett
     import content_policy
     from meditation import seo_score
     ctx = seo_context(theme, minutes, settings, concept, plan, base)
+    if own_titles:                                     # re-scoring: the video's own old title is not "another" one
+        ctx["recent_titles"] = [t for t in ctx["recent_titles"] if t not in own_titles]
+
+    def rank(r: dict) -> tuple:                        # a truthful version always beats an untrue one
+        return (all(c["ok"] for c in r["checks"] if c["id"] == "truthful"), r["score"])
     best = seo_score.complete_metadata(meta, ctx)
     result = seo_score.score_metadata(best, ctx)
     for _ in range(2 if use_llm else 0):
@@ -307,7 +314,7 @@ def optimize(meta: dict, intro: str, describe, theme: dict, minutes: float, sett
             continue
         cand = seo_score.complete_metadata(cand, ctx)
         r = seo_score.score_metadata(cand, ctx)
-        if r["score"] > result["score"]:
+        if rank(r) > rank(result):
             best, result, intro = cand, r, cand_intro
             best["written_by"] = "claude"
     best["seo_score"] = result["score"]

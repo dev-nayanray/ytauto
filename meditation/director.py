@@ -903,7 +903,11 @@ def repair_seo(meta: dict, failed: list[dict], facts: dict, s, slug: str) -> dic
         f"Facts: {json.dumps(facts, ensure_ascii=False)}\n\n"
         f"Current title: {meta.get('title')}\nCurrent description intro: {meta.get('intro') or ''}\n"
         f"Current tags: {', '.join(meta.get('tags') or [])}\n\n"
-        "Failed rules:\n" + "\n".join(f"- {c['label']}: {c['tip']}" for c in failed) + "\n\n"
+        "Failed rules:\n" + "\n".join(f"- {c['label']}: {c['tip']}" for c in failed) + "\n"
+        + ("IMPORTANT: the video does NOT contain the things listed after 'remove:' above. Do not use those words "
+           "anywhere - not in the title, not in the description, not in any tag, not even as a search phrase.\n"
+           if any(c.get("id") == "truthful" for c in failed) else "")
+        + "\n"
         "Return title (45-90 characters, main search phrase first, the length at the end), description "
         "(the intro only: 3 short paragraphs, 220-320 words, the main search phrase in the first sentence; "
         "chapters, credits and hashtags are added automatically) and 20-30 tags."

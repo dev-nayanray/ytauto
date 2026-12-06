@@ -70,3 +70,32 @@ def test_search_words_for_things_not_in_the_video_never_become_tags():
                                         "tags": ["aurora sleep", "rain sounds"]}, ctx)
     assert not any(w in " ".join(meta["tags"]).lower() for w in ("aurora", "ocean", "stars"))
     assert "rain sounds" in meta["tags"] and "sleep music" in meta["tags"]
+
+
+def test_untrue_chapter_titles_are_renamed_and_links_are_not_claims():
+    ctx = {"evidence_visual": "frozen lake rushes, heavy snowfall in white winter forest",
+           "evidence_audio": "wind pads", "on_screen": ["rushes on frozen lake", "heavy snowfall in white winter forest"]}
+    desc = ("Snowy night.\n\nChapters:\n0:00 Settle in under the Northern Lights\n15:00 Soft snow on a still night\n"
+            "40:00 Drifting beneath the stars\n\nVideo by Tom: https://www.pexels.com/video/aurora-borealis-123/")
+    out = seo_score.fix_chapters(desc, ctx)
+    assert "Northern Lights" not in out and "stars" not in out
+    assert "0:00 Rushes on frozen lake" in out and "15:00 Soft snow on a still night" in out
+    assert "aurora-borealis-123" in out                                   # credits are kept as they are
+    assert seo_score.unsupported_subjects(out, ctx["evidence_visual"], ctx["evidence_audio"]) == []
+
+
+def test_rescoring_prefers_a_truthful_rewrite_over_its_own_untrue_title(monkeypatch, tmp_path):
+    from meditation import director, settings as ms
+    s = ms.MeditationSettings()
+    s.output_dir = str(tmp_path)
+    old = {"title": "Cozy Cabin With Festive Lights Fireplace Ambience | 90 Minutes", "description": "x",
+           "tags": [], "playlist": "p"}
+    rewrite = {"title": "Cozy Cabin Fireplace Ambience With Night Rain | 90 Minutes",
+               "description": "Cozy cabin fireplace ambience with rain.", "tags": ["cozy cabin fireplace ambience"]}
+    monkeypatch.setattr(director, "repair_seo", lambda *a, **k: dict(rewrite))
+    th = dict(THEMES["cozy_fireplace"], audio_used=["rain", "fire crackling fireplace"])
+    plan = {"footage_seen": ["wood stove fire flames", "snowy cabin porch"]}
+    out = seo.optimize(dict(old), "x", lambda i: i, th, 90, s, "med_t", {"keywords": ["cozy cabin fireplace ambience"]},
+                       plan, {"tags": [], "hashtags": []}, use_llm=True, own_titles=[old["title"]])
+    assert "Festive" not in out["title"]
+    assert next(c for c in out["seo_checks"] if c["id"] == "truthful")["ok"]

@@ -91,7 +91,8 @@ _NEGATION = re.compile(r"\b(no|without|not|never|free of|instead of)\b[\w\s,'-]{
 
 def unsupported_subjects(text: str, visual: str, audio: str) -> list[str]:
     """Subjects *text* names that the footage (*visual*) / soundtrack (*audio*) do not have.
-    'no thunder' or 'without birds' is not a claim."""
+    'no thunder' or 'without birds' is not a claim, and neither is a web address (credit links)."""
+    text = re.sub(r"https?://\S+", " ", text or "")
     out = []
     for name, claim, evidence, where in SUBJECTS:
         named = False
@@ -112,6 +113,40 @@ def is_true(text: str, ctx: dict) -> bool:
     if "evidence_visual" not in ctx and "evidence_audio" not in ctx:
         return True
     return not unsupported_subjects(text, ctx.get("evidence_visual") or "", ctx.get("evidence_audio") or "")
+
+
+_NEUTRAL_CHAPTERS = ["Settling in", "Slow and steady", "Deeper calm", "Quiet stillness", "Resting easy",
+                     "Into the night", "Gentle drift", "Until morning"]
+
+
+def fix_chapters(desc: str, ctx: dict) -> str:
+    """Rename chapter lines that name something the video doesn't have after what is really on screen."""
+    if "evidence_visual" not in ctx and "evidence_audio" not in ctx:
+        return desc
+    seen = [str(x) for x in ctx.get("on_screen") or [] if x and is_true(str(x), ctx)]
+    used: set[str] = set()
+
+    def new_title(i: int) -> str:
+        for cand in [*seen[i:], *seen[:i], *_NEUTRAL_CHAPTERS]:
+            name = " ".join(cand.split()[:6])[:40].strip(" ,.")
+            name = name[:1].upper() + name[1:]
+            if name and name.lower() not in used:
+                used.add(name.lower())
+                return name
+        return "Quiet rest"
+
+    lines = desc.split("\n")
+    n = 0
+    for i, line in enumerate(lines):
+        m = re.match(r"^(\s*\d{1,2}:\d{2}(?::\d{2})?\s+)(.+)$", line)
+        if not m:
+            continue
+        if not is_true(m.group(2), ctx):
+            lines[i] = m.group(1) + new_title(n)
+        else:
+            used.add(m.group(2).strip().lower())
+        n += 1
+    return "\n".join(lines)
 
 
 def _false_claims(text: str, ctx: dict) -> list[str]:
@@ -240,7 +275,7 @@ def complete_metadata(meta: dict, ctx: dict) -> dict:
     on_screen = [str(x) for x in ctx.get("on_screen") or [] if x]
     meta["title"] = _fix_title(str(meta.get("title") or ctx.get("theme_label") or ""), kw, length_text,
                                sorted(on_screen[:6], key=len))
-    desc = str(meta.get("description") or "")
+    desc = fix_chapters(str(meta.get("description") or ""), ctx)
     for rx, _ in _FALSE_CLAIMS[:2]:
         desc = rx.sub("", desc)
     if kw and not keyword_in(kw, desc[:150]):
