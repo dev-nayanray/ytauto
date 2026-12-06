@@ -56,8 +56,68 @@ def tag_chars(tags: list[str]) -> int:
     return sum(len(t) + (2 if " " in t else 0) for t in tags) + max(0, len(tags) - 1)
 
 
+# Things a title / description / tag may only name when the video really has them:
+# (name, claim pattern, evidence pattern, where the evidence must be: "visual", "audio" or "any").
+SUBJECTS = [
+    ("aurora / northern lights", r"\baurora|\bnorthern lights", r"aurora|northern lights", "visual"),
+    ("lake", r"\blakes?\b", r"\blakes?\b", "visual"),
+    ("waterfall", r"\bwaterfalls?\b", r"waterfall", "visual"),
+    ("mountains", r"\bmountains?\b", r"mountain|\bpeaks?\b|alps|summit|ridge", "visual"),
+    ("snow", r"\bsnow(y|fall|ing|flakes?)?\b", r"snow|frost|\bice\b|\bicy\b|blizzard", "visual"),
+    ("candles", r"\bcandle(s|light|lit)?\b", r"candle", "visual"),
+    ("festive lights", r"\b(festive|christmas|fairy|holiday) lights\b", r"festive|christmas|fairy|string lights", "visual"),
+    ("cabin", r"\bcabins?\b", r"cabin|cottage|chalet|\bhut\b|wooden house|log house|lodge", "visual"),
+    ("forest", r"\bforests?\b|\bwoods\b", r"forest|woods|trees|pine|foliage|jungle", "visual"),
+    ("stars / milky way", r"\bmilky way\b|\bstarry\b|\bstars\b", r"\bstar|milky way|night sky", "visual"),
+    ("moon", r"\bmoon(lit|light)?\b", r"\bmoon", "visual"),
+    ("city", r"\bcity\b", r"city|street|urban", "visual"),
+    ("ocean / beach", r"\b(ocean|seaside|beach|coast(al)?)\b|\bsea\b", r"ocean|\bsea\b|beach|coast|shore|\bwaves?\b", "any"),
+    ("rain", r"\brain(y|fall|drops?)?\b", r"\brain", "any"),
+    ("fireplace", r"\bfireplace\b|\bfire\b", r"fire|flame|stove", "any"),
+    ("crackling fire sound", r"\bcrackl", r"fire|crackl", "audio"),
+    ("thunder", r"\bthunder(storm)?s?\b", r"thunder", "audio"),
+    ("piano", r"\bpiano\b", r"piano", "audio"),
+    ("birdsong", r"\bbird(s|song)?\b", r"bird", "audio"),
+    ("singing bowls", r"\b(singing|tibetan) bowls?\b", r"bowl", "audio"),
+    ("handpan", r"\bhandpan\b", r"handpan", "audio"),
+    ("guitar", r"\bguitar\b", r"guitar", "audio"),
+    ("harp", r"\bharp\b", r"harp", "audio"),
+    ("cello", r"\bcello\b", r"cello", "audio"),
+    ("flute", r"\bflute\b", r"flute|shakuhachi|bansuri|\bney\b", "audio"),
+    ("kalimba", r"\bkalimba\b", r"kalimba", "audio"),
+]
+_NEGATION = re.compile(r"\b(no|without|not|never|free of|instead of)\b[\w\s,'-]{0,20}$", re.I)
+
+
+def unsupported_subjects(text: str, visual: str, audio: str) -> list[str]:
+    """Subjects *text* names that the footage (*visual*) / soundtrack (*audio*) do not have.
+    'no thunder' or 'without birds' is not a claim."""
+    out = []
+    for name, claim, evidence, where in SUBJECTS:
+        named = False
+        for m in re.finditer(claim, text or "", re.I):
+            if not _NEGATION.search((text or "")[max(0, m.start() - 30):m.start()]):
+                named = True
+                break
+        if not named:
+            continue
+        pool = {"visual": visual, "audio": audio, "any": f"{visual} {audio}"}[where]
+        if not re.search(evidence, pool or "", re.I):
+            out.append(f"{name} (not in the {'footage' if where == 'visual' else 'audio' if where == 'audio' else 'video'})")
+    return out
+
+
+def is_true(text: str, ctx: dict) -> bool:
+    """False when *text* names something the video doesn't have (only judged when the evidence is known)."""
+    if "evidence_visual" not in ctx and "evidence_audio" not in ctx:
+        return True
+    return not unsupported_subjects(text, ctx.get("evidence_visual") or "", ctx.get("evidence_audio") or "")
+
+
 def _false_claims(text: str, ctx: dict) -> list[str]:
     found = [name for rx, name in _FALSE_CLAIMS if rx.search(text or "")]
+    if "evidence_visual" in ctx or "evidence_audio" in ctx:
+        found += unsupported_subjects(text, ctx.get("evidence_visual") or "", ctx.get("evidence_audio") or "")
     for word in ctx.get("forbidden_words") or []:
         if re.search(rf"\b{re.escape(word)}\b", text or "", re.I):
             found.append(word)
@@ -194,7 +254,7 @@ def complete_metadata(meta: dict, ctx: dict) -> dict:
         uses = ctx.get("uses") or []
         if uses:
             extra.append("Perfect for: " + ", ".join(uses) + ".")
-        more = [k for k in ctx.get("keywords") or [] if isinstance(k, str)][1:8]
+        more = [k for k in ctx.get("keywords") or [] if isinstance(k, str) and is_true(k, ctx)][1:8]
         if more:
             extra.append("You may also be looking for: " + ", ".join(more) + ".")
         extra.append("How to listen: lower the volume, dim the lights and let the sound play in the background; "
@@ -211,10 +271,11 @@ def complete_metadata(meta: dict, ctx: dict) -> dict:
         for h in tags_have[HASHTAGS[1]:]:
             desc = re.sub(rf"(?<!\w){re.escape(h)}(?!\w)\s?", "", desc, count=1)
     meta["description"] = desc.strip()
-    pool = [*(meta.get("tags") or [])]
+    pool = [t for t in meta.get("tags") or [] if is_true(str(t), ctx)]
     if kw:
         pool.insert(0, kw)
-    meta["tags"] = fit_tags(pool, [*(ctx.get("keywords") or []), *(ctx.get("extra_tags") or [])])
+    extra = [t for t in [*(ctx.get("keywords") or []), *(ctx.get("extra_tags") or [])] if is_true(str(t), ctx)]
+    meta["tags"] = fit_tags(pool, extra)
     if not meta.get("playlist") and ctx.get("playlist"):
         meta["playlist"] = ctx["playlist"]
     return meta

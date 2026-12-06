@@ -203,6 +203,10 @@ def rescore_video(out_dir, settings, use_llm: bool = True) -> dict:
     if not plan.get("footage_seen"):
         plan["footage_seen"] = med_footage.chosen_descriptions(out_dir / "work")
     theme = THEMES.get(man.get("theme") or concept.get("theme") or "") or THEMES["deep_sleep"]
+    if plan.get("music") and concept.get("theme") in THEMES:
+        from meditation.director import sound_recipe
+        theme = sound_recipe(concept, plan)            # the sound this video was really made with
+    theme = dict(theme, audio_used=audio_used(theme, man))
     minutes = float(man.get("minutes") or meta.get("minutes") or saved.get("minutes") or 60)
     desc = str(meta.get("description") or "")
     cut = min((i for i in (desc.find(m) for m in _BODY_MARKERS) if i > 0), default=len(desc))
@@ -219,6 +223,30 @@ def rescore_video(out_dir, settings, use_llm: bool = True) -> dict:
     return {"before": before, "after": new["seo_score"], "title": new["title"]}
 
 
+def audio_used(theme: dict, manifest: dict | None = None) -> list[str]:
+    """Everything the soundtrack really contains: nature layers (synth or real), real SFX stems, the
+    built-in instruments, AI music instruments and library categories. *manifest*: a finished video's
+    manifest.json (else the pipeline's theme["audio_used"] or what the theme itself produces)."""
+    if manifest is None and theme.get("audio_used") is not None:
+        return list(theme["audio_used"])
+    from meditation import music as med_music
+    man = manifest or {}
+    out = [f"{k} {med_music.LAYER_NAMES.get(k, k)}" for k in med_music.nature_layers(theme)]
+    out += [str(st).replace("_", " ") for st in man.get("sfx_stems") or []]
+    if theme.get("bowls"):
+        out.append("singing bowls")
+    ai = man.get("ai_music") or {}
+    brief = man.get("music_brief") or theme.get("music_brief") or {}
+    if ai.get("generated") or ai.get("reused"):
+        out += [brief.get("style", "")] + list(brief.get("instruments") or [])
+    lib = [t for t in man.get("library_tracks") or [] if t]
+    if lib and man.get("music_provider") == "library":
+        out += list(theme.get("music_categories") or []) + lib
+    if not (ai.get("generated") or ai.get("reused") or (lib and man.get("music_provider") == "library")):
+        out += med_music.built_in_instruments(theme)   # the studio engine plays these
+    return [x for x in out if x]
+
+
 def seo_context(theme: dict, minutes: float, settings, concept: dict | None, plan: dict | None,
                 base: dict) -> dict:
     """The facts the SEO score and its repair work from (all of them true for this video)."""
@@ -226,8 +254,14 @@ def seo_context(theme: dict, minutes: float, settings, concept: dict | None, pla
     textures = list((theme.get("textures") or {}).keys())
     sound = ", ".join(t.replace("_", " ") for t in textures) or "a calm ambient soundscape"
     wave = brainwave_label(theme.get("beat_hz")) if getattr(settings, "binaural", False) else ""
+    from meditation import seo_score
+    evidence = {"evidence_visual": " ".join([*on_screen(plan), (plan or {}).get("place") or ""]),
+                "evidence_audio": " ".join(audio_used(theme))}
     return {
-        "keywords": [k for k in (concept or {}).get("keywords") or [] if isinstance(k, str)],
+        # a search phrase naming something the video doesn't have ("aurora night") is never used
+        "keywords": [k for k in (concept or {}).get("keywords") or []
+                     if isinstance(k, str) and seo_score.is_true(k, evidence)],
+        **evidence,
         "theme_label": theme["label"], "length_text": length_label(minutes),
         "recent_titles": recent_creative(getattr(settings, "out_root", None))["titles"][-30:],
         "on_screen": on_screen(plan),
@@ -261,6 +295,7 @@ def optimize(meta: dict, intro: str, describe, theme: dict, minutes: float, sett
         from meditation.director import repair_seo
         failed = [c for c in result["checks"] if not c["ok"]]
         facts = {k: ctx[k] for k in ("keywords", "theme_label", "length_text", "on_screen", "sound_line", "uses")}
+        facts["sounds_really_in_the_audio"] = ctx.get("evidence_audio", "")
         facts["place"] = (plan or {}).get("place") or ""
         new = repair_seo(dict(best, intro=intro), failed, facts, settings, slug)
         if not new:

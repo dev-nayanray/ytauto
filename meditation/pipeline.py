@@ -414,6 +414,9 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             prog.start("music", detail=(f"composing {mb.get('style')} ({', '.join(mb.get('instruments') or [])})"
                                         if mb else ""))
             music = med_music.build_soundtrack(th, duration, work, s, slug)
+            th["audio_used"] = med_seo.audio_used(th, {"sfx_stems": music.sfx_stems, "ai_music": music.ai_music,
+                                                    "library_tracks": music.library_tracks,
+                                                    "music_provider": music.provider})
             _state(slug, "voiced")
             soundtrack_for_short = music.path
             parts = []
@@ -465,6 +468,9 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             stage = "music"
             prog.start("music")
             music = med_music.build_soundtrack(th, duration, work, s, slug)
+            th["audio_used"] = med_seo.audio_used(th, {"sfx_stems": music.sfx_stems, "ai_music": music.ai_music,
+                                                    "library_tracks": music.library_tracks,
+                                                    "music_provider": music.provider})
             _state(slug, "voiced")
             soundtrack_for_short = music.path
             prog.done("music")
@@ -582,6 +588,9 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         policy = content_policy.check_text(f"{meta['title']}\n{meta['description']}")
         if not policy.ok:
             ok, reasons = False, reasons + policy.reasons
+        untrue = next((c for c in meta.get("seo_checks") or [] if c.get("id") == "truthful" and not c.get("ok")), None)
+        if untrue:                                     # never publish a title that promises what isn't there
+            ok, reasons = False, reasons + [f"title/description name things the video doesn't have: {untrue['tip']}"]
         if meta.get("seo_score") is not None and meta["seo_score"] < getattr(s, "min_seo_score", 0):
             missing = [c["label"] for c in meta.get("seo_checks") or [] if not c.get("ok")]
             ok, reasons = False, reasons + [f"SEO score {meta['seo_score']}/100 is below the minimum "
