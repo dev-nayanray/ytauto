@@ -3818,7 +3818,7 @@
               <div class="mt-0.5" style="color: var(--text-3);"
                    x-text="'Makes videos at the times below and uploads them to ' + (accChannels.find(c => c.id === accAssign.meditation)?.title || '(no channel assigned)')"></div>
             </div>
-            <button @click="medSched.enabled = !medSched.enabled; medSchedDirty = true" role="switch"
+            <button @click="toggleMedSchedule()" role="switch" :aria-checked="!!medSched.enabled"
                     class="relative w-11 h-6 rounded-full transition flex-shrink-0"
                     :style="medSched.enabled ? 'background:#10b981' : 'background:rgba(255,255,255,0.15)'">
               <span class="absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all" :style="medSched.enabled ? 'left:22px' : 'left:2px'"></span>
@@ -3898,7 +3898,7 @@
                    x-text="'Uploads to ' + (accChannels.find(c => c.id === accAssign.main)?.title || '(no channel assigned)')"></div>
               <div class="text-xs mt-0.5" style="color: var(--text-3);">Automatically run the pipeline every day</div>
             </div>
-            <div class="toggle-track" :class="scheduleEnabled ? 'on' : ''" @click="scheduleEnabled = !scheduleEnabled">
+            <div class="toggle-track" :class="scheduleEnabled ? 'on' : ''" @click="toggleSchedule()">
               <div class="toggle-thumb"></div>
             </div>
           </div>
@@ -7583,7 +7583,7 @@ function dash() {
       if (section === 'ops') this.loadOps();
       if (section === 'engines') this.loadEngines();
       if (section === 'meditation') this.loadMeditation();
-      if (section === 'schedule') this.loadMedSchedule();
+      if (section === 'schedule') { this.loadMedSchedule(); this.loadSchedule(); }
       if (section === 'tutorial') this.loadTutorial();
       if (['videos', 'optimizer', 'analytics', 'shorts', 'schedule'].includes(section)) this.loadViewData();
     },
@@ -9645,7 +9645,15 @@ function dash() {
       } catch(_) {}
     },
 
+    // the switch saves at once: a switched-on schedule must not wait for a separate Save click
+    async toggleSchedule() {
+      const was = this.scheduleEnabled;
+      this.scheduleEnabled = !was;
+      if (!(await this.saveSchedule())) this.scheduleEnabled = was;
+    },
+
     async saveSchedule() {
+      let ok = false;
       this.scheduleSaving = true;
       this.scheduleStatus = null;
       try {
@@ -9658,6 +9666,7 @@ function dash() {
             enabled: this.scheduleEnabled,
           }),
         });
+        ok = res.ok;
         this.scheduleStatus = res.ok ? 'saved' : 'error';
       } catch(_) {
         this.scheduleStatus = 'error';
@@ -9665,6 +9674,7 @@ function dash() {
         this.scheduleSaving = false;
         setTimeout(() => this.scheduleStatus = null, 3500);
       }
+      return ok;
     },
 
     // ── WebSocket ──────────────────────────────────────────────────────────
@@ -10129,16 +10139,27 @@ function dash() {
         if (!this.medSchedDirty) this.medSched = await (await fetch('/api/meditation/schedule')).json();
       } catch (_) {}
     },
+    async toggleMedSchedule() {
+      const was = !!this.medSched.enabled;
+      this.medSched.enabled = !was;
+      this.medSchedDirty = true;
+      if (!(await this.saveMedSchedule())) this.medSched.enabled = was;
+    },
     async saveMedSchedule() {
       const body = { enabled: !!this.medSched.enabled, upload: this.medSched.upload !== false,
                      rotation: this.medSched.rotation || [],
                      slots: (this.medSched.slots || []).map(x => ({ ...x, minutes: x.minutes || null })) };
-      const r = await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body) });
-      const d = await r.json();
-      if (r.ok) { this.medSched = d.schedule; this.medSchedDirty = false; }
-      this.medSchedMsg = r.ok ? ('✓ Saved — ' + (d.schedule.enabled ? d.schedule.slots.length + ' run(s) a day' : 'off')) : ('✗ ' + (d.error || 'Save failed'));
+      let r, d = {};
+      try {
+        r = await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body) });
+        d = await r.json();
+      } catch (e) { d = { error: String(e) }; }
+      const ok = !!(r && r.ok);
+      if (ok) { this.medSched = d.schedule; this.medSchedDirty = false; }
+      this.medSchedMsg = ok ? ('✓ Saved — ' + (d.schedule.enabled ? d.schedule.slots.length + ' run(s) a day' : 'off')) : ('✗ ' + (d.error || 'Save failed'));
       setTimeout(() => { this.medSchedMsg = ''; }, 5000);
+      return ok;
     },
     async loadChannelsOverview(refresh = false) {
       this.chOverviewLoading = true;

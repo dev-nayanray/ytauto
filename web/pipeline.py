@@ -28,18 +28,54 @@ router = APIRouter()
 _SCHEDULE_FILE = BASE / "schedule.json"
 
 
+def _read_schedule_file() -> dict:
+    try:
+        data = json.loads(_SCHEDULE_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 @router.get("/api/schedule")
 async def get_schedule() -> JSONResponse:
-    if _SCHEDULE_FILE.exists():
-        return JSONResponse(json.loads(_SCHEDULE_FILE.read_text(encoding="utf-8")))
-    return JSONResponse({"time": "09:00", "count": 1, "enabled": False})
+    cfg = _read_schedule_file()
+    return JSONResponse({"time": cfg.get("time", "09:00"), "count": cfg.get("count", 1),
+                         "enabled": bool(cfg.get("enabled", False))})
 
 
 @router.post("/api/schedule")
 async def save_schedule(request: Request) -> JSONResponse:
-    data = await request.json()
-    _atomic_write_text(_SCHEDULE_FILE, json.dumps(data, indent=2))
-    return JSONResponse({"status": "saved"})
+    """Save the main pipeline's daily run. schedule.json also holds the meditation schedule
+    ("meditation" key), so only time / count / enabled are changed and everything else is kept."""
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+    except Exception:
+        return JSONResponse({"error": "send the schedule as JSON"}, status_code=400)
+    cfg = _read_schedule_file()
+    if "time" in body:
+        t = str(body["time"] or "")
+        try:
+            hh, mm = (int(x) for x in t.split(":"))
+            if not (0 <= hh < 24 and 0 <= mm < 60):
+                raise ValueError
+        except ValueError:
+            return JSONResponse({"error": "time must be HH:MM"}, status_code=400)
+        cfg["time"] = f"{hh:02d}:{mm:02d}"
+    if "count" in body:
+        try:
+            cfg["count"] = max(1, min(int(body["count"]), 10))
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "count must be a number"}, status_code=400)
+    if "enabled" in body:
+        cfg["enabled"] = bool(body["enabled"])
+    cfg.setdefault("time", "09:00")
+    cfg.setdefault("count", 1)
+    cfg.setdefault("enabled", False)
+    _atomic_write_text(_SCHEDULE_FILE, json.dumps(cfg, indent=2))
+    return JSONResponse({"status": "saved", "time": cfg["time"], "count": cfg["count"],
+                         "enabled": cfg["enabled"]})
 
 
 @router.post("/api/run")

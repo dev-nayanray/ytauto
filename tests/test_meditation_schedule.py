@@ -101,3 +101,37 @@ def test_ai_ops_can_still_change_the_meditation_schedule(monkeypatch, tmp_path):
     r = tools.update_schedule("meditation", enabled=True, time="04:15", count=2, minutes=90)
     assert r["ok"] and [s["time"] for s in r["schedule"]["slots"]] == ["04:15", "08:15"]
     assert r["schedule"]["slots"][0]["minutes"] == 90.0
+
+
+def test_saving_the_main_schedule_keeps_the_meditation_schedule(monkeypatch, tmp_path):
+    """Saving one schedule used to rewrite schedule.json and switch the other one off."""
+    pytest.importorskip("fastapi")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from web import core, meditation as med_routes, pipeline as main_routes
+    monkeypatch.setattr(core, "BASE", tmp_path)
+    monkeypatch.setattr(med_routes, "_SCHED_STATE", tmp_path / "state.json")
+    monkeypatch.setattr(main_routes, "_SCHEDULE_FILE", tmp_path / "schedule.json")
+    app = FastAPI()
+    app.include_router(med_routes.router)
+    app.include_router(main_routes.router)
+    c = TestClient(app)
+    assert c.post("/api/meditation/schedule", json={"enabled": True, "slots": [{"time": "00:30"}]}).status_code == 200
+    assert c.post("/api/schedule", json={"time": "9:05", "count": 2, "enabled": True}).status_code == 200
+    assert c.get("/api/meditation/schedule").json()["enabled"] is True          # still on
+    assert c.get("/api/schedule").json() == {"time": "09:05", "count": 2, "enabled": True}
+    assert c.post("/api/schedule", json={"enabled": False}).status_code == 200  # the switch alone
+    assert c.get("/api/schedule").json()["time"] == "09:05"
+    assert c.get("/api/meditation/schedule").json()["enabled"] is True
+    assert c.post("/api/meditation/schedule", json={"enabled": True, "slots": [{"time": "01:00"}]}).status_code == 200
+    assert c.get("/api/schedule").json()["enabled"] is False                     # the other way round too
+    assert c.post("/api/schedule", json={"time": "25:00"}).status_code == 400
+
+
+def test_schedule_switches_save_at_once():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parent.parent / "templates" / "index.html").read_text(encoding="utf-8")
+    assert '@click="toggleMedSchedule()"' in html and '@click="toggleSchedule()"' in html
+    assert "async toggleMedSchedule()" in html and "async toggleSchedule()" in html
+    assert "medSched.enabled = !medSched.enabled; medSchedDirty = true\" role" not in html
