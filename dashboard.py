@@ -42,7 +42,7 @@ setup_logging()
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 from web import core as _core  # noqa: E402
-from web import channel_seo, growth, meditation, ops, pipeline, review, tutorial, videos, youtube  # noqa: E402
+from web import ai_guard as _ai_guard_routes, channel_seo, growth, meditation, ops, pipeline, review, tutorial, videos, youtube  # noqa: E402
 from web import growth as _growth, pipeline as _pipeline, review as _review, videos as _videos  # noqa: E402
 
 logger = _core.logger
@@ -137,7 +137,7 @@ _tut_root.mkdir(parents=True, exist_ok=True)
 app.mount("/output_tutorial", StaticFiles(directory=str(_tut_root)), name="output_tutorial")
 _tmpl = Jinja2Templates(directory=str(BASE / "templates"))
 
-for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditation, tutorial, ops):
+for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditation, tutorial, ops, _ai_guard_routes):
     app.include_router(_module.router)
 
 

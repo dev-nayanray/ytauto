@@ -284,3 +284,14 @@ def setup_logging() -> None:
             h.addFilter(redactor)
     # Suppress verbose googleapiclient cache warning (harmless, just noisy)
     logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
+
+
+# AI spend guard: every Claude request is checked against the on/off switches and daily limits
+# (Costs page -> AI switches). Tests turn it off with AI_GUARD_DISABLED=1.
+if os.environ.get("AI_GUARD_DISABLED") != "1":
+    try:
+        import ai_guard as _ai_guard
+        _ai_guard.install()
+    except Exception:  # never stop the app over the guard
+        pass
+

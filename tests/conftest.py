@@ -13,6 +13,7 @@ from pathlib import Path
 # Engines short-circuit to a fallback when ANTHROPIC_API_KEY is empty; tests
 # mock every API call, so give them a dummy key BEFORE config is imported.
 os.environ["ANTHROPIC_API_KEY"] = "test-dummy-key"
+os.environ["AI_GUARD_DISABLED"] = "1"   # tests/test_ai_guard.py installs the spend guard itself
 # Never let the developer's real .env leak into tests (real Pexels downloads,
 # real Telegram messages…). load_dotenv() doesn't override variables that are
 # already present, so blank values here win over .env.
@@ -117,3 +118,13 @@ def _plenty_of_disk(monkeypatch):
         monkeypatch.setattr(_mp, "free_gb", lambda path: 1000.0)
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _no_live_seo_repair(monkeypatch):
+    """The meditation SEO repair asks Claude; tests that want it replace this stand-in themselves."""
+    try:
+        from meditation import director
+    except Exception:
+        return
+    monkeypatch.setattr(director, "repair_seo", lambda *a, **k: None)

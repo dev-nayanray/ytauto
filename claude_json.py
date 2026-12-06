@@ -32,6 +32,13 @@ def ask_json(schema: dict, prompt: str, stage: str, system: str = "", effort: st
             raise ClaudeUnavailable("Anthropic credit is exhausted — check Plans & Billing in the Anthropic console")
     except ImportError:
         pass
+    try:
+        import ai_guard
+        ok, why = ai_guard.check(stage=stage)
+    except Exception:
+        ok, why = True, ""
+    if not ok:
+        raise ClaudeUnavailable(f"This AI feature is off: {why}. Turn it on in Costs -> AI switches.")
     import anthropic
     client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
     kw = dict(model=model, max_tokens=max_tokens, betas=BETAS, fallbacks="default",
@@ -39,6 +46,11 @@ def ask_json(schema: dict, prompt: str, stage: str, system: str = "", effort: st
               messages=[{"role": "user", "content": prompt}])
     if system:
         kw["system"] = system
+    try:
+        import ai_guard
+        _token = ai_guard.current_stage.set(stage)
+    except Exception:
+        _token = None
     try:
         if max_tokens > 16000:
             # The SDK refuses long non-streaming requests (HTTP timeouts): stream, then take the final message.
@@ -59,6 +71,10 @@ def ask_json(schema: dict, prompt: str, stage: str, system: str = "", effort: st
         except Exception:
             pass
         raise ClaudeUnavailable(f"Claude API error {exc.status_code}: {exc.message}") from None
+    finally:
+        if _token is not None:
+            import ai_guard
+            ai_guard.current_stage.reset(_token)
     try:
         from cost_tracker import log_usage, record_anthropic_success
         log_usage(stage, resp.model, resp.usage.input_tokens, resp.usage.output_tokens, keyword=keyword)
