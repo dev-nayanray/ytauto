@@ -159,6 +159,8 @@ python desktop.py --uninstall        # remove shortcuts and autostart
 
 ### Downloadable app (no Python needed)
 
+Step-by-step install guide: [INSTALL.md](INSTALL.md).
+
 A ready-made **ytauto Studio** app for Windows and Mac: Python, every library and ffmpeg are inside.
 
 | Computer | File | How to install |
