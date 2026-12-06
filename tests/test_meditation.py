@@ -190,6 +190,8 @@ def test_llm_text_with_medical_claim_is_rejected(s, monkeypatch):
 
 @pytest.fixture
 def fake_gapi(monkeypatch):
+    import channels                      # the fake client is not a real channel: skip the channel check
+    monkeypatch.setattr(channels, "verify_login", lambda role, yt: (True, "ok"))
     http = types.ModuleType("googleapiclient.http")
     http.MediaFileUpload = mock.MagicMock()
     pkg = types.ModuleType("googleapiclient")

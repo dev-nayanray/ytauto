@@ -100,6 +100,10 @@ def upload_meditation(video: Path, thumbnail: Path, meta: dict, out_dir: Path, s
 
     try:
         yt = up.get_youtube_service(token_file=s.token_path, scopes=up.MEDITATION_SCOPES)
+        import channels
+        same, why = channels.verify_login("meditation", yt)
+        if not same:                                   # never upload to the wrong channel
+            raise up.PublishBlocked(why)
         title, description, tags = up.sanitize_metadata(
             meta["title"], meta["description"], meta.get("tags", []))
         is_quran = meta.get("format_style") == "quran_recitation"

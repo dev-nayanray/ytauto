@@ -35,6 +35,10 @@ KEYS: list[dict[str, Any]] = [
      "required": True, "secret": True, "placeholder": "Paste your Pexels key",
      "help": "Free stock footage and photos (200 requests/hour).",
      "url": "https://www.pexels.com/api/new/", "testable": True},
+    {"name": "PIXABAY_API_KEY", "label": "Pixabay API key", "group": "Recommended",
+     "secret": True, "placeholder": "Paste your Pixabay key",
+     "help": "Free. A second source of real 4K/HD footage, so meditation videos repeat less.",
+     "url": "https://pixabay.com/api/docs/", "testable": True},
     {"name": "YOUTUBE_API_KEY", "label": "YouTube Data API key", "group": "Recommended",
      "secret": True, "prefix": "AIza", "placeholder": "AIzaSy…",
      "help": "Keyword competition and trend research. Enable “YouTube Data API v3” first.",
@@ -44,7 +48,8 @@ KEYS: list[dict[str, Any]] = [
      "help": "Free edge-tts voice name. Leave empty for the default."},
     {"name": "ELEVENLABS_API_KEY", "label": "ElevenLabs API key", "group": "Voice",
      "secret": True, "placeholder": "Optional — premium voices",
-     "help": "Optional. When set, narration uses ElevenLabs instead of the free voice.",
+     "help": "Optional. Fresh AI music for every meditation video (paid plan, Starter or higher) and "
+             "premium narration voices.",
      "url": "https://elevenlabs.io/app/settings/api-keys", "testable": True},
     {"name": "ELEVENLABS_VOICE_ID", "label": "ElevenLabs voice ID", "group": "Voice",
      "secret": False, "placeholder": "21m00Tcm4TlvDq8ikWAM"},
@@ -56,6 +61,11 @@ KEYS: list[dict[str, Any]] = [
      "secret": True, "prefix": "sk-", "placeholder": "sk-…",
      "help": "Optional alternative for AI images.",
      "url": "https://platform.stability.ai/account/keys"},
+    {"name": "FREESOUND_API_KEY", "label": "Freesound API key (nature sounds)", "group": "Optional",
+     "secret": True, "placeholder": "Optional",
+     "help": "Optional. Fetches CC0 nature recordings. Freesound's API terms are for non-commercial use: on a "
+             "monetised channel prefer ElevenLabs nature sounds or your own CC0 files.",
+     "url": "https://freesound.org/apiv2/apply/", "testable": True},
     {"name": "TELEGRAM_BOT_TOKEN", "label": "Telegram bot token", "group": "Optional",
      "secret": True, "placeholder": "123456:ABC…",
      "help": "Optional. Notifications and remote control. Message @BotFather → /newbot.",
@@ -269,6 +279,20 @@ def test(name: str, value: str | None = None) -> tuple[bool, str]:
             except Exception:
                 msg = r.text[:160]
             return False, f"YouTube: {msg}"
+        elif name == "PIXABAY_API_KEY":
+            r = requests.get("https://pixabay.com/api/videos/", timeout=15,
+                             params={"key": value, "q": "nature", "per_page": 3})
+            if r.ok:
+                return True, "Key works — Pixabay footage ready"
+            if r.status_code in (400, 401, 403):
+                return False, "Pixabay rejected this key"
+        elif name == "FREESOUND_API_KEY":
+            r = requests.get("https://freesound.org/apiv2/search/text/", timeout=15,
+                             params={"query": "rain", "page_size": 1, "token": value})
+            if r.ok:
+                return True, "Key works — Freesound ready (non-commercial API terms)"
+            if r.status_code in (401, 403):
+                return False, "Freesound rejected this key"
         elif name == "ELEVENLABS_API_KEY":
             r = requests.get("https://api.elevenlabs.io/v1/user", timeout=15,
                              headers={"xi-api-key": value})

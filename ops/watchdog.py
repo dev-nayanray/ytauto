@@ -189,6 +189,16 @@ def check_schedules(now: Optional[datetime] = None) -> list[dict]:
     for name, sc, state_file in items:
         if not sc.get("enabled"):
             continue
+        if name == "meditation" and sc.get("slots") is not None:     # several runs a day: look for skipped ones
+            hist = (read_json(state_file, default={}) or {}).get("history") or []
+            cutoff = (now - timedelta(days=1)).isoformat()
+            missed = [h["slot"] for h in hist if h.get("outcome") == "skipped" and str(h.get("at")) >= cutoff]
+            if missed:
+                out.append(_f("schedule_missed_meditation", "warning",
+                              f"{len(missed)} scheduled meditation run(s) did not happen: {', '.join(missed[-3:])}",
+                              "The app must be open (dashboard or desktop app) and free at the scheduled time.",
+                              fix={"tool": "start_pipeline", "params": {"pipeline": "meditation", "count": 1}}))
+            continue
         try:
             h, m = (int(x) for x in str(sc.get("time", "09:00")).split(":"))
         except ValueError:

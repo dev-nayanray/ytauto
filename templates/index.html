@@ -3811,29 +3811,83 @@
           <h2>Auto-Schedule</h2>
         </div>
 
-        <div class="glass rounded-2xl p-6 max-w-lg mb-4">
-          <div class="flex items-center justify-between mb-4">
+        <div class="glass rounded-2xl p-6 mb-4 text-xs" style="max-width:860px;">
+          <div class="flex items-center justify-between mb-3">
             <div>
               <div class="text-sm font-semibold" style="color: var(--text-1);">🧘 Meditation daily schedule</div>
-              <div class="text-xs mt-0.5" style="color: var(--text-3);"
-                   x-text="'Makes 1 meditation video a day and uploads it to ' + (accChannels.find(c => c.id === accAssign.meditation)?.title || '(no channel assigned)')"></div>
+              <div class="mt-0.5" style="color: var(--text-3);"
+                   x-text="'Makes videos at the times below and uploads them to ' + (accChannels.find(c => c.id === accAssign.meditation)?.title || '(no channel assigned)')"></div>
             </div>
-            <button @click="medSched.enabled = !medSched.enabled" role="switch"
+            <button @click="medSched.enabled = !medSched.enabled; medSchedDirty = true" role="switch"
                     class="relative w-11 h-6 rounded-full transition flex-shrink-0"
                     :style="medSched.enabled ? 'background:#10b981' : 'background:rgba(255,255,255,0.15)'">
               <span class="absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all" :style="medSched.enabled ? 'left:22px' : 'left:2px'"></span>
             </button>
           </div>
-          <div class="flex items-center gap-3 mb-4 text-xs">
-            <label style="color: var(--text-3);">Start time</label>
-            <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
-            <label style="color: var(--text-3);">Length</label>
-            <span class="font-semibold" style="color: var(--text-1);" x-text="(medSet.target_minutes || 60) + ' min'"></span>
-            <span style="color: var(--text-4);">(change in Meditation Studio)</span>
+          <label class="flex items-center gap-2 mb-3" style="color:var(--text-2);">
+            <input type="checkbox" x-model="medSched.upload" @change="medSchedDirty = true">
+            Upload automatically (off = make the videos and keep them for review)
+          </label>
+          <div class="space-y-2">
+            <template x-for="(sl, i) in (medSched.slots || [])" :key="i">
+              <div class="rounded-xl p-3 flex flex-wrap items-center gap-2" style="background:rgba(255,255,255,.04);">
+                <input type="time" x-model="sl.time" @change="medSchedDirty = true" class="input-field" style="width:auto;height:30px;">
+                <div class="flex gap-1">
+                  <template x-for="(dn, d) in (medSched.day_names || ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'])" :key="d">
+                    <button class="med-len" style="height:26px;padding:0 7px;" :class="(sl.days||[]).includes(d) ? 'on' : ''"
+                            @click="sl.days = (sl.days||[]).includes(d) ? sl.days.filter(x => x !== d) : [...(sl.days||[]), d].sort(); medSchedDirty = true"
+                            x-text="dn"></button>
+                  </template>
+                </div>
+                <input type="number" min="1" max="720" placeholder="default" x-model.number="sl.minutes" @input="medSchedDirty = true"
+                       class="input-field" style="width:80px;height:30px;" title="Length in minutes (empty = the Meditation Studio default)">
+                <span style="color:var(--text-3);">min</span>
+                <select x-model="sl.theme" @change="medSchedDirty = true" class="input-field" style="height:30px;width:auto;">
+                  <option value="auto">🤖 Claude picks the trend</option>
+                  <option value="rotate">🔁 Next in rotation</option>
+                  <template x-for="[key, t] in Object.entries(med.themes||{})" :key="key">
+                    <option :value="key" x-text="t.label"></option>
+                  </template>
+                </select>
+                <input type="text" maxlength="120" x-model="sl.custom_theme" @input="medSchedDirty = true" placeholder="Custom theme (optional)"
+                       class="input-field" style="height:30px;flex:1;min-width:160px;">
+                <button @click="medSched.slots.splice(i, 1); medSchedDirty = true" class="h-7 px-2 rounded-lg btn-ghost" title="Remove this run">✕</button>
+              </div>
+            </template>
           </div>
-          <div class="text-[11px] mb-3" style="color: var(--text-4);">The PC and the dashboard must be on at that time. Until the YouTube API audit passes, automatic uploads arrive as private videos.</div>
+          <button x-show="(medSched.slots||[]).length < (medSched.max_slots || 6)"
+                  @click="medSched.slots = [...(medSched.slots||[]), { time: '14:00', days: [0,1,2,3,4,5,6], minutes: null, theme: 'auto', custom_theme: '' }]; medSchedDirty = true"
+                  class="mt-2 h-8 px-3 rounded-xl btn-ghost">＋ Add a run</button>
+          <div class="mt-3" x-show="(medSched.slots||[]).some(x => x.theme === 'rotate')">
+            <div class="mb-1" style="color:var(--text-3);">🔁 Rotation (empty = every theme in turn):</div>
+            <div class="flex flex-wrap gap-1">
+              <template x-for="[key, t] in Object.entries(med.themes||{})" :key="'r'+key">
+                <button class="med-len" style="height:26px;" :class="(medSched.rotation||[]).includes(key) ? 'on' : ''"
+                        @click="medSched.rotation = (medSched.rotation||[]).includes(key) ? medSched.rotation.filter(x => x !== key) : [...(medSched.rotation||[]), key]; medSchedDirty = true"
+                        x-text="t.label"></button>
+              </template>
+            </div>
+          </div>
+          <div class="mt-3 grid gap-3" style="grid-template-columns:1fr 1fr;">
+            <div>
+              <div class="font-semibold mb-1" style="color:var(--text-2);">Next runs</div>
+              <template x-for="r in (medSched.next_runs||[])" :key="r.at">
+                <div style="color:var(--text-3);" x-text="r.day + ' ' + r.at.slice(5,10) + ' ' + r.time + ' · ' + (r.minutes ? r.minutes + ' min' : 'default length') + ' · ' + (r.theme === 'auto' ? 'Claude picks' : r.theme === 'rotate' ? 'rotation' : (med.themes?.[r.theme]?.label || r.theme))"></div>
+              </template>
+              <div x-show="!(medSched.next_runs||[]).length" style="color:var(--text-4);">Switched off.</div>
+            </div>
+            <div>
+              <div class="font-semibold mb-1" style="color:var(--text-2);">Recent runs</div>
+              <template x-for="h in (medSched.history||[])" :key="h.slot + h.at">
+                <div :style="h.outcome === 'skipped' || h.outcome === 'failed' ? 'color:#f87171' : 'color:var(--text-3)'"
+                     :title="h.detail" x-text="h.slot + ' · ' + h.outcome + (h.video ? ' · ' + h.video : '')"></div>
+              </template>
+              <div x-show="!(medSched.history||[]).length" style="color:var(--text-4);">None yet.</div>
+            </div>
+          </div>
+          <div class="text-[11px] mt-3 mb-3" style="color: var(--text-4);">Runs while the app is open (dashboard or desktop app — closing its window keeps it running in the tray). A run that comes due while another video is still being made waits up to 12 hours.</div>
           <button @click="saveMedSchedule()" class="h-9 px-5 rounded-xl text-xs font-semibold btn-primary">Save meditation schedule</button>
-          <span class="text-xs ml-2" style="color:#34d399;" x-text="medSchedMsg"></span>
+          <span class="text-xs ml-2" :style="medSchedMsg.startsWith('✓') ? 'color:#34d399' : 'color:#f87171'" x-text="medSchedMsg"></span>
         </div>
 
         <div class="glass rounded-2xl p-6 max-w-lg">
@@ -6319,10 +6373,10 @@
         <details class="glass rounded-2xl p-4 text-xs" @input="medSetDirty=true" @change="medSetDirty=true">
           <summary class="font-semibold text-sm cursor-pointer">⚙️ Settings &amp; daily schedule</summary>
           <div class="grid gap-3 mt-3" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));">
-            <label class="flex items-center gap-2 col-span-full" style="color:var(--text-3);">
-              <input type="checkbox" x-model="medSched.enabled"> Make &amp; upload one video every day at
-              <input type="time" x-model="medSched.time" class="input-field" style="width:auto;">
-            </label>
+            <div class="col-span-full" style="color:var(--text-3);">
+              ⏰ Daily schedule: <b style="color:var(--text-1);" x-text="medSched.enabled ? ((medSched.slots||[]).length + ' run(s) a day' + ((medSched.next_runs||[])[0] ? ' · next ' + medSched.next_runs[0].day + ' ' + medSched.next_runs[0].time : '')) : 'off'"></b>
+              <button type="button" @click="navTo('schedule')" class="ml-2 underline">Edit schedule →</button>
+            </div>
             <label style="color:var(--text-3);">Target minutes<input type="number" x-model.number="medSet.target_minutes" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Min minutes<input type="number" x-model.number="medSet.min_minutes" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Max minutes (up to 720)<input type="number" max="720" x-model.number="medSet.max_minutes" class="input-field w-full mt-1"></label>
@@ -7150,7 +7204,8 @@ function dash() {
     medTimer: null,
     medSetDirty: false,
     medSet: {},
-    medSched: { enabled: false, time: '02:30' },
+    medSched: { enabled: false, upload: true, slots: [], rotation: [], next_runs: [], history: [] },
+    medSchedDirty: false,
     medBusy: false,
     medUploading: {},
     medMsg: '',
@@ -7508,6 +7563,7 @@ function dash() {
       if (section === 'ops') this.loadOps();
       if (section === 'engines') this.loadEngines();
       if (section === 'meditation') this.loadMeditation();
+      if (section === 'schedule') this.loadMedSchedule();
       if (section === 'tutorial') this.loadTutorial();
       if (['videos', 'optimizer', 'analytics', 'shorts', 'schedule'].includes(section)) this.loadViewData();
     },
@@ -9010,7 +9066,7 @@ function dash() {
         this.med = d;
         if (!this.medSetDirty) this.medSet = { ...(d.settings || {}) };
         if (!this.medForm.minutes) this.medForm.minutes = d.settings?.target_minutes || 90;
-        this.medSched = { enabled: !!d.schedule?.enabled, time: d.schedule?.time || '02:30' };
+        if (!this.medSchedDirty && d.schedule) this.medSched = d.schedule;
         // poll while a run is active and the page is open
         if (d.running && !this.medTimer) {
           this.medTimer = setInterval(() => {
@@ -9180,8 +9236,6 @@ function dash() {
       this.medBusy = true;
       const d = await (await fetch('/api/meditation/settings', { method: 'POST',
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(this.medSet) })).json();
-      await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...this.medSched, count: 1, minutes: this.medSet.target_minutes }) });
       this.medSetDirty = false;
       this.medMsg = d.ok ? 'Settings saved.' : ('Check settings: ' + (d.problems || []).join('; '));
       this.medBusy = false;
@@ -10042,11 +10096,22 @@ function dash() {
       } catch (_) {}
       this.chVideosLoading = false;
     },
+    async loadMedSchedule() {
+      try {
+        if (!this.med.themes) await this.loadMeditation();
+        if (!this.medSchedDirty) this.medSched = await (await fetch('/api/meditation/schedule')).json();
+      } catch (_) {}
+    },
     async saveMedSchedule() {
+      const body = { enabled: !!this.medSched.enabled, upload: this.medSched.upload !== false,
+                     rotation: this.medSched.rotation || [],
+                     slots: (this.medSched.slots || []).map(x => ({ ...x, minutes: x.minutes || null })) };
       const r = await fetch('/api/meditation/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...this.medSched, count: 1, minutes: this.medSet.target_minutes || 60 }) });
-      this.medSchedMsg = r.ok ? ('✓ Saved — ' + (this.medSched.enabled ? 'daily at ' + this.medSched.time : 'off')) : 'Save failed';
-      setTimeout(() => { this.medSchedMsg = ''; }, 4000);
+        body: JSON.stringify(body) });
+      const d = await r.json();
+      if (r.ok) { this.medSched = d.schedule; this.medSchedDirty = false; }
+      this.medSchedMsg = r.ok ? ('✓ Saved — ' + (d.schedule.enabled ? d.schedule.slots.length + ' run(s) a day' : 'off')) : ('✗ ' + (d.error || 'Save failed'));
+      setTimeout(() => { this.medSchedMsg = ''; }, 5000);
     },
     async loadChannelsOverview(refresh = false) {
       this.chOverviewLoading = true;

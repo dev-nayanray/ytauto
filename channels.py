@@ -129,6 +129,25 @@ def token_path(cid: str) -> Path:
     return _abs(entry["token"])
 
 
+def verify_login(role: str, yt) -> tuple[bool, str]:
+    """Is the Google login behind *yt* the channel assigned to *role*? (1 quota unit.) A role with no
+    assigned channel is not judged. Stops a leftover / default login from uploading to the wrong channel."""
+    want = _read_registry()["assign"].get(role)
+    if not want:
+        return True, "no channel assigned to this role"
+    try:
+        items = yt.channels().list(part="id,snippet", mine=True).execute().get("items") or []
+    except Exception as exc:
+        return True, f"could not check the channel ({type(exc).__name__}) - not blocking"
+    got = items[0]["id"] if items else None
+    if got == want:
+        return True, "ok"
+    name = items[0]["snippet"].get("title") if items else "no channel"
+    want_name = (_read_registry()["channels"].get(want) or {}).get("title") or want
+    return False, (f"the {ROLE_LABELS.get(role, role)} login is for '{name}', but '{want_name}' is assigned to it. "
+                   "Reconnect the channel on the Channels page (or fix token_file in the meditation settings).")
+
+
 def scopes(cid: str) -> list[str]:
     """The scopes the channel's login was granted (read from the token itself)."""
     import upload

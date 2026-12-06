@@ -137,7 +137,6 @@ async def meditation_status() -> JSONResponse:
     from meditation.themes import THEMES
     s = _s()
     ai = "openai" if os.environ.get("OPENAI_API_KEY") else ("stability" if os.environ.get("STABILITY_API_KEY") else None)
-    sched = (read_json(_core.BASE / "schedule.json", default={}) or {}).get("meditation", {})
     from meditation.director import claude_status
     claude_ok, claude_why = claude_status(s)
     current = read_json(s.out_root / "_current_run.json", default=None)
@@ -173,7 +172,7 @@ async def meditation_status() -> JSONResponse:
         "music_costs": await asyncio.to_thread(_music_costs, s),
         "disk_free_gb": round(__import__("meditation.pipeline", fromlist=["free_gb"]).free_gb(s.out_root), 1),
         "typical_mbps": __import__("meditation.pipeline", fromlist=["TYPICAL_MBPS"]).TYPICAL_MBPS,
-        "schedule": sched,
+        "schedule": _schedule_view(),
         "videos": await asyncio.to_thread(_videos),
     })
 
@@ -703,45 +702,111 @@ async def meditation_reject(slug: str) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+_SCHED_STATE = _core.BASE / "data" / "meditation_scheduler_state.json"
+
+
+def _schedule_cfg() -> dict:
+    from meditation import schedule as med_schedule
+    raw = (read_json(_core.BASE / "schedule.json", default={}) or {}).get("meditation") or {}
+    try:
+        return med_schedule.normalize(raw)
+    except ValueError:
+        return {"enabled": False, "upload": True, "slots": [], "rotation": []}
+
+
+def _schedule_view() -> dict:
+    from meditation import schedule as med_schedule
+    cfg = _schedule_cfg()
+    state = read_json(_SCHED_STATE, default={}) or {}
+    return {**cfg, "next_runs": med_schedule.next_runs(cfg, datetime.now()),
+            "history": list(reversed(state.get("history") or []))[:10],
+            "day_names": med_schedule.DAY_NAMES, "max_slots": med_schedule.MAX_SLOTS,
+            "catch_up_hours": med_schedule.CATCH_UP_HOURS}
+
+
+@router.get("/api/meditation/schedule")
+async def meditation_schedule_get() -> JSONResponse:
+    return JSONResponse(_schedule_view())
+
+
 @router.post("/api/meditation/schedule")
 async def meditation_schedule(request: Request) -> JSONResponse:
-    """Daily auto-run: {"enabled": true, "time": "02:30", "count": 1, "minutes": 60}."""
-    body = await request.json()
+    """Save the daily schedule: {"enabled", "upload", "slots": [{"time", "days", "minutes", "theme",
+    "custom_theme"}], "rotation": [...]} (an old {"enabled", "time", "count", "minutes"} body still works)."""
+    from meditation import schedule as med_schedule
+    try:
+        body = await request.json()
+        cfg = med_schedule.normalize(body)
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except Exception:
+        return JSONResponse({"ok": False, "error": "send the schedule as JSON"}, status_code=400)
+    for sl in cfg["slots"]:
+        if sl["custom_theme"]:
+            from meditation import custom
+            try:
+                custom.clean_brief({"text": sl["custom_theme"]})
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": f"{sl['time']}: {exc}"}, status_code=400)
     sf = _core.BASE / "schedule.json"
-    cfg = read_json(sf, default={}) or {}
-    cfg["meditation"] = {
-        "enabled": bool(body.get("enabled")),
-        "time": str(body.get("time") or "02:30")[:5],
-        "count": max(1, min(int(body.get("count", 1) or 1), 3)),
-        "minutes": float(body["minutes"]) if body.get("minutes") else None,
-    }
-    atomic_write_json(sf, cfg)
-    return JSONResponse({"ok": True, "schedule": cfg["meditation"]})
+    allcfg = read_json(sf, default={}) or {}
+    was_on = bool(((allcfg.get("meditation") or {}).get("enabled")))
+    allcfg["meditation"] = cfg
+    atomic_write_json(sf, allcfg)
+    if cfg["enabled"] and not was_on:              # switching on never fires the slots already passed today
+        state = read_json(_SCHED_STATE, default={}) or {}
+        state["enabled_at"] = datetime.now().isoformat(timespec="seconds")
+        state["fired"] = list(state.get("fired") or []) + [k for k, _ in med_schedule.due(cfg, state, datetime.now())]
+        atomic_write_json(_SCHED_STATE, state)
+    return JSONResponse({"ok": True, "schedule": _schedule_view()})
+
+
+async def _scheduled_run(key: str, slot: dict, theme: str | None, upload: bool) -> None:
+    brief = {"text": slot["custom_theme"]} if slot.get("custom_theme") else None
+    try:
+        await _run_task(1, slot.get("minutes"), theme, not upload, brief)
+    finally:
+        cur = read_json(_s().out_root / "_current_run.json", default={}) or {}
+        state = read_json(_SCHED_STATE, default={}) or {}
+        for h in reversed(state.get("history") or []):
+            if h.get("slot") == key:
+                h["outcome"] = cur.get("state") or "finished"
+                h["video"] = cur.get("slug")
+                break
+        atomic_write_json(_SCHED_STATE, state)
 
 
 async def _meditation_scheduler_loop() -> None:
-    """Fire the meditation pipeline once per day at/after its scheduled time (2 h catch-up window)."""
+    """Every 30 s: start the next due slot (several a day, chosen weekdays, own length and theme).
+    A slot waits while another video is being made, for up to CATCH_UP_HOURS, then is skipped."""
     import runcontrol
+    from meditation import schedule as med_schedule
     while True:
         try:
             await asyncio.sleep(30)
-            cfg = (read_json(_core.BASE / "schedule.json", default={}) or {}).get("meditation") or {}
+            cfg = _schedule_cfg()
             if not cfg.get("enabled"):
                 continue
-            hh, mm = (int(x) for x in str(cfg.get("time", "02:30")).split(":"))
             now = datetime.now()
-            due = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-            today = now.strftime("%Y-%m-%d")
-            state_file = _core.BASE / "data" / "meditation_scheduler_state.json"
-            if (read_json(state_file, default={}) or {}).get("last_fired_date") == today:
+            state = read_json(_SCHED_STATE, default={}) or {}
+            if state.get("last_fired_date") and not state.get("fired"):     # state from the old one-a-day loop
+                state["fired"] = [k for k, _ in med_schedule.due(cfg, {}, now)
+                                  if k.startswith(state["last_fired_date"])]
+            for key in med_schedule.expired(cfg, state, now):
+                state = med_schedule.record(state, key, "skipped", "the app was busy or closed during its window")
+                _core.logger.warning(f"Meditation schedule: the {key} run was skipped (app busy or closed)")
+            atomic_write_json(_SCHED_STATE, state)
+            todo = med_schedule.due(cfg, state, now)
+            if not todo or _proc["running"] or runcontrol.lock_holder(runcontrol.MEDITATION_LOCK_FILE):
                 continue
-            if not (due <= now <= due + timedelta(hours=2)):
-                continue
-            if _proc["running"] or runcontrol.lock_holder(runcontrol.MEDITATION_LOCK_FILE):
-                continue
-            atomic_write_json(state_file, {"last_fired_date": today, "fired_at": now.isoformat()})
+            key, slot = todo[0]
+            theme, state = med_schedule.pick_theme(slot, cfg, state)
+            state = med_schedule.record(state, key, "started",
+                                        f"{slot.get('minutes') or 'default'} min, theme {theme or 'auto'}")
+            atomic_write_json(_SCHED_STATE, state)
+            _core.logger.info(f"Meditation schedule: starting the {key} run (theme {theme or 'auto'})")
             _proc["running"] = True
-            asyncio.create_task(_run_task(int(cfg.get("count", 1)), cfg.get("minutes"), None, False))
+            asyncio.create_task(_scheduled_run(key, slot, theme, cfg.get("upload", True)))
         except asyncio.CancelledError:
             break
         except Exception as exc:

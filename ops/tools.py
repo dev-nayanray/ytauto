@@ -651,15 +651,26 @@ def update_schedule(pipeline: str, enabled: Optional[bool] = None, time: str = "
     sf = _base() / "schedule.json"
     cfg = read_json(sf, default={}) or {}
     if pipeline == "meditation":
-        cur = dict(cfg.get("meditation") or {"enabled": False, "time": "02:30", "count": 1, "minutes": None})
+        from meditation import schedule as med_schedule
+        cur = med_schedule.normalize(cfg.get("meditation") or {"enabled": False, "time": "02:30"})
         if enabled is not None:
             cur["enabled"] = bool(enabled)
-        if time:
-            cur["time"] = time
-        if count:
-            cur["count"] = max(1, min(int(count), 3))
+        if not cur["slots"]:
+            cur["slots"] = [{"time": "02:30", "days": med_schedule.ALL_DAYS, "minutes": None, "theme": "auto",
+                             "custom_theme": ""}]
+        if time:                                     # the first daily run moves to this time
+            cur["slots"][0]["time"] = time
         if minutes:
-            cur["minutes"] = float(minutes)
+            cur["slots"][0]["minutes"] = float(minutes)
+        if count:                                    # N runs a day, spaced 4 hours apart
+            first = cur["slots"][0]
+            hh, mm = (int(x) for x in first["time"].split(":"))
+            cur["slots"] = [dict(first, time=f"{(hh + 4 * i) % 24:02d}:{mm:02d}")
+                            for i in range(max(1, min(int(count), med_schedule.MAX_SLOTS)))]
+        try:
+            cur = med_schedule.normalize(cur)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
         cfg["meditation"] = cur
         new = cur
     else:
