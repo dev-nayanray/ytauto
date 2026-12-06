@@ -1,0 +1,78 @@
+name: desktop-app
+
+# Builds the downloadable ytauto Studio app:
+#   Windows  installer (.exe) + portable .zip
+#   Mac      .dmg for Apple Silicon and for Intel
+# Run it from the Actions tab ("Run workflow"), or push a tag like desktop-v1.0.0 to also publish the
+# files as a GitHub Release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["desktop-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: macos-latest
+            name: mac-apple-silicon
+          - os: macos-15-intel
+            name: mac-intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-app.txt
+      - name: Install app dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-app.txt "pyinstaller>=6.10"
+      - name: Install Inno Setup (Windows installer)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build
+        run: python desktop_build/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ytauto-Studio-${{ matrix.name }}
+          path: |
+            desktop_build/dist/*.exe
+            desktop_build/dist/*.zip
+            desktop_build/dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: ytauto Studio ${{ github.ref_name }}
+          files: dist/*
+          body: |
+            **Windows:** download `...-windows-setup.exe` and run it (or the portable `.zip`: unzip and open `ytauto Studio.exe`).
+            If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway** (the app is not code-signed).
+
+            **Mac:** `...-mac-apple-silicon.dmg` for M1/M2/M3/M4 Macs, `...-mac-intel.dmg` for older Intel Macs.
+            Open the .dmg and drag **ytauto Studio** into **Applications**. The first time, right-click the app → **Open** → **Open**
+            (the app is not notarized by Apple). If macOS says the app "is damaged", run once in Terminal:
+            `xattr -dr com.apple.quarantine "/Applications/ytauto Studio.app"`
+
+            Your settings, API keys, YouTube logins and videos are kept in your user folder, so updating never loses them.

@@ -157,6 +157,34 @@ python desktop.py --autostart on     # start with the computer, hidden in the tr
 python desktop.py --uninstall        # remove shortcuts and autostart
 ```
 
+### Downloadable app (no Python needed)
+
+A ready-made **ytauto Studio** app for Windows and Mac: Python, every library and ffmpeg are inside.
+
+| Computer | File | How to install |
+|---|---|---|
+| Windows 10/11 (64-bit) | `ytauto-Studio-<version>-windows-setup.exe` | Run it. No admin rights needed. If SmartScreen says "Windows protected your PC": **More info → Run anyway** (the app is not code-signed). |
+| Windows, no install | `ytauto-Studio-<version>-windows-portable.zip` | Unzip, open `ytauto Studio.exe`. |
+| Mac with Apple chip (M1-M4) | `ytauto-Studio-<version>-mac-apple-silicon.dmg` | Open, drag **ytauto Studio** to **Applications**. First start: right-click the app → **Open** → **Open**. |
+| Mac with Intel chip | `ytauto-Studio-<version>-mac-intel.dmg` | Same as above. |
+
+If a Mac says the app "is damaged", run once in Terminal: `xattr -dr com.apple.quarantine "/Applications/ytauto Studio.app"`
+(the app is not notarized by Apple, so macOS blocks downloaded copies until this flag is removed).
+
+**Where the files come from:** GitHub → this repo → **Releases** (push a tag such as `desktop-v1.0.1`), or
+**Actions → desktop-app → Run workflow** and download the files from the run. To build on your own
+computer: `pip install -r requirements-app.txt pyinstaller` then `python desktop_build/build.py`
+(output in `desktop_build/dist/`; Windows also needs Inno Setup 6 for the installer).
+
+**Your data:** settings, API keys (`.env`), YouTube logins, the database and made videos live in
+`%LOCALAPPDATA%\ytauto Studio` (Windows) or `~/Library/Application Support/ytauto Studio` (Mac).
+Updating or uninstalling the app never deletes them. To start with your existing data, copy `.env`,
+`client_secrets.json`, `token*.json`, `tokens/`, `data/` and the `*_settings.json` files there.
+
+**Left out of the app** (to keep it ~250 MB instead of 2 GB+): Whisper burned-in captions in the main
+pipeline (videos are made without them; YouTube adds automatic captions) and the local semantic memory.
+3D parallax works (it uses a small ONNX depth model). The full Python install above has everything.
+
 ### 3D parallax on meditation footage
 
 Real clips filmed from a still camera get a slow 3D camera move: a depth model (Depth Anything V2 Small,

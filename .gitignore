@@ -61,3 +61,9 @@ tutorial_settings.json
 music/
 STOP_MEDITATION
 data/run_meditation.lock
+
+# Desktop app build output
+desktop_build/.stage/
+desktop_build/.work/
+desktop_build/.cache/
+desktop_build/dist/

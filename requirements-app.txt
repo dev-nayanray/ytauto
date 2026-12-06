@@ -1,0 +1,25 @@
+# Dependencies of the downloadable desktop app (desktop_build/build.py).
+# Same as requirements.txt minus the torch-sized extras: Whisper captions and sentence-transformers
+# memory are skipped in the app; 3D depth runs on onnxruntime instead of torch.
+fastapi>=0.110.0
+uvicorn[standard]>=0.27.0
+jinja2>=3.1.3
+websockets>=12.0
+python-multipart>=0.0.9
+anthropic>=0.25.0
+edge-tts>=7.4.2
+pygments>=2.17
+Pillow>=10.3.0
+python-dotenv>=1.0.1
+requests>=2.31.0
+numpy>=1.26
+pytrends>=4.9.2
+google-api-python-client>=2.130.0
+google-auth-httplib2>=0.2.0
+google-auth-oauthlib>=1.2.0
+psutil>=5.9
+pywebview>=5.0
+pystray>=0.19
+opencv-python-headless>=4.9
+onnxruntime>=1.17
+scipy>=1.11           # meditation animated scenes (gaussian blur)

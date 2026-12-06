@@ -43,3 +43,8 @@ psutil>=5.9
 # Desktop app (its own window + Windows tray): python desktop.py
 pywebview>=5.0
 pystray>=0.19
+# Meditation 3D parallax: depth model (ONNX) + frame warping
+onnxruntime>=1.17
+opencv-python-headless>=4.9
+# Meditation animated scenes
+scipy>=1.11

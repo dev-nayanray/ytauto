@@ -22,7 +22,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-HOST, PORT = "127.0.0.1", 8000
+HOST, PORT = "127.0.0.1", int(os.environ.get("YTAUTO_PORT") or 8000)
+FROZEN = bool(getattr(sys, "frozen", False))        # the downloadable app (desktop_build/), not python
 URL = f"http://{HOST}:{PORT}"
 APP_NAME = "ytauto Studio"
 IS_WIN = os.name == "nt"
@@ -92,8 +93,9 @@ def start_server():
         if server_up(0.5):
             return server
         time.sleep(0.25)
-    raise RuntimeError("the dashboard did not start within 60 seconds - run START-WINDOWS.bat / "
-                       "START-MAC.command once to see what is missing")
+    raise RuntimeError("the dashboard did not start within 60 seconds" + (
+        f" - see {ROOT / 'data' / 'app.log'}" if FROZEN else
+        " - run START-WINDOWS.bat / START-MAC.command once to see what is missing"))
 
 
 def app_url() -> str:
@@ -144,8 +146,11 @@ def _win_shortcut(path: Path, args: str = "") -> None:
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:YT_LNK);"
           "$s.TargetPath=$env:YT_TARGET;$s.Arguments=$env:YT_ARGS;$s.WorkingDirectory=$env:YT_DIR;"
           "$s.IconLocation=$env:YT_ICON;$s.Description='ytauto Studio';$s.Save()")
-    env = dict(os.environ, YT_LNK=str(path), YT_TARGET=_pythonw(), YT_ARGS=f'"{ROOT / "desktop.py"}" {args}'.strip(),
-               YT_DIR=str(ROOT), YT_ICON=str(ICON_ICO))
+    if FROZEN:                                       # the installed app's own .exe
+        target, arguments, icon = sys.executable, args, f"{sys.executable},0"
+    else:
+        target, arguments, icon = _pythonw(), f'"{ROOT / "desktop.py"}" {args}'.strip(), str(ICON_ICO)
+    env = dict(os.environ, YT_LNK=str(path), YT_TARGET=target, YT_ARGS=arguments, YT_DIR=str(ROOT), YT_ICON=icon)
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], env=env, check=True, timeout=60)
 
 
@@ -205,12 +210,14 @@ def mac_app_bundle(dest: Path = MAC_APP) -> Path:
 
 def mac_launch_agent(path: Path = MAC_AGENT) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
+    program = (f"<string>{sys.executable}</string>" if FROZEN
+               else f"<string>{sys.executable}</string><string>{ROOT / 'desktop.py'}</string>")
     path.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.ytauto.desktop</string>
   <key>ProgramArguments</key><array>
-    <string>{sys.executable}</string><string>{ROOT / "desktop.py"}</string><string>--hidden</string>
+    {program}<string>--hidden</string>
   </array>
   <key>WorkingDirectory</key><string>{ROOT}</string>
   <key>RunAtLoad</key><true/>
@@ -253,6 +260,8 @@ def install() -> list[str]:
             _win_shortcut(link)
             done.append(str(link))
     elif IS_MAC:
+        if FROZEN:                                   # already an app: it lives in Applications
+            return [str(Path(sys.executable).parents[2])]
         done.append(str(mac_app_bundle()))
     else:
         raise SystemExit("Shortcuts are made for Windows and Mac only - on Linux run: python desktop.py")
@@ -350,8 +359,26 @@ class App:
     def run(self) -> int:
         import webview
         make_icon()
+        problem = ""
         if not server_up():
-            self.server = start_server()
+            try:
+                self.server = start_server()
+            except Exception as exc:                      # show why instead of silently doing nothing
+                import traceback
+                problem = f"{type(exc).__name__}: {exc}"
+                log = ROOT / "data" / "desktop_error.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text(traceback.format_exc(), encoding="utf-8")
+        if problem:
+            from html import escape
+            self.window = webview.create_window(APP_NAME, html=(
+                "<body style='font:15px system-ui;background:#0b1020;color:#e5e7eb;padding:40px'>"
+                "<h2>ytauto Studio could not start</h2><p>" + escape(problem) + "</p>"
+                "<p>Details: " + escape(str(ROOT / "data" / "desktop_error.log")) + "</p>"
+                "<p>Is another copy of ytauto already running? Quit it from the tray and open this app again.</p>"
+                "</body>"), width=760, height=420)
+            webview.start()
+            return 1
         self.window = webview.create_window(APP_NAME, app_url(), width=1440, height=920, min_size=(1000, 640),
                                             hidden=self.hidden, background_color="#0b1020")
         self.window.events.closing += self.on_closing

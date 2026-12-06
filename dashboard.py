@@ -143,7 +143,7 @@ for _module in (youtube, videos, pipeline, review, growth, channel_seo, meditati
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
-    return _tmpl.TemplateResponse("index.html", {"request": request})
+    return _tmpl.TemplateResponse(request=request, name="index.html")
 
 
 @app.websocket("/ws")

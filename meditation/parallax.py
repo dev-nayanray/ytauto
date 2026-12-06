@@ -2,7 +2,8 @@
 3D parallax for real footage ("2.5D camera move").
 
 A seamless loop filmed from a still camera is turned into a slow 3D camera move: a depth map of one
-frame (Depth Anything V2 Small, Apache-2.0, runs on the CPU, downloaded once by `transformers`) says
+frame (Depth Anything V2 Small, Apache-2.0, runs on the CPU with onnxruntime, or torch when installed;
+downloaded once into data/models/) says
 what is near and what is far, and every frame is re-drawn so near things shift more than far things
 while a virtual camera sways and breathes in and out. The camera path repeats exactly once over the
 loop, so the loop stays seamless.
@@ -29,6 +30,10 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
+ONNX_URL = "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx"
+INPUT = 518
+_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
+_STD = np.array([0.229, 0.224, 0.225], np.float32)
 MODES = ("off", "auto", "all")
 SWAY = 0.010          # sideways camera travel at strength 1, as a share of the frame width
 ZOOM = 0.025          # how far the camera breathes in at strength 1
@@ -41,18 +46,82 @@ _pipe_failed = False
 
 # ── depth ──────────────────────────────────────────────────────────────────────
 
+class _OnnxDepth:
+    """Depth Anything V2 Small as ONNX (onnxruntime, about 100 MB, no torch needed)."""
+
+    def __init__(self, path: Path):
+        import onnxruntime as ort
+        self.sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        self.input = self.sess.get_inputs()[0].name
+
+    def __call__(self, frame: np.ndarray) -> np.ndarray:
+        import cv2
+        h, w = frame.shape[:2]
+        scale = INPUT / min(h, w)                       # short side 518, both sides multiples of 14
+        nh, nw = (max(14, round(h * scale / 14) * 14), max(14, round(w * scale / 14) * 14))
+        x = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
+        x = (x - _MEAN) / _STD
+        out = self.sess.run(None, {self.input: x.transpose(2, 0, 1)[None]})[0]
+        return np.squeeze(out).astype(np.float32)
+
+
+class _TorchDepth:
+    """The same model through transformers + torch (when those are installed)."""
+
+    def __init__(self):
+        from transformers import pipeline
+        self.pipe = pipeline("depth-estimation", model=MODEL, device=-1)
+
+    def __call__(self, frame: np.ndarray) -> np.ndarray:
+        from PIL import Image
+        out = self.pipe(Image.fromarray(frame))
+        raw = out.get("predicted_depth")
+        return np.asarray(out["depth"], np.float32) if raw is None else np.squeeze(raw.detach().cpu().numpy())
+
+
+def model_file() -> Path:
+    """Where the ONNX model is kept (downloaded once)."""
+    return Path(__file__).resolve().parent.parent / "data" / "models" / "depth_anything_v2_small.onnx"
+
+
+def _download_model(dest: Path) -> Path:
+    import requests
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    logger.info("3D parallax: downloading the depth model (about 100 MB, once)…")
+    with requests.get(ONNX_URL, stream=True, timeout=60) as r:
+        r.raise_for_status()
+        with open(part, "wb") as fh:
+            for chunk in r.iter_content(1 << 20):
+                fh.write(chunk)
+    if part.stat().st_size < 10_000_000:
+        part.unlink()
+        raise RuntimeError("the downloaded depth model is incomplete")
+    part.replace(dest)
+    return dest
+
+
 def depth_model():
-    """The depth estimator (loaded once); None when it cannot be loaded (no torch, offline...)."""
+    """The depth estimator (loaded once): ONNX first, else torch; None when neither can load."""
     global _pipe, _pipe_failed
     if _pipe is not None or _pipe_failed:
         return _pipe
+    errors = []
     try:
-        from transformers import pipeline
-        _pipe = pipeline("depth-estimation", model=MODEL, device=-1)
+        import onnxruntime  # noqa: F401
+        path = model_file()
+        _pipe = _OnnxDepth(path if path.exists() else _download_model(path))
+        return _pipe
     except Exception as exc:
-        _pipe_failed = True
-        logger.warning(f"3D parallax off for this run: depth model unavailable ({type(exc).__name__}: {exc})")
-    return _pipe
+        errors.append(f"onnx: {type(exc).__name__}: {exc}")
+    try:
+        _pipe = _TorchDepth()
+        return _pipe
+    except Exception as exc:
+        errors.append(f"torch: {type(exc).__name__}: {exc}")
+    _pipe_failed = True
+    logger.warning("3D parallax off for this run: depth model unavailable (" + "; ".join(errors)[:400] + ")")
+    return None
 
 
 def normalize_depth(raw: np.ndarray, width: int, height: int) -> np.ndarray:
@@ -72,15 +141,13 @@ def depth_map(frame: np.ndarray) -> np.ndarray | None:
     pipe = depth_model()
     if pipe is None:
         return None
-    from PIL import Image
     h, w = frame.shape[:2]
-    img = Image.fromarray(frame)
-    if max(w, h) > 768:
-        img = img.resize((768, max(1, round(768 * h / w))) if w >= h else (max(1, round(768 * w / h)), 768))
+    if max(w, h) > 1024:                                   # the model works at ~518 px anyway
+        import cv2
+        f = 1024 / max(w, h)
+        frame = cv2.resize(frame, (round(w * f), round(h * f)), interpolation=cv2.INTER_AREA)
     try:
-        out = pipe(img)
-        raw = out.get("predicted_depth")
-        raw = np.asarray(out["depth"], dtype=np.float32) if raw is None else np.squeeze(raw.detach().cpu().numpy())
+        raw = pipe(frame)
     except Exception as exc:
         logger.warning(f"3D parallax: depth estimate failed ({type(exc).__name__}: {exc})")
         return None

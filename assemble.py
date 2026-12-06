@@ -169,8 +169,15 @@ def _generate_captions(audio_path: Path, srt_path: Path) -> None:
     timing: Whisper-tiny regularly misspells product names and jargon
     ("Claude" -> "cloud"), but we already know exactly what was said.
     """
+    try:
+        import whisper  # lazy import so the package is optional at import time
+    except ImportError:
+        # the downloadable desktop app ships without torch / Whisper: the video is made without
+        # burned-in captions (YouTube still makes its own automatic captions)
+        logger.warning("Whisper is not installed — making the video without burned-in captions "
+                       "(pip install openai-whisper to add them)")
+        return
     logger.info("Transcribing with Whisper tiny model (CPU) — this may take a few minutes…")
-    import whisper  # lazy import so the package is optional at import time
 
     script_text = ""
     script_path = audio_path.parent / "script.txt"
@@ -276,11 +283,14 @@ def _render(
     duration: float,
 ) -> None:
     logger.info("Rendering final video (this takes several minutes)…")
-    escaped = _srt_filter_path(srt_path)
+    captions: list[str] = []
+    if srt_path.exists() and srt_path.stat().st_size > 0:
+        escaped = _srt_filter_path(srt_path)
+        captions = ["-vf", f"subtitles='{escaped}':force_style='{caption_style()}'"]
     _ffmpeg(
         "-f", "concat", "-safe", "0", "-i", str(concat_list),
         "-i", str(audio_path),
-        "-vf", f"subtitles='{escaped}':force_style='{caption_style()}'",
+        *captions,
         "-c:v", "libx264", "-preset", "medium", "-crf", "18",
         "-c:a", "aac", "-b:a", "256k",
         "-t", f"{duration:.3f}",
