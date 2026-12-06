@@ -73,22 +73,106 @@ def make_icon() -> Path:
 
 # ── server ─────────────────────────────────────────────────────────────────────
 
-def server_up(timeout: float = 1.0) -> bool:
+PORT_FILE = ROOT / "data" / "desktop_port.txt"
+SPARE_PORTS = range(8001, 8021)
+
+
+def is_ytauto(port: int, timeout: float = 1.0) -> bool:
+    """True when the server on *port* is ytauto's dashboard (not another program on the same port)."""
+    import json
     try:
-        with urllib.request.urlopen(f"{URL}/healthz", timeout=timeout) as r:
-            return r.status == 200
+        with urllib.request.urlopen(f"http://{HOST}:{port}/healthz", timeout=timeout) as r:
+            return r.status == 200 and json.loads(r.read() or b"{}").get("app") == "ytauto"
     except Exception:
         return False
 
 
+def server_up(timeout: float = 1.0) -> bool:
+    return is_ytauto(PORT, timeout)
+
+
+def _listening(port: int) -> bool:
+    import socket
+    with socket.socket() as s:
+        s.settimeout(3)
+        return s.connect_ex((HOST, port)) == 0
+
+
+def _bindable(port: int) -> bool:
+    import socket
+    with socket.socket() as s:
+        try:
+            s.bind((HOST, port))
+            return True
+        except OSError:
+            return False
+
+
+def choose_port() -> tuple[int, bool]:
+    """
+    (port, ytauto already runs there). Reuses a running ytauto; otherwise the first free port of: the
+    last one used, 8000 (or YTAUTO_PORT), 8001-8020. A port another program holds (Docker, another
+    dev server...) is skipped - on Windows binding it can still "work" and then nothing answers.
+    """
+    saved = None
+    try:
+        saved = int(PORT_FILE.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        pass
+    seen = []
+    for port in [saved, PORT, *SPARE_PORTS]:
+        if not port or port in seen:
+            continue
+        seen.append(port)
+        if _listening(port):
+            if is_ytauto(port):
+                return port, True
+            continue                                     # someone else's server
+        if _bindable(port):
+            return port, False
+    raise RuntimeError(f"no free port for the dashboard (tried {seen[0]}-{seen[-1]})")
+
+
+def use_port(port: int) -> None:
+    global PORT, URL
+    PORT, URL = port, f"http://{HOST}:{port}"
+
+
+def ensure_streams(log: Path | None = None) -> None:
+    """
+    pythonw (the shortcut / tray start) has no console: sys.stdout and sys.stderr are None, and
+    uvicorn's logging setup then fails, so the dashboard never starts. Send them to data/app.log.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log = log or ROOT / "data" / "app.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        if log.exists() and log.stat().st_size > 5_000_000:
+            log.replace(log.with_suffix(".old.log"))
+        sink = open(log, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        sink = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = sink
+    if sys.stderr is None:
+        sys.stderr = sink
+
+
 def start_server():
     """Run the dashboard in a background thread of this app. Returns the uvicorn server."""
+    ensure_streams()
     os.chdir(ROOT)
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     import uvicorn
     server = uvicorn.Server(uvicorn.Config("dashboard:app", host=HOST, port=PORT, log_level="warning"))
     threading.Thread(target=server.run, name="dashboard", daemon=True).start()
+    try:
+        PORT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        PORT_FILE.write_text(str(PORT), encoding="utf-8")
+    except OSError:
+        pass
     for _ in range(240):                                 # first start can take a while (imports, DB)
         if server_up(0.5):
             return server
@@ -360,7 +444,12 @@ class App:
         import webview
         make_icon()
         problem = ""
-        if not server_up():
+        try:
+            port, running = choose_port()
+            use_port(port)
+        except Exception:
+            running = False
+        if not running:
             try:
                 self.server = start_server()
             except Exception as exc:                      # show why instead of silently doing nothing
@@ -403,6 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--autostart", choices=("on", "off"), help="start ytauto with the computer (hidden)")
     ap.add_argument("--hidden", action="store_true", help="start in the tray without showing the window")
     a = ap.parse_args(argv)
+    ensure_streams()
     if a.install:
         for p in install():
             print(f"created {p}")
@@ -419,7 +509,9 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:
         print("The desktop window needs pywebview:  pip install pywebview pystray   (opening the browser instead)")
         import webbrowser
-        if not server_up():
+        port, running = choose_port()
+        use_port(port)
+        if not running:
             start_server()
         webbrowser.open(app_url())
         while True:                                       # keep the server of this process alive

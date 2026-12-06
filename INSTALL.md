@@ -75,5 +75,5 @@ Uninstalling keeps your data folder. Delete that folder yourself to remove every
 ## Problems
 
 - **"ytauto Studio could not start":** another copy is probably running. Quit it from the tray (Windows) or the Dock (Mac), then open the app again. The full error is saved in `data/desktop_error.log` and `data/app.log` in the app's folder.
-- **Port already in use:** the app uses port 8000. Close any other ytauto dashboard that is running.
+- **Port already in use:** the app uses port 8000, or the next free port (8001-8020) when another program holds 8000.
 - **Videos have no burned-in captions:** this is expected, because the app leaves out Whisper to stay small. YouTube adds its own automatic captions.

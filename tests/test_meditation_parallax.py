@@ -154,3 +154,15 @@ def test_quality_report_counts_3d_clips(tmp_path):
         "1": {"source": "pexels_video", "height": 2160}}))
     rep = quality_report(tmp_path, MeditationSettings(), None, None)
     assert rep["summary"]["parallax_3d"] == 1 and rep["clips"][0]["parallax_3d"] is True
+
+
+def test_run_form_has_the_3d_switch_and_it_saves(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from meditation import settings as med_settings
+    html = (Path(__file__).resolve().parent.parent / "templates" / "index.html").read_text(encoding="utf-8")
+    assert "🧊 3D camera move" in html and "setParallax('all')" in html and "async setParallax(mode)" in html
+    monkeypatch.setattr(med_settings, "SETTINGS_FILE", tmp_path / "meditation_settings.json")
+    med_settings.save({"visual_mode": "footage"})
+    s = med_settings.save({"parallax_3d": "all"})                 # what the button posts
+    assert s.parallax_3d == "all" and s.visual_mode == "footage" and not s.validate()

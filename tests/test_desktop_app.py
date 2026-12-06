@@ -101,3 +101,46 @@ def test_windows_shortcut_points_at_the_app(tmp_path, monkeypatch):
     link = tmp_path / "t.lnk"
     desktop._win_shortcut(link, "--hidden")
     assert link.exists() and link.stat().st_size > 100
+
+
+def _ports(monkeypatch, tmp_path, listening, ytauto, saved=None):
+    monkeypatch.setattr(desktop, "PORT_FILE", tmp_path / "port.txt")
+    if saved:
+        (tmp_path / "port.txt").write_text(str(saved))
+    monkeypatch.setattr(desktop, "_listening", lambda p: p in listening)
+    monkeypatch.setattr(desktop, "is_ytauto", lambda p, timeout=1.0: p in ytauto)
+    monkeypatch.setattr(desktop, "_bindable", lambda p: True)
+
+
+def test_port_taken_by_another_program_is_skipped(monkeypatch, tmp_path):
+    _ports(monkeypatch, tmp_path, listening={8000}, ytauto=set())          # e.g. a Docker backend on 8000
+    assert desktop.choose_port() == (8001, False)
+
+
+def test_a_running_ytauto_is_reused(monkeypatch, tmp_path):
+    _ports(monkeypatch, tmp_path, listening={8000, 8003}, ytauto={8003}, saved=8003)
+    assert desktop.choose_port() == (8003, True)
+    (tmp_path / "port.txt").unlink()
+    _ports(monkeypatch, tmp_path, listening=set(), ytauto=set())
+    assert desktop.choose_port() == (8000, False)
+
+
+def test_healthz_says_it_is_ytauto():
+    from fastapi.testclient import TestClient
+
+    import dashboard
+    assert TestClient(dashboard.app).get("/healthz").json() == {"status": "ok", "app": "ytauto"}
+
+
+def test_no_console_streams_go_to_a_log(monkeypatch, tmp_path):
+    # pythonw (shortcut / tray start) has no console; uvicorn's logging setup crashed on None streams
+    monkeypatch.setattr(desktop.sys, "stdout", None)
+    monkeypatch.setattr(desktop.sys, "stderr", None)
+    desktop.ensure_streams(tmp_path / "app.log")
+    print("hello from the app")
+    import logging.config
+
+    import uvicorn
+    logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)      # the call that used to fail
+    desktop.sys.stdout.flush()
+    assert "hello from the app" in (tmp_path / "app.log").read_text(encoding="utf-8")

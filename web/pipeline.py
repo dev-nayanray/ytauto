@@ -159,8 +159,9 @@ async def download_logs():
 
 @router.get("/healthz")
 async def healthz() -> JSONResponse:
-    """Unauthenticated liveness probe (no details)."""
-    return JSONResponse({"status": "ok"})
+    """Unauthenticated liveness probe (no details). "app" lets the desktop app tell ytauto from another
+    program that happens to use the same port."""
+    return JSONResponse({"status": "ok", "app": "ytauto"})
 
 
 @router.get("/api/health")

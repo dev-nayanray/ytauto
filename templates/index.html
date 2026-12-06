@@ -6097,6 +6097,20 @@
                 Real footage needs a Pexels key — add it in <button class="underline" @click="openSettings()">⚙ Settings</button>
                 (until then animated scenes are used).
               </div>
+              <div x-show="(medSet.visual_mode||'footage')==='footage'" class="mt-2">
+                <div style="color:var(--text-3);" class="mb-1">🧊 3D camera move</div>
+                <div class="flex gap-2 flex-wrap">
+                  <button class="med-len" :class="(medSet.parallax_3d||'auto')==='auto' ? 'on' : ''" @click="setParallax('auto')"
+                          title="Only clips filmed from a still camera (drone / panning shots already move)">✨ Auto</button>
+                  <button class="med-len" :class="medSet.parallax_3d==='all' ? 'on' : ''" @click="setParallax('all')"
+                          title="Every clip whose picture has depth">🧊 Every clip</button>
+                  <button class="med-len" :class="medSet.parallax_3d==='off' ? 'on' : ''" @click="setParallax('off')">Off</button>
+                </div>
+                <div class="mt-1" style="color:var(--text-4);"
+                     x-text="medSet.parallax_3d==='off' ? 'Clips play as filmed.'
+                       : 'A depth map turns real footage into a slow 3D camera move — near things move more than far things. Free, runs on this PC; up to '
+                         + (medSet.parallax_max_clips ?? 6) + ' clips per video, about 1-4 min of rendering each. Strength and clip count: ⚙ Meditation settings.'"></div>
+              </div>
             </div>
             <div>
               <div style="color:var(--text-3);" class="mb-1">Resolution</div>
@@ -9117,6 +9131,13 @@ function dash() {
       this.medSet.visual_mode = mode;
       await fetch('/api/meditation/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ visual_mode: mode }) });
+    },
+    async setParallax(mode) {
+      this.medSet.parallax_3d = mode;
+      const d = await (await fetch('/api/meditation/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parallax_3d: mode }) })).json();
+      this.medMsg = d.ok ? ('3D camera move: ' + ({ auto: 'auto (still-camera clips)', all: 'every clip', off: 'off' })[mode] + '.')
+                         : ('Error: ' + (d.problems || []).join('; '));
     },
     async setFormatStyle(style) {
       this.medSet.format_style = style;
