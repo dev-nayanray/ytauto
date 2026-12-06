@@ -10,6 +10,7 @@ Autonomy levels
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 import state_store
@@ -31,7 +32,13 @@ DEFAULTS: dict[str, Any] = {
     # Approval-tier tools that may run without asking when autonomy == "autopilot".
     "autopilot_allow": [],
     "persona_name": "Rafi",
+    "owner_name": "",
     "pending_expiry_hours": 72,
+    # Voice chat (ops/voice.py). Providers run server-side; keys never reach the browser.
+    "voice": {"enabled": True, "stt": "auto", "tts": "auto", "whisper_model": "base", "language": "auto",
+              "tts_voice": "en-US-AvaMultilingualNeural", "tts_voice_bn": "bn-BD-NabanitaNeural",
+              "tts_rate": "+0%", "openai_voice": "alloy", "elevenlabs_voice_id": "",
+              "auto_speak": True, "live_captions": True, "min_confidence": 0.55},
 }
 
 _NAME = "ops_settings"
@@ -81,6 +88,20 @@ def validate(s: dict) -> list[str]:
             problems.append("watchdog.interval_minutes must be 5-1440")
     except (TypeError, ValueError):
         problems.append("watchdog.interval_minutes must be a number")
+    v = s.get("voice") or {}
+    if v.get("stt") not in ("auto", "whisper_local", "openai"):
+        problems.append("voice.stt must be auto, whisper_local or openai")
+    if v.get("tts") not in ("auto", "edge", "elevenlabs", "openai"):
+        problems.append("voice.tts must be auto, edge, elevenlabs or openai")
+    if v.get("whisper_model") not in ("tiny", "base", "small", "medium"):
+        problems.append("voice.whisper_model must be tiny, base, small or medium")
+    try:
+        if not 0 <= float(v.get("min_confidence", 0.55)) <= 1:
+            problems.append("voice.min_confidence must be between 0 and 1")
+    except (TypeError, ValueError):
+        problems.append("voice.min_confidence must be a number")
+    if not re.fullmatch(r"[+-]\d{1,2}%", str(v.get("tts_rate", "+0%"))):
+        problems.append("voice.tts_rate looks like +0% or -10%")
     return problems
 
 

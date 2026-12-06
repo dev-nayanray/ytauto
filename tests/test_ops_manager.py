@@ -56,7 +56,7 @@ def test_plain_answer_is_stored(scripted):
     # per-turn context rides in the user message, not the system prompt
     assert msgs[0]["content"][0]["text"].startswith("<context>")
     assert manager.transcript(out["conversation_id"])[0] == {
-        "role": "user", "text": "pytest how are we?", "at": msgs[0]["created_at"]}
+        "role": "user", "text": "pytest how are we?", "images": [], "voice": False, "at": msgs[0]["created_at"]}
 
 
 def test_tool_loop_runs_read_tool_and_returns_result(scripted, monkeypatch):

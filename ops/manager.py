@@ -79,6 +79,18 @@ Bangla, reply in Bangla.
 - When you give a report, lead with the headline, then details, then 1-5 concrete next steps.
 - Once you have answered something, treat that answer as done; focus on what the owner is asking now \
 unless they point out a problem with an earlier answer.
+
+Voice and images
+- Some messages are spoken and transcribed; the <context> block says so and gives the transcription \
+confidence. Transcripts can mishear names, numbers and channel titles. When the context marks a \
+transcript as unclear, do not act on it: say what you think you heard and ask the owner to confirm. \
+Actions that change the system are blocked for unclear transcripts anyway.
+- When you are answering a spoken message, keep the reply short and conversational (it will be read \
+aloud); offer to show details on screen rather than reading long lists.
+- The owner may attach screenshots or thumbnails. Review them concretely: readability at small size, \
+contrast, faces and emotion, text length, clutter, how well they match the title, and policy risk.
+- The dashboard turns your tool results into cards and charts next to your reply, so you do not need \
+to repeat every number from a tool — summarize what matters and what to do.
 """
 
 
@@ -94,12 +106,24 @@ def _tool_defs() -> list[dict]:
     return defs
 
 
-def _context_note(cfg: dict) -> str:
+def _context_note(cfg: dict, voice: Optional[dict] = None, channel: Optional[str] = None) -> str:
     import state_store
     notes = state_store.load("ops_notes", default=[])[-15:]
     now_local = datetime.now().strftime("%A %Y-%m-%d %H:%M")
     lines = [f"Local time on the owner's PC: {now_local}",
              f"Autonomy level: {cfg.get('autonomy')}"]
+    if channel:
+        lines.append(f"The owner has the channel selector set to: {channel}")
+    if voice:
+        conf = voice.get("confidence")
+        lines.append("This message was spoken and transcribed"
+                     + (f" (confidence {round(float(conf) * 100)}%)" if conf is not None else "")
+                     + ". Reply briefly; it will be read aloud. Approval actions always wait for the owner.")
+        if voice.get("uncertain"):
+            lines.append("The transcript is UNCLEAR"
+                         + (f" ({voice.get('reason')})" if voice.get("reason") else "")
+                         + ": ask the owner to confirm what they meant before doing anything. "
+                           "Tools that change the system are blocked for this message.")
     allow = cfg.get("autopilot_allow") or []
     if cfg.get("autonomy") == "autopilot" and allow:
         lines.append("Autopilot may run without asking: " + ", ".join(allow))
@@ -213,8 +237,58 @@ def _text_of(blocks: list[dict]) -> str:
     return "\n\n".join(b.get("text", "") for b in blocks if b.get("type") == "text" and b.get("text")).strip()
 
 
+def _as_blocks(content: Any) -> list[dict]:
+    return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+
+
 def _api_messages(history: list[dict]) -> list[dict]:
-    return [{"role": m["role"], "content": m["content"]} for m in history]
+    """The stored history as API messages. Consecutive same-role turns (left behind when the owner
+    stopped a reply midway) are merged so the conversation always alternates."""
+    out: list[dict] = []
+    for m in history:
+        if out and out[-1]["role"] == m["role"]:
+            out[-1] = {"role": m["role"], "content": _as_blocks(out[-1]["content"]) + _as_blocks(m["content"])}
+        else:
+            out.append({"role": m["role"], "content": m["content"]})
+    return out
+
+
+def _dangling_tool_results(history: list[dict]) -> list[dict]:
+    """tool_result stubs for tool calls left unanswered because the owner stopped the reply."""
+    if not history or history[-1]["role"] != "assistant" or isinstance(history[-1]["content"], str):
+        return []
+    return [{"type": "tool_result", "tool_use_id": b["id"], "is_error": True,
+             "content": "Not run: the owner stopped this reply before the tool finished."}
+            for b in history[-1]["content"] if b.get("type") == "tool_use"]
+
+
+# Tools whose results the dashboard renders as cards and charts.
+VISUAL_TOOLS = {"system_overview", "list_channels", "channel_analytics", "audit_video", "audit_recent_videos",
+                "audit_channel", "trend_opportunities", "plan_calendar", "earnings_status", "health_check",
+                "costs_and_budget", "review_queue", "list_videos", "list_pending_actions", "schedules",
+                "growth_insights", "competitor_signals", "engine_health"}
+MAX_VISUAL_CHARS = 60000
+
+
+def _slim(result: Any, depth: int = 0) -> Any:
+    """Cap long lists so a card payload stays small (the page shows the top rows anyway)."""
+    if isinstance(result, list):
+        return [_slim(x, depth + 1) for x in result[:25]]
+    if isinstance(result, dict) and depth < 4:
+        return {k: _slim(v, depth + 1) for k, v in result.items() if k not in ("seo", "description", "token")}
+    return result
+
+
+def _visual(tool: str, params: dict, result: Any) -> Optional[dict]:
+    if tool not in VISUAL_TOOLS or not isinstance(result, (dict, list)):
+        return None
+    result = _slim(result)
+    try:
+        if len(json.dumps(result, default=str)) > MAX_VISUAL_CHARS:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return {"tool": tool, "input": params, "data": result}
 
 
 def _fresh_start(history: list[dict]) -> list[dict]:
@@ -235,12 +309,18 @@ def _fresh_start(history: list[dict]) -> list[dict]:
 # ── The loop ───────────────────────────────────────────────────────────────────
 
 async def chat(message: str, conversation_id: Optional[str] = None, source: str = "dashboard",
-               on_event: Optional[EventCallback] = None) -> dict:
+               on_event: Optional[EventCallback] = None, images: Optional[list[dict]] = None,
+               voice: Optional[dict] = None, channel: Optional[str] = None) -> dict:
     """
     Send one owner message and run the tool loop until Claude answers.
-    Returns {"conversation_id", "reply", "actions": [...queued/ran...], "tool_calls": n}.
+    images: [{"media_type", "data" (base64)}] already validated (web/ops.py).
+    voice: {"confidence", "uncertain", "reason"} when the message was spoken.
+    Returns {"conversation_id", "reply", "actions": [...queued/ran...], "tool_calls": n, "visuals": [...]}.
     """
     message = (message or "").strip()
+    images = list(images or [])
+    if not message and images:
+        message = "Please review the attached image."
     if not message:
         raise ValueError("empty message")
     cfg = ops_settings.load()
@@ -260,8 +340,13 @@ async def chat(message: str, conversation_id: Optional[str] = None, source: str 
                 pass
 
     history = store.get_messages(cid)
-    user_turn = {"role": "user", "content": [{"type": "text", "text": _context_note(cfg)},
-                                             {"type": "text", "text": message}]}
+    content = _dangling_tool_results(history) + [{"type": "text", "text": _context_note(cfg, voice, channel)}]
+    content += [{"type": "image", "source": {"type": "base64", "media_type": im["media_type"], "data": im["data"]}}
+                for im in images]
+    content.append({"type": "text", "text": message})
+    user_turn = {"role": "user", "content": content}
+    blocked_for_voice = bool(voice and voice.get("uncertain"))
+    visuals: list[dict] = []
     store.append_message(cid, "user", user_turn["content"])
     history.append(user_turn)
     messages = _api_messages(history)
@@ -302,9 +387,23 @@ async def chat(message: str, conversation_id: Optional[str] = None, source: str 
             break
 
         async def run_one(b: dict) -> dict:
-            await emit({"type": "tool_start", "tool": b["name"], "input": b.get("input") or {}})
-            out = await actions.invoke(b["name"], b.get("input") or {}, actor="manager", conversation_id=cid)
-            await emit({"type": "tool_end", "tool": b["name"], "status": out.get("status")})
+            params = b.get("input") or {}
+            await emit({"type": "tool_start", "tool": b["name"], "id": b["id"], "input": params})
+            t = tools.get(b["name"])
+            if blocked_for_voice and t is not None and t.tier != "read":
+                store.audit("manager", b["name"], t.tier, params, "denied", "unclear voice transcript", cid)
+                out = {"status": "refused",
+                       "message": "Blocked: the spoken request was transcribed with low confidence. "
+                                  "Ask the owner to confirm (or type) the request before acting."}
+            else:
+                out = await actions.invoke(b["name"], params, actor="manager", conversation_id=cid,
+                                           force_queue=bool(voice))
+            vis = _visual(b["name"], params, out.get("result")) if out.get("status") == "ok" else None
+            if vis:
+                visuals.append(vis)
+            await emit({"type": "tool_end", "tool": b["name"], "id": b["id"], "status": out.get("status"),
+                        "summary": out.get("summary") or out.get("message") or out.get("error"),
+                        "action_id": out.get("action_id"), **({"visual": vis} if vis else {})})
             return out
 
         results = await asyncio.gather(*(run_one(b) for b in uses))
@@ -326,13 +425,20 @@ async def chat(message: str, conversation_id: Optional[str] = None, source: str 
 
     await emit({"type": "done"})
     return {"conversation_id": cid, "reply": reply or "(no answer)", "actions": action_log,
-            "tool_calls": tool_calls}
+            "tool_calls": tool_calls, "visuals": visuals}
 
 
 def transcript(cid: str) -> list[dict]:
     """The conversation as the owner should see it: their messages, the answers, and tool activity."""
+    msgs = store.get_messages(cid)
+    results: dict[str, dict] = {}
+    for m in msgs:
+        if m["role"] == "user" and not isinstance(m["content"], str):
+            for b in m["content"]:
+                if b.get("type") == "tool_result":
+                    results[b.get("tool_use_id")] = b
     out = []
-    for m in store.get_messages(cid):
+    for m in msgs:
         c = m["content"]
         if m["role"] == "user":
             if isinstance(c, str):
@@ -340,21 +446,47 @@ def transcript(cid: str) -> list[dict]:
                 continue
             texts = [b.get("text", "") for b in c if b.get("type") == "text"
                      and not b.get("text", "").startswith("<context>")]
-            if texts:
-                out.append({"role": "user", "text": "\n".join(texts), "at": m["created_at"]})
+            imgs = [f"data:{b['source']['media_type']};base64,{b['source']['data']}" for b in c
+                    if b.get("type") == "image" and (b.get("source") or {}).get("type") == "base64"]
+            voiced = any(b.get("type") == "text" and b.get("text", "").startswith("<context>")
+                         and "spoken and transcribed" in b.get("text", "") for b in c)
+            if texts or imgs:
+                out.append({"role": "user", "text": "\n".join(texts), "images": imgs, "voice": voiced,
+                            "at": m["created_at"]})
         else:
             if isinstance(c, str):
                 out.append({"role": "assistant", "text": c, "at": m["created_at"]})
                 continue
             for b in c:
                 if b.get("type") == "tool_use":
-                    out.append({"role": "tool", "tool": b.get("name"),
-                                "input": json.dumps(b.get("input") or {}, ensure_ascii=False)[:300],
-                                "at": m["created_at"]})
+                    row = {"role": "tool", "tool": b.get("name"), "id": b.get("id"),
+                           "input": json.dumps(b.get("input") or {}, ensure_ascii=False)[:300],
+                           "at": m["created_at"]}
+                    res = results.get(b.get("id"))
+                    row.update(_replayed_result(b, res))
+                    out.append(row)
             text = _text_of(c)
             if text:
                 out.append({"role": "assistant", "text": text, "at": m["created_at"]})
     return out
+
+
+def _replayed_result(use: dict, res: Optional[dict]) -> dict:
+    """Status (and a chart/card payload when it fits) of a stored tool call, for the transcript."""
+    if res is None:
+        return {"status": "stopped"}
+    if res.get("is_error"):
+        return {"status": "error"}
+    raw = res.get("content")
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else None
+    except (TypeError, ValueError):
+        data = None          # truncated payloads are not valid JSON: no card for those
+    if isinstance(data, dict) and data.get("status") in ("queued", "refused", "error") and "result" not in data:
+        return {"status": data["status"], "summary": data.get("summary") or data.get("message"),
+                "action_id": data.get("action_id")}
+    vis = _visual(use.get("name"), use.get("input") or {}, data) if data is not None else None
+    return {"status": "ok", **({"visual": vis} if vis else {})}
 
 
 async def one_shot(prompt: str, source: str = "scheduler") -> dict:

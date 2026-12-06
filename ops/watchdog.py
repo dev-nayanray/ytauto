@@ -294,7 +294,27 @@ def apply_auto_fix(finding: dict, actor: str = "watchdog") -> Optional[str]:
 def _summary(findings: list[dict]) -> dict:
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in ("critical", "warning", "info")}
     status = "critical" if counts["critical"] else "warning" if counts["warning"] else "ok"
-    return {"status": status, **counts}
+    return {"status": status, **counts, "score": health_score(counts)}
+
+
+def health_score(counts: dict) -> int:
+    """0-100 from the open findings: each critical costs 20 points, each warning 7, each note 1."""
+    lost = 20 * counts.get("critical", 0) + 7 * counts.get("warning", 0) + counts.get("info", 0)
+    return max(0, min(100, 100 - lost))
+
+
+_HISTORY = "ops_health_history"
+
+
+def history(limit: int = 48) -> list[dict]:
+    import state_store
+    return (state_store.load(_HISTORY, default=[]) or [])[-limit:]
+
+
+def _record_history(result: dict) -> None:
+    import state_store
+    point = {"at": result["checked_at"], "score": result["summary"]["score"], "status": result["summary"]["status"]}
+    state_store.update(_HISTORY, lambda cur: (list(cur or []) + [point])[-96:], default=[])
 
 
 async def run(actor: str = "watchdog", fix: Optional[bool] = None, notify: bool = True) -> dict:
@@ -313,6 +333,10 @@ async def run(actor: str = "watchdog", fix: Optional[bool] = None, notify: bool 
     remaining = [f for f in findings if not f.get("fixed")]
     result = {"checked_at": store.now(), "summary": _summary(remaining), "findings": remaining, "auto_fixed": fixed}
     state_store.save(_LAST, result)
+    try:
+        _record_history(result)
+    except Exception as exc:
+        logger.debug(f"health history not saved: {exc}")
     if notify and cfg.get("notify_telegram", True):
         await asyncio.to_thread(_notify, remaining)
     return result

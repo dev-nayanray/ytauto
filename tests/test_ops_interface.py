@@ -57,7 +57,7 @@ def test_settings_roundtrip_and_validation(client):
 def test_chat_route(client, monkeypatch):
     seen = {}
 
-    async def fake_chat(message, cid=None, source="", on_event=None):
+    async def fake_chat(message, cid=None, source="", on_event=None, **kw):
         seen.update(message=message, source=source)
         await on_event({"type": "tool_start", "tool": "system_overview"})
         return {"conversation_id": "c1", "reply": "hi", "actions": [], "tool_calls": 1}

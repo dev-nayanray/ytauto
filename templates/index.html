@@ -473,6 +473,142 @@
   .ops-md li { margin: .1em 0; }
   .ops-md .ops-h { font-weight: 700; margin-top: .6em; color: var(--text-1); }
   .ops-md code { font-family: ui-monospace, monospace; font-size: .9em; padding: 0 .25em; border-radius: 4px; background: rgba(255,255,255,.08); }
+  /* ── AI Manager (premium dark) ───────────────────────────────────────── */
+  .ops-shell { --ops-panel: rgba(17, 22, 48, .72); --ops-line: rgba(139, 92, 246, .18); --ops-accent: #8b5cf6; --ops-accent-2: #6366f1; }
+  .ops-shell button:focus-visible, .ops-shell select:focus-visible, .ops-shell textarea:focus-visible, .ops-shell input:focus-visible,
+  .ops-shell [role="button"]:focus-visible, .ops-shell summary:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; }
+  .ops-banner { border-radius: 14px; padding: 10px 14px; margin-bottom: 12px; font-size: 12px; }
+  .ops-banner-warn { background: rgba(245, 158, 11, .1); border: 1px solid rgba(245, 158, 11, .35); color: #fcd34d; }
+  .ops-hero { position: relative; overflow: hidden; display: flex; align-items: center; gap: 16px; padding: 22px 26px; border-radius: 22px; margin-bottom: 14px;
+    background: radial-gradient(120% 140% at 0% 0%, rgba(99,102,241,.35), transparent 55%), radial-gradient(90% 120% at 100% 100%, rgba(139,92,246,.35), transparent 60%), linear-gradient(135deg, #0d1330, #141a3d);
+    border: 1px solid var(--ops-line); box-shadow: 0 20px 60px -30px rgba(99,102,241,.6); }
+  .ops-hero-title { font-size: 26px; font-weight: 700; color: var(--text-1); margin-top: 8px; letter-spacing: -.01em; }
+  .ops-hero-sub { font-size: 13px; color: #b6bfdc; margin-top: 4px; max-width: 640px; }
+  .ops-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #c7d2fe; background: rgba(15,20,45,.6); border: 1px solid var(--ops-line); padding: 3px 10px; border-radius: 999px; }
+  .ops-dot { width: 7px; height: 7px; border-radius: 999px; display: inline-block; background: #64748b; }
+  .ops-dot.ok { background: #34d399; box-shadow: 0 0 8px #34d399; } .ops-dot.bad { background: #f87171; }
+  .ops-robot { flex-shrink: 0; filter: drop-shadow(0 10px 30px rgba(139,92,246,.45)); animation: opsFloat 5s ease-in-out infinite; }
+  @keyframes opsFloat { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+  .ops-blink { animation: opsBlink 2.4s infinite; } @keyframes opsBlink { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+  .ops-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .ops-kpi { display: flex; gap: 12px; align-items: center; padding: 14px; border-radius: 18px; background: var(--ops-panel); border: 1px solid var(--ops-line); backdrop-filter: blur(14px); transition: border-color .15s, transform .15s; }
+  .ops-kpi[role="button"] { cursor: pointer; } .ops-kpi:hover { border-color: rgba(139,92,246,.4); transform: translateY(-1px); }
+  .ops-kpi-icon { width: 40px; height: 40px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex-shrink: 0; }
+  .ops-kpi-label { font-size: 11px; color: var(--text-2); } .ops-kpi-value { font-size: 22px; font-weight: 700; color: var(--text-1); line-height: 1.2; }
+  .ops-kpi-of { font-size: 13px; color: var(--text-3); font-weight: 500; } .ops-kpi-sub { font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ops-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+  .ops-tab { height: 32px; padding: 0 12px; border-radius: 12px; font-size: 12px; color: var(--text-2); background: rgba(255,255,255,.03); border: 1px solid var(--border); display: flex; align-items: center; gap: 6px; }
+  .ops-tab.active { color: #fff; background: linear-gradient(135deg, var(--ops-accent-2), var(--ops-accent)); border-color: transparent; box-shadow: 0 6px 20px -8px rgba(139,92,246,.8); }
+  .ops-grid { display: grid; grid-template-columns: 250px minmax(0, 1fr) 300px; gap: 14px; align-items: start; }
+  .ops-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .ops-card { background: var(--ops-panel); border: 1px solid var(--ops-line); border-radius: 18px; padding: 14px; backdrop-filter: blur(14px); min-width: 0; }
+  .ops-card-title { font-size: 12.5px; font-weight: 600; color: var(--text-1); margin-bottom: 10px; }
+  .ops-promo { background: radial-gradient(120% 120% at 100% 0%, rgba(139,92,246,.35), transparent 60%), var(--ops-panel); }
+  .ops-quick { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; background: rgba(255,255,255,.025); border: 1px solid transparent; transition: all .15s; width: 100%; }
+  .ops-quick:hover:not(:disabled) { border-color: var(--ops-line); background: rgba(139,92,246,.08); } .ops-quick:disabled { opacity: .5; }
+  .ops-quick-icon { width: 30px; height: 30px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; }
+  .ops-conv { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border-radius: 10px; font-size: 12px; color: var(--text-2); }
+  .ops-conv:hover { background: rgba(255,255,255,.04); } .ops-conv.active { background: rgba(139,92,246,.16); color: var(--text-1); }
+  .ops-input { background: rgba(8,11,28,.7); border: 1px solid var(--border-2); border-radius: 10px; padding: 5px 9px; color: var(--text-1); }
+  .ops-btn { height: 30px; padding: 0 12px; border-radius: 10px; font-size: 12px; color: var(--text-1); background: rgba(255,255,255,.05); border: 1px solid var(--border-2); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; transition: all .15s; }
+  .ops-btn:hover:not(:disabled) { background: rgba(255,255,255,.09); } .ops-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .ops-btn-primary { background: linear-gradient(135deg, var(--ops-accent-2), var(--ops-accent)); border-color: transparent; color: #fff; }
+  .ops-btn-primary:hover:not(:disabled) { filter: brightness(1.1); background: linear-gradient(135deg, var(--ops-accent-2), var(--ops-accent)); }
+  .ops-btn-on { background: rgba(139,92,246,.25); border-color: #8b5cf6; color: #e9d5ff; }
+  .ops-btn-ok { background: rgba(16,185,129,.16); border-color: rgba(16,185,129,.45); color: #6ee7b7; height: 26px; }
+  .ops-btn-bad { background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.4); color: #fca5a5; height: 26px; }
+  .ops-icon-btn { width: 30px; height: 30px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-2); background: rgba(255,255,255,.04); border: 1px solid var(--border); flex-shrink: 0; }
+  .ops-icon-btn:hover { color: var(--text-1); background: rgba(255,255,255,.08); }
+  .ops-mini { font-size: 11px; padding: 2px 8px; border-radius: 8px; color: var(--text-2); background: rgba(255,255,255,.04); border: 1px solid var(--border); }
+  .ops-mini:hover:not(:disabled) { color: var(--text-1); } .ops-mini:disabled { opacity: .4; }
+  .ops-chip { font-size: 12px; padding: 6px 12px; border-radius: 999px; color: #c7d2fe; background: rgba(99,102,241,.1); border: 1px solid rgba(99,102,241,.3); }
+  .ops-chip:hover { background: rgba(99,102,241,.2); }
+  .ops-chat { display: flex; flex-direction: column; padding: 0; height: calc(100vh - 210px); min-height: 560px; overflow: hidden; }
+  .ops-chat-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--ops-line); flex-wrap: wrap; }
+  .ops-avatar { width: 36px; height: 36px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 18px; flex-shrink: 0; background: linear-gradient(135deg, #6366f1, #a855f7); box-shadow: 0 6px 18px -6px rgba(139,92,246,.8); }
+  .ops-avatar-sm { width: 28px; height: 28px; font-size: 14px; border-radius: 10px; }
+  .ops-messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; scroll-behavior: smooth; }
+  .ops-empty { padding: 8px 2px; }
+  .ops-msg-user { display: flex; justify-content: flex-end; }
+  .ops-bubble-user { max-width: 78%; padding: 9px 13px; border-radius: 16px 16px 4px 16px; font-size: 13px; color: #fff; background: linear-gradient(135deg, #4f46e5, #7c3aed); box-shadow: 0 8px 24px -12px rgba(124,58,237,.8); }
+  .ops-bot-wrap { display: flex; gap: 10px; align-items: flex-start; }
+  .ops-bubble-bot { padding: 10px 14px; border-radius: 4px 16px 16px 16px; font-size: 13px; color: var(--text-1); background: rgba(255,255,255,.045); border: 1px solid var(--border); margin-top: 6px; }
+  .ops-thumb { width: 88px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); }
+  .ops-timeline { font-size: 11.5px; color: var(--text-2); background: rgba(8,11,28,.55); border: 1px solid var(--border); border-radius: 12px; padding: 6px 10px; }
+  .ops-timeline summary { cursor: pointer; list-style: none; display: flex; gap: 6px; align-items: center; }
+  .ops-timeline summary::-webkit-details-marker { display: none; }
+  .ops-timeline summary::after { content: '▸'; margin-left: auto; transition: transform .15s; } .ops-timeline[open] summary::after { transform: rotate(90deg); }
+  .ops-timeline ol { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .ops-step { display: flex; gap: 8px; align-items: center; font-size: 11.5px; color: var(--text-2); }
+  .ops-step-icon { width: 16px; text-align: center; } .ops-step.st-running .ops-step-icon { animation: opsSpin 1s linear infinite; display: inline-block; }
+  .ops-step.st-queued { color: #fbbf24; } .ops-step.st-error, .ops-step.st-refused { color: #fca5a5; }
+  .ops-live { padding: 10px 12px; border-radius: 14px; background: rgba(139,92,246,.07); border: 1px solid var(--ops-line); }
+  .ops-spinner { width: 12px; height: 12px; border-radius: 999px; border: 2px solid rgba(167,139,250,.3); border-top-color: #a78bfa; animation: opsSpin .8s linear infinite; }
+  @keyframes opsSpin { to { transform: rotate(360deg); } }
+  .ops-indeterminate { height: 3px; border-radius: 3px; background: rgba(255,255,255,.06); overflow: hidden; margin-top: 8px; }
+  .ops-indeterminate span { display: block; height: 100%; width: 35%; border-radius: 3px; background: linear-gradient(90deg, #6366f1, #a855f7); animation: opsSlide 1.3s ease-in-out infinite; }
+  @keyframes opsSlide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+  .ops-approve-card, .ops-clarify, .ops-error { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-radius: 14px; padding: 10px 12px; margin-top: 8px; }
+  .ops-approve-card { background: rgba(245,158,11,.07); border: 1px solid rgba(245,158,11,.35); }
+  .ops-clarify { margin: 0 14px 8px; background: rgba(245,158,11,.07); border: 1px solid rgba(245,158,11,.35); }
+  .ops-error { margin: 0 14px 8px; background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.35); color: #fca5a5; font-size: 12px; }
+  .ops-pend { padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,.03); border: 1px solid var(--border); }
+  .ops-composer { padding: 10px 14px 12px; border-top: 1px solid var(--ops-line); background: rgba(8,11,28,.35); }
+  .ops-textarea { flex: 1; min-height: 40px; max-height: 160px; resize: none; padding: 10px 12px; border-radius: 14px; font-size: 13px; color: var(--text-1); background: rgba(8,11,28,.8); border: 1px solid var(--border-2); }
+  .ops-textarea:focus { border-color: #8b5cf6; outline: none; box-shadow: 0 0 0 3px rgba(139,92,246,.2); }
+  .ops-send, .ops-mic { width: 40px; height: 40px; border-radius: 14px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 16px; }
+  .ops-send { color: #fff; background: linear-gradient(135deg, #6366f1, #a855f7); } .ops-send:disabled { opacity: .4; }
+  .ops-attach-btn { width: 40px; height: 40px; border-radius: 14px; }
+  .ops-mic { background: rgba(255,255,255,.05); border: 1px solid var(--border-2); position: relative; }
+  .ops-mic:disabled { opacity: .45; }
+  .ops-mic.vs-listening { background: linear-gradient(135deg, #ef4444, #f97316); border-color: transparent; box-shadow: 0 0 0 0 rgba(239,68,68,.6); animation: opsPulse 1.4s infinite; }
+  .ops-mic.vs-speaking { background: rgba(139,92,246,.3); border-color: #8b5cf6; }
+  @keyframes opsPulse { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,.55); } 70% { box-shadow: 0 0 0 12px rgba(239,68,68,0); } 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } }
+  .ops-attach { position: relative; } .ops-attach img { width: 72px; height: 48px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border-2); }
+  .ops-attach button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 999px; font-size: 10px; background: #1e1b4b; color: #fff; border: 1px solid var(--border-2); }
+  .ops-voicebar { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 8px; border-radius: 14px; background: rgba(139,92,246,.09); border: 1px solid var(--ops-line); }
+  .ops-voicebar.vs-error { background: rgba(239,68,68,.08); border-color: rgba(239,68,68,.35); }
+  .ops-voice-orb { width: 14px; height: 14px; border-radius: 999px; background: #a78bfa; flex-shrink: 0; }
+  .vs-listening .ops-voice-orb { background: #f87171; animation: opsBlink 1s infinite; } .vs-speaking .ops-voice-orb { background: #34d399; animation: opsBlink 1.2s infinite; }
+  .vs-processing .ops-voice-orb, .vs-executing .ops-voice-orb, .vs-connecting .ops-voice-orb { animation: opsSpin 1s linear infinite; border: 3px solid rgba(167,139,250,.3); border-top-color: #a78bfa; background: transparent; }
+  .vs-error .ops-voice-orb { background: #f87171; } .vs-interrupted .ops-voice-orb { background: #fbbf24; }
+  .ops-wave { width: 180px; height: 32px; flex-shrink: 1; min-width: 60px; }
+  .ops-vcard { margin-top: 8px; padding: 12px; border-radius: 14px; background: linear-gradient(180deg, rgba(99,102,241,.08), rgba(8,11,28,.5)); border: 1px solid var(--ops-line); font-size: 12px; color: var(--text-2); }
+  .ops-vcard-title { font-size: 12px; font-weight: 600; color: var(--text-1); margin-bottom: 8px; display: flex; gap: 6px; align-items: center; }
+  .ops-vstats { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; margin-bottom: 8px; }
+  .ops-vstats > div { padding: 8px; border-radius: 10px; background: rgba(255,255,255,.035); }
+  .ops-vstat-v { font-size: 16px; font-weight: 700; color: var(--text-1); } .ops-vstat-l { font-size: 10.5px; color: var(--text-3); }
+  .ops-vgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+  .ops-vch { display: flex; gap: 8px; align-items: center; padding: 8px; border-radius: 12px; background: rgba(255,255,255,.035); }
+  .ops-vch img, .ops-vch-ph { width: 36px; height: 36px; border-radius: 999px; object-fit: cover; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: #6366f133; }
+  .ops-vch-t { font-weight: 600; color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ops-vch-s { font-size: 10.5px; color: var(--text-3); }
+  .ops-bad { color: #fca5a5; font-size: 10.5px; } .ops-good { color: #6ee7b7; }
+  .ops-bars { display: flex; flex-direction: column; gap: 5px; }
+  .ops-bar-row { display: grid; grid-template-columns: minmax(80px, 38%) 1fr 56px; gap: 8px; align-items: center; font-size: 11px; }
+  .ops-bar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); }
+  .ops-bar-track { height: 8px; border-radius: 6px; background: rgba(255,255,255,.06); overflow: hidden; }
+  .ops-bar-fill { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, #6366f1, #a855f7); }
+  .ops-bar-val { text-align: right; color: var(--text-1); font-variant-numeric: tabular-nums; }
+  .ops-prog { margin: 6px 0; } .ops-prog-top { display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 3px; }
+  .ops-prog-track { height: 7px; border-radius: 6px; background: rgba(255,255,255,.07); overflow: hidden; }
+  .ops-prog-track > span { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, #6366f1, #22d3ee); }
+  .ops-vtable { width: 100%; border-collapse: collapse; font-size: 11px; } .ops-vtable td, .ops-vtable th { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+  .ops-vtable th { color: var(--text-3); font-weight: 500; } .ops-vtable td { color: var(--text-2); }
+  .ops-grade { display: inline-flex; width: 22px; height: 22px; border-radius: 7px; align-items: center; justify-content: center; font-weight: 700; font-size: 11px; }
+  .ops-sev-high, .ops-sev-critical { color: #fca5a5; } .ops-sev-medium, .ops-sev-warning { color: #fcd34d; } .ops-sev-low, .ops-sev-info { color: #93c5fd; }
+  @media (max-width: 1400px) { .ops-grid { grid-template-columns: 230px minmax(0, 1fr); } .ops-grid > aside:last-child { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); } }
+  @media (max-width: 1100px) { .ops-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 900px) {
+    .ops-grid { grid-template-columns: 1fr; } .ops-grid > aside:first-child { order: 2; } .ops-chat { height: 70vh; }
+    .ops-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ops-robot { display: none; } .ops-hero { padding: 18px; } .ops-hero-title { font-size: 21px; }
+    .ops-bubble-user { max-width: 92%; } .ops-wave { display: none; }
+  }
+  @media (max-width: 600px) {
+    .ops-kpis { grid-template-columns: 1fr; } .ops-kpi-sub { white-space: normal; }
+    .ops-hero-title { font-size: 19px; } .ops-chat-head { padding: 10px; } .ops-messages { padding: 10px; } .ops-composer { padding: 8px 10px 10px; }
+    .ops-chat-head select { max-width: 130px; } .ops-bar-row { grid-template-columns: minmax(60px, 34%) 1fr 48px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .ops-shell *, .ops-shell *::before, .ops-shell *::after { animation: none !important; transition: none !important; } }
 </style>
 
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.5/dist/cdn.min.js"></script>
@@ -1003,86 +1139,461 @@
 
       <!-- ══════════════════════ OVERVIEW ══════════════════════ -->
       <!-- ══ AI MANAGER ══════════════════════════════════════════════════ -->
-      <div x-show="activeSection==='ops'" class="slide-in">
-        <div class="section-header">
-          <div class="section-icon" style="background:linear-gradient(135deg,#22d3ee,#8b5cf6);">🧭</div>
-          <div>
-            <h2>AI Manager</h2>
-            <p class="text-xs mt-0.5" style="color:var(--text-3);">
-              <span x-text="(ops.status?.settings?.persona_name || 'Rafi') + ' runs operations across every channel, pipeline and engine'"></span>
-              · autonomy <b x-text="ops.status?.settings?.autonomy || '…'"></b>
-              · AI spend this month $<span x-text="(ops.status?.month_spend_usd ?? 0).toFixed(2)"></span>
-              / $<span x-text="(ops.status?.settings?.monthly_budget_usd ?? 0).toFixed(2)"></span>
-            </p>
-          </div>
-          <div class="ml-auto flex gap-2">
-            <button @click="loadOps()" class="h-8 px-4 rounded-xl text-xs btn-ghost">🔄 Refresh</button>
-          </div>
+      <div x-show="activeSection==='ops'" class="slide-in ops-shell" @keydown.escape.window="if (activeSection==='ops') opsEscape()">
+
+        <div x-show="ops.stale" role="alert" class="ops-banner ops-banner-warn">
+          <b>The dashboard server is running an older version without the AI Manager.</b>
+          Close the dashboard window (or press Ctrl+C in it) and start it again with <span class="mono">start_dashboard.bat</span>, then reload this page.
+          Any render in progress keeps running in its own window.
         </div>
+        <div x-show="ops.home?.manager && !ops.home.manager.ready" role="status" class="ops-banner ops-banner-warn"
+             x-text="'⚠ The assistant is unavailable: ' + (ops.home?.manager?.not_ready_reason || '')"></div>
 
-        <div x-show="ops.status && !ops.status.ready" class="glass rounded-2xl p-3 mb-3 text-xs" style="border:1px solid #f59e0b55;color:#fbbf24;"
-             x-text="'⚠ ' + (ops.status?.not_ready_reason || '')"></div>
+        <!-- Hero -->
+        <section class="ops-hero" aria-label="Welcome">
+          <div class="flex-1 min-w-0" style="position:relative;z-index:1;">
+            <div class="ops-pill">
+              <span class="ops-dot" :class="wsConnected ? 'ok' : 'bad'" aria-hidden="true"></span>
+              <span x-text="wsConnected ? 'Live' : 'Offline'"></span>
+              <span x-show="ops.home?.health?.last?.checked_at" x-text="'· health checked ' + opsAgo(ops.home?.health?.last?.checked_at)"></span>
+            </div>
+            <h1 class="ops-hero-title"><span x-text="opsGreeting()"></span> <span aria-hidden="true">👋</span></h1>
+            <p class="ops-hero-sub">Your YouTube operations, all in one place.
+              <span x-show="ops.home?.manager" x-text="(ops.home?.manager?.persona_name || 'Rafi') + ' is watching ' + (ops.home?.channels || []).length + ' channels, ' + (ops.home?.engines?.summary?.total ?? '…') + ' AI engines and 3 pipelines for you.'"></span>
+            </p>
+            <div class="flex gap-2 mt-3 flex-wrap">
+              <button class="ops-btn ops-btn-primary" @click="opsTab('chat'); $nextTick(() => { $refs.opsInput?.scrollIntoView({ block: 'center', behavior: 'smooth' }); $refs.opsInput?.focus(); })">💬 Ask the assistant</button>
+              <button class="ops-btn" @click="opsTab('chat'); opsMic()" :disabled="ops.sending" aria-label="Talk to the assistant with your voice">🎙 Talk</button>
+              <button class="ops-btn" @click="loadOps()" aria-label="Refresh the numbers">🔄 Refresh</button>
+            </div>
+          </div>
+          <div class="ops-robot" aria-hidden="true">
+            <svg viewBox="0 0 160 150" width="150" height="140">
+              <defs>
+                <linearGradient id="opsBot" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c7d2fe"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+                <radialGradient id="opsGlow"><stop offset="0" stop-color="#8b5cf6" stop-opacity=".55"/><stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/></radialGradient>
+              </defs>
+              <circle cx="80" cy="78" r="70" fill="url(#opsGlow)"/>
+              <line x1="80" y1="14" x2="80" y2="30" stroke="#a5b4fc" stroke-width="4" stroke-linecap="round"/>
+              <circle cx="80" cy="12" r="6" fill="#22d3ee" class="ops-blink"/>
+              <rect x="30" y="30" width="100" height="78" rx="30" fill="url(#opsBot)"/>
+              <rect x="42" y="46" width="76" height="44" rx="20" fill="#0b1026"/>
+              <ellipse cx="64" cy="68" rx="8" ry="9" fill="#22d3ee" class="ops-eye"/>
+              <ellipse cx="96" cy="68" rx="8" ry="9" fill="#22d3ee" class="ops-eye"/>
+              <path d="M68 80 Q80 88 92 80" stroke="#22d3ee" stroke-width="3" fill="none" stroke-linecap="round"/>
+              <rect x="20" y="58" width="12" height="26" rx="6" fill="#818cf8"/>
+              <rect x="128" y="58" width="12" height="26" rx="6" fill="#818cf8"/>
+              <rect x="52" y="110" width="56" height="30" rx="14" fill="url(#opsBot)" opacity=".85"/>
+            </svg>
+          </div>
+        </section>
 
-        <div class="flex gap-1.5 flex-wrap mb-4">
-          <template x-for="t in [['chat','💬 Chat'],['approvals','⏳ Approvals'],['reports','📄 Reports'],['health','🩺 Health'],['plan','📅 Plan & Scores'],['activity','🧾 Activity'],['settings','⚙ Settings']]" :key="t[0]">
-            <button @click="opsTab(t[0])" class="h-8 px-3 rounded-xl text-xs flex items-center gap-1.5"
-                    :class="ops.tab===t[0] ? 'btn-primary' : 'btn-ghost'">
+        <!-- KPIs (live numbers only) -->
+        <section class="ops-kpis" aria-label="Key numbers">
+          <div class="ops-kpi">
+            <div class="ops-kpi-icon" style="background:linear-gradient(135deg,#6366f1,#8b5cf6);" aria-hidden="true">📺</div>
+            <div class="min-w-0">
+              <div class="ops-kpi-label">Channels connected</div>
+              <div class="ops-kpi-value" x-text="ops.home?.channels ? (ops.home.channels.filter(c => c.connected).length) : '—'"></div>
+              <div class="ops-kpi-sub" x-text="ops.home?.channels ? (ops.home.channels.reduce((s, c) => s + (Number(c.subscribers) || 0), 0).toLocaleString() + ' subscribers in total') : (ops.home?.errors?.channels || 'loading…')"></div>
+            </div>
+          </div>
+          <div class="ops-kpi">
+            <div class="ops-kpi-icon" style="background:linear-gradient(135deg,#0ea5e9,#6366f1);" aria-hidden="true">🤖</div>
+            <div class="min-w-0">
+              <div class="ops-kpi-label">AI engines active</div>
+              <div class="ops-kpi-value"><span x-text="ops.home?.engines?.summary?.active ?? '—'"></span><span class="ops-kpi-of" x-show="ops.home?.engines" x-text="' / ' + (ops.home?.engines?.summary?.total ?? '')"></span></div>
+              <div class="ops-kpi-sub" x-text="ops.home?.engines ? ((ops.home.engines.summary?.blocked || 0) ? ops.home.engines.summary.blocked + ' blocked' : (ops.home.engines.account_exhausted ? 'Claude credit exhausted' : 'none blocked')) : (ops.home?.errors?.engines || 'loading…')"></div>
+            </div>
+          </div>
+          <div class="ops-kpi">
+            <div class="ops-kpi-icon" style="background:linear-gradient(135deg,#10b981,#0ea5e9);" aria-hidden="true">⚙</div>
+            <div class="min-w-0">
+              <div class="ops-kpi-label">Pipelines running</div>
+              <div class="ops-kpi-value" x-text="ops.home?.running ? opsRunningList().length : '—'"></div>
+              <div class="ops-kpi-sub" x-text="ops.home?.running ? (opsRunningList().join(', ') || 'all idle') : 'loading…'"></div>
+            </div>
+          </div>
+          <div class="ops-kpi" role="button" tabindex="0" @click="opsTab('approvals')" @keydown.enter="opsTab('approvals')" aria-label="Open approvals">
+            <div class="ops-kpi-icon" style="background:linear-gradient(135deg,#f59e0b,#f97316);" aria-hidden="true">⏳</div>
+            <div class="min-w-0">
+              <div class="ops-kpi-label">Awaiting approval</div>
+              <div class="ops-kpi-value" x-text="ops.home?.pending ? ops.home.pending.length : '—'"></div>
+              <div class="ops-kpi-sub" x-text="(ops.home?.pending || []).length ? 'actions wait for you' : 'nothing waiting'"></div>
+            </div>
+          </div>
+          <div class="ops-kpi" role="button" tabindex="0" @click="opsTab('health')" @keydown.enter="opsTab('health')" aria-label="Open system health">
+            <div class="ops-kpi-icon" style="background:linear-gradient(135deg,#22c55e,#14b8a6);" aria-hidden="true">🩺</div>
+            <div class="min-w-0">
+              <div class="ops-kpi-label">System health</div>
+              <div class="ops-kpi-value" :style="'color:' + opsScoreColor(ops.home?.health?.last?.summary?.score)"
+                   x-text="ops.home?.health?.last ? ops.home.health.last.summary.score + '%' : '—'"></div>
+              <div class="ops-kpi-sub" x-text="ops.home?.health?.last ? (ops.home.health.last.summary.status === 'ok' ? 'all checks passed' : (ops.home.health.last.summary.critical + ' critical · ' + ops.home.health.last.summary.warning + ' warnings')) : 'no check yet'"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tabs -->
+        <div class="ops-tabs" role="tablist" aria-label="AI Manager sections">
+          <template x-for="t in [['chat','💬 Assistant'],['approvals','⏳ Approvals'],['reports','📄 Reports'],['health','🩺 Health'],['plan','📅 Plan & Scores'],['activity','🧾 Activity'],['settings','⚙ Settings']]" :key="t[0]">
+            <button role="tab" :aria-selected="ops.tab===t[0]" @click="opsTab(t[0])" class="ops-tab" :class="ops.tab===t[0] ? 'active' : ''">
               <span x-text="t[1]"></span>
-              <span x-show="t[0]==='approvals' && (ops.status?.pending||0) > 0" class="nav-badge badge-red" x-text="ops.status?.pending"></span>
+              <span x-show="t[0]==='approvals' && (ops.home?.pending||[]).length > 0" class="nav-badge badge-red" x-text="(ops.home?.pending||[]).length"></span>
             </button>
           </template>
         </div>
 
-        <!-- Chat -->
-        <div x-show="ops.tab==='chat'" class="grid gap-4" style="grid-template-columns: 220px 1fr;">
-          <div class="glass rounded-2xl p-3 text-xs space-y-1" style="max-height:640px;overflow:auto;">
-            <button @click="opsNewChat()" class="w-full h-8 rounded-xl btn-primary text-xs mb-2">＋ New conversation</button>
-            <template x-for="c in (ops.status?.conversations || [])" :key="c.id">
-              <div @click="opsOpenConv(c.id)" class="px-2 py-1.5 rounded-lg cursor-pointer truncate"
-                   :style="ops.cid===c.id ? 'background:var(--surface-2,rgba(255,255,255,.08));color:var(--text-1);' : 'color:var(--text-2);'"
-                   :title="c.title" x-text="(c.source==='telegram' ? '✈ ' : c.source==='scheduler' ? '⏰ ' : '') + (c.title || 'Conversation')"></div>
-            </template>
-            <div x-show="!(ops.status?.conversations || []).length" style="color:var(--text-3);">No conversations yet.</div>
-          </div>
-          <div class="glass rounded-2xl p-4 flex flex-col" style="min-height:520px;">
-            <div x-ref="opsScroll" class="flex-1 space-y-3 overflow-auto pr-1" style="max-height:520px;">
-              <div x-show="!ops.messages.length" class="text-sm" style="color:var(--text-3);">
-                Ask anything about your channels, videos, costs or the system — or tell the manager what to do.
+        <!-- Assistant home -->
+        <div x-show="ops.tab==='chat'" class="ops-grid">
+
+          <!-- Left column -->
+          <aside class="ops-col" aria-label="Shortcuts and history">
+            <div class="ops-card ops-promo">
+              <div class="text-sm font-semibold" style="color:var(--text-1);">Grow faster with your AI manager</div>
+              <p class="text-xs mt-1" style="color:var(--text-2);">It reads your real channel data, finds what to fix and queues actions for your OK.</p>
+              <div class="mt-3 text-[11px]" style="color:var(--text-2);">
+                AI spend this month
+                <b style="color:var(--text-1);" x-text="'$' + (ops.home?.manager?.month_spend_usd ?? 0).toFixed(2) + ' of $' + (ops.home?.manager?.monthly_budget_usd ?? 0)"></b>
+              </div>
+              <div class="ops-prog-track mt-1" role="progressbar" aria-label="AI budget used"
+                   :aria-valuenow="Math.round(opsBudgetPct())" aria-valuemin="0" aria-valuemax="100">
+                <span :style="'width:' + Math.max(2, opsBudgetPct()) + '%'"></span>
+              </div>
+              <div class="mt-2 text-[11px]" style="color:var(--text-3);" x-text="'Autonomy: ' + (ops.home?.manager?.autonomy || '…')"></div>
+            </div>
+
+            <div class="ops-card">
+              <div class="ops-card-title">⚡ Quick actions</div>
+              <div class="grid gap-2">
+                <template x-for="q in opsQuickActions()" :key="q.label">
+                  <button class="ops-quick" @click="opsSend(q.prompt)" :disabled="ops.sending">
+                    <span class="ops-quick-icon" :style="'background:' + q.bg" aria-hidden="true" x-text="q.icon"></span>
+                    <span class="flex-1 text-left">
+                      <span class="block text-xs font-semibold" style="color:var(--text-1);" x-text="q.label"></span>
+                      <span class="block text-[11px]" style="color:var(--text-3);" x-text="q.hint"></span>
+                    </span>
+                    <span aria-hidden="true" style="color:var(--text-3);">›</span>
+                  </button>
+                </template>
+              </div>
+            </div>
+
+            <div class="ops-card">
+              <div class="flex items-center mb-2">
+                <div class="ops-card-title mb-0 flex-1">🗂 Conversations</div>
+                <button class="ops-icon-btn" @click="opsNewChat()" aria-label="New conversation" title="New conversation">＋</button>
+              </div>
+              <label class="sr-only" for="ops-conv-search">Search conversations</label>
+              <input id="ops-conv-search" x-model="ops.convQuery" placeholder="Search…" class="ops-input w-full mb-2 text-xs">
+              <div class="space-y-0.5" style="max-height:260px;overflow:auto;">
+                <template x-for="c in (ops.home?.conversations || []).filter(c => !ops.convQuery || (c.title||'').toLowerCase().includes(ops.convQuery.toLowerCase()))" :key="c.id">
+                  <button @click="opsOpenConv(c.id)" class="ops-conv" :class="ops.cid===c.id ? 'active' : ''" :title="c.title">
+                    <span aria-hidden="true" x-text="c.source==='telegram' ? '✈' : c.source==='scheduler' ? '⏰' : '💬'"></span>
+                    <span class="flex-1 truncate text-left" x-text="c.title || 'Conversation'"></span>
+                    <span class="text-[10px]" style="color:var(--text-3);" x-text="opsAgo(c.updated_at || c.created_at)"></span>
+                  </button>
+                </template>
+                <div x-show="!(ops.home?.conversations || []).length" class="text-xs" style="color:var(--text-3);">No conversations yet.</div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- Centre: the assistant -->
+          <section class="ops-card ops-chat" aria-label="AI assistant">
+            <header class="ops-chat-head">
+              <div class="ops-avatar" aria-hidden="true">🤖</div>
+              <div class="min-w-0">
+                <div class="text-sm font-semibold truncate" style="color:var(--text-1);"
+                     x-text="(ops.home?.manager?.persona_name || 'Rafi') + ' · YTAuto AI Assistant'"></div>
+                <div class="text-[11px] flex items-center gap-1.5" style="color:var(--text-2);">
+                  <span class="ops-dot" :class="ops.home?.manager?.ready ? 'ok' : 'bad'" aria-hidden="true"></span>
+                  <span x-text="ops.home?.manager ? (ops.home.manager.ready ? 'Online' : 'Unavailable') : 'Connecting…'"></span>
+                </div>
+              </div>
+              <div class="ml-auto flex items-center gap-2 flex-wrap justify-end">
+                <label class="sr-only" for="ops-channel">Channel focus</label>
+                <select id="ops-channel" x-model="ops.channel" class="ops-input text-xs" title="Focus the assistant on one channel">
+                  <option value="">All channels</option>
+                  <template x-for="c in (ops.home?.channels || [])" :key="c.id">
+                    <option :value="c.title" x-text="c.title"></option>
+                  </template>
+                </select>
+                <button class="ops-btn" :class="ops.voice.handsFree ? 'ops-btn-on' : ''" @click="opsToggleHandsFree()"
+                        :aria-pressed="ops.voice.handsFree ? 'true' : 'false'" :disabled="!ops.voiceInfo?.ready"
+                        :title="ops.voiceInfo?.ready ? 'Hands-free: it listens again after each spoken answer' : (ops.voiceInfo?.active?.stt_error || ops.voiceInfo?.active?.tts_error || 'Voice is not configured')">
+                  🎙 <span x-text="ops.voice.handsFree ? 'Voice chat on' : 'Voice chat'"></span>
+                </button>
+                <button class="ops-icon-btn" @click="ops.voice.muted = !ops.voice.muted; if (ops.voice.muted) opsInterrupt(true)"
+                        :aria-pressed="ops.voice.muted ? 'true' : 'false'" :aria-label="ops.voice.muted ? 'Unmute spoken answers' : 'Mute spoken answers'"
+                        :title="ops.voice.muted ? 'Spoken answers are muted' : 'Mute spoken answers'" x-text="ops.voice.muted ? '🔇' : '🔊'"></button>
+              </div>
+            </header>
+
+            <div x-ref="opsScroll" class="ops-messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation">
+              <div x-show="!ops.messages.length && !ops.sending" class="ops-empty">
+                <div class="text-sm" style="color:var(--text-2);">Ask anything about your channels, videos, costs or the system, attach a thumbnail to review, or press 🎙 and talk.</div>
                 <div class="flex flex-wrap gap-2 mt-3">
-                  <template x-for="q in ['How are my channels doing this week?','Audit my recent videos and tell me what to fix','What should I publish next on each channel?','Make me a publishing plan for next week','Is anything broken right now?','How close am I to monetization?']" :key="q">
-                    <button @click="ops.input=q; opsSend()" class="px-3 py-1.5 rounded-xl text-xs btn-ghost" x-text="q"></button>
+                  <template x-for="q in ['How are my channels doing this week?','Audit my recent videos and tell me what to fix','How close am I to monetization?','What should I publish next on each channel?']" :key="q">
+                    <button @click="opsSend(q)" class="ops-chip" x-text="q"></button>
                   </template>
                 </div>
               </div>
+
               <template x-for="(m, i) in ops.messages" :key="i">
-                <div>
-                  <div x-show="m.role==='user'" class="flex justify-end">
-                    <div class="rounded-2xl px-3 py-2 text-sm max-w-[80%] whitespace-pre-wrap" style="background:#6366f133;color:var(--text-1);" x-text="m.text"></div>
-                  </div>
-                  <div x-show="m.role==='tool'" class="text-[11px] mono" style="color:var(--text-3);" x-text="'· ' + m.tool"></div>
-                  <div x-show="m.role==='assistant'" class="rounded-2xl px-3 py-2 text-sm ops-md" style="background:var(--surface-2,rgba(255,255,255,.04));color:var(--text-1);" x-html="opsMd(m.text)"></div>
+                <div class="ops-msg" :class="m.role === 'user' ? 'ops-msg-user' : 'ops-msg-bot'">
+                  <!-- owner -->
+                  <template x-if="m.role === 'user'">
+                    <div class="ops-bubble-user">
+                      <div class="flex gap-1.5 flex-wrap mb-1" x-show="(m.images || []).length">
+                        <template x-for="(src, k) in (m.images || [])" :key="k">
+                          <img :src="src" alt="Attached image" class="ops-thumb">
+                        </template>
+                      </div>
+                      <div class="whitespace-pre-wrap" x-text="m.text"></div>
+                      <div x-show="m.voice" class="text-[10px] mt-0.5" style="color:var(--text-2);">🎙 spoken</div>
+                    </div>
+                  </template>
+                  <!-- assistant -->
+                  <template x-if="m.role === 'assistant'">
+                    <div class="ops-bot-wrap">
+                      <div class="ops-avatar ops-avatar-sm" aria-hidden="true">🤖</div>
+                      <div class="min-w-0 flex-1">
+                        <details class="ops-timeline" x-show="(m.tools || []).length">
+                          <summary>
+                            <span aria-hidden="true">⚙</span>
+                            <span x-text="(m.tools || []).length + ((m.tools || []).length === 1 ? ' step' : ' steps') + ' · ' + opsToolSummary(m.tools)"></span>
+                          </summary>
+                          <ol>
+                            <template x-for="(t, k) in (m.tools || [])" :key="k">
+                              <li class="ops-step" :class="'st-' + (t.status || 'ok')">
+                                <span class="ops-step-icon" aria-hidden="true" x-text="opsStepIcon(t.status)"></span>
+                                <span class="flex-1 min-w-0">
+                                  <span class="block" x-text="opsToolLabel(t.tool)"></span>
+                                  <span class="block text-[10px] truncate" style="color:var(--text-3);" x-show="t.summary" x-text="t.summary"></span>
+                                </span>
+                                <span class="text-[10px] mono" style="color:var(--text-3);" x-show="t.ms" x-text="(t.ms / 1000).toFixed(1) + 's'"></span>
+                              </li>
+                            </template>
+                          </ol>
+                        </details>
+                        <template x-for="(v, k) in (m.visuals || [])" :key="k">
+                          <div x-html="opsVisualHtml(v)"></div>
+                        </template>
+                        <div class="ops-bubble-bot ops-md" x-show="m.text" x-html="opsMd(m.text)"></div>
+                        <!-- approval cards for actions queued in this answer -->
+                        <template x-for="a in (m.actions || []).filter(a => a.status === 'queued' && opsIsPending(a.action_id))" :key="a.action_id">
+                          <div class="ops-approve-card" role="group" :aria-label="'Approval needed: ' + a.summary">
+                            <div class="flex-1 min-w-0">
+                              <div class="text-[11px] font-semibold" style="color:#fbbf24;">⏳ Waiting for your approval</div>
+                              <div class="text-xs mt-0.5" style="color:var(--text-1);" x-text="a.summary"></div>
+                            </div>
+                            <template x-if="ops.confirming !== a.action_id">
+                              <div class="flex gap-2">
+                                <button class="ops-btn ops-btn-primary" @click="ops.confirming = a.action_id">Approve</button>
+                                <button class="ops-btn" @click="opsDeny(a.action_id)">Reject</button>
+                              </div>
+                            </template>
+                            <template x-if="ops.confirming === a.action_id">
+                              <div class="flex gap-2 items-center">
+                                <span class="text-[11px]" style="color:var(--text-2);">This runs now. Sure?</span>
+                                <button class="ops-btn ops-btn-primary" @click="opsApprove(a.action_id)">Yes, do it</button>
+                                <button class="ops-btn" @click="ops.confirming = null">Cancel</button>
+                              </div>
+                            </template>
+                          </div>
+                        </template>
+                        <div class="flex gap-2 mt-1" x-show="m.text">
+                          <button class="ops-mini" @click="opsUnlockAudio(); ops.voice.speakingIdx === i ? opsInterrupt() : opsSpeak(m.text, i, true)"
+                                  :disabled="!ops.voiceInfo?.ready" :aria-label="ops.voice.speakingIdx === i ? 'Stop reading aloud' : 'Read this answer aloud'"
+                                  x-text="ops.voice.speakingIdx === i ? '■ Stop' : '🔊 Listen'"></button>
+                          <button class="ops-mini" @click="navigator.clipboard?.writeText(m.text)" aria-label="Copy this answer">⧉ Copy</button>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
                 </div>
               </template>
-              <div x-show="ops.sending" class="text-xs flex flex-col gap-0.5" style="color:var(--text-3);">
-                <span><span class="spin-slow">◉</span> Working…</span>
-                <template x-for="(p, i) in ops.progress" :key="i"><span class="mono" x-text="'· ' + p"></span></template>
+
+              <!-- The answer being prepared right now -->
+              <div x-show="ops.sending" class="ops-bot-wrap" aria-live="polite">
+                <div class="ops-avatar ops-avatar-sm" aria-hidden="true">🤖</div>
+                <div class="ops-live flex-1 min-w-0">
+                  <div class="flex items-center gap-2 text-xs" style="color:var(--text-1);">
+                    <span class="ops-spinner" aria-hidden="true"></span>
+                    <span x-text="opsLivePhase()"></span>
+                    <span class="mono text-[10px]" style="color:var(--text-3);" x-text="ops.liveSeconds + 's'"></span>
+                    <button class="ops-btn ml-auto" @click="opsStop()" aria-label="Stop this answer">■ Stop</button>
+                  </div>
+                  <div class="ops-indeterminate" aria-hidden="true"><span></span></div>
+                  <ol class="mt-2 space-y-1">
+                    <template x-for="(t, k) in (ops.live?.tools || [])" :key="k">
+                      <li class="ops-step" :class="'st-' + t.status">
+                        <span class="ops-step-icon" aria-hidden="true" x-text="opsStepIcon(t.status)"></span>
+                        <span class="flex-1" x-text="opsToolLabel(t.tool)"></span>
+                        <span class="text-[10px] mono" style="color:var(--text-3);" x-show="t.ms" x-text="(t.ms / 1000).toFixed(1) + 's'"></span>
+                      </li>
+                    </template>
+                  </ol>
+                </div>
               </div>
             </div>
-            <template x-for="a in ops.lastActions.filter(a => a.status==='queued')" :key="a.action_id">
-              <div class="mt-2 rounded-xl p-2 text-xs flex items-center gap-2" style="border:1px solid #f59e0b55;">
-                <span class="flex-1" x-text="'⏳ Waiting for your approval: ' + a.summary"></span>
-                <button @click="opsApprove(a.action_id)" class="h-7 px-3 rounded-lg btn-primary text-xs">Approve</button>
-                <button @click="opsDeny(a.action_id)" class="h-7 px-3 rounded-lg btn-ghost text-xs">Deny</button>
+
+            <!-- Clarify an unclear voice transcript -->
+            <div x-show="ops.clarify" role="alert" class="ops-clarify">
+              <div class="flex-1 min-w-0">
+                <div class="text-xs font-semibold" style="color:#fbbf24;">Did I hear that right?</div>
+                <div class="text-xs mt-0.5" style="color:var(--text-2);" x-text="(ops.clarify?.reason || '') + ' I put what I heard in the box below. Fix it and press Send, or speak again.'"></div>
               </div>
-            </template>
-            <div x-show="ops.error" class="mt-2 text-xs" style="color:#f87171;" x-text="ops.error"></div>
-            <div class="flex gap-2 mt-3">
-              <textarea x-model="ops.input" rows="2" @keydown.enter.prevent="if(!$event.shiftKey) opsSend()"
-                        placeholder="Message the AI Manager…  (Enter to send, Shift+Enter for a new line)"
-                        class="input-field flex-1 text-sm" style="resize:vertical;"></textarea>
-              <button @click="opsSend()" :disabled="ops.sending || !ops.input.trim()" class="px-4 rounded-xl btn-primary text-sm">Send</button>
+              <button class="ops-btn" @click="ops.clarify = null; ops.input = ''; opsMic()">🎙 Say it again</button>
+              <button class="ops-icon-btn" @click="ops.clarify = null" aria-label="Dismiss">✕</button>
             </div>
-          </div>
+
+            <div x-show="ops.error" role="alert" class="ops-error">
+              <span class="flex-1" x-text="ops.error"></span>
+              <button class="ops-icon-btn" @click="ops.error = ''" aria-label="Dismiss error">✕</button>
+            </div>
+
+            <!-- Composer -->
+            <div class="ops-composer" @dragover.prevent @drop.prevent="opsPickFiles($event.dataTransfer?.files)">
+              <div class="flex gap-2 flex-wrap mb-2" x-show="ops.attachments.length">
+                <template x-for="(a, k) in ops.attachments" :key="k">
+                  <div class="ops-attach">
+                    <img :src="a.url" :alt="a.name">
+                    <button @click="ops.attachments.splice(k, 1)" :aria-label="'Remove ' + a.name">✕</button>
+                  </div>
+                </template>
+              </div>
+
+              <!-- Voice bar -->
+              <div x-show="ops.voice.state !== 'idle'" class="ops-voicebar" :class="'vs-' + ops.voice.state" role="status" aria-live="assertive">
+                <span class="ops-voice-orb" aria-hidden="true"></span>
+                <div class="min-w-0 flex-1">
+                  <div class="text-xs font-semibold" style="color:var(--text-1);" x-text="opsVoiceLabel()"></div>
+                  <div class="text-[11px] truncate" style="color:var(--text-2);"
+                       x-text="ops.voice.state === 'error' ? ops.voice.error : (ops.voice.interim || ops.voice.msg || '')"></div>
+                </div>
+                <canvas x-ref="opsWave" width="180" height="32" class="ops-wave" aria-hidden="true"></canvas>
+                <button x-show="ops.voice.state === 'listening'" class="ops-btn ops-btn-primary" @click="opsStopListening(true)" aria-label="Done talking, send it">✓ Done</button>
+                <button x-show="['listening','connecting','processing','executing','speaking'].includes(ops.voice.state)" class="ops-btn"
+                        @click="opsEscape()" aria-label="Stop">■ Stop</button>
+                <button x-show="['error','interrupted'].includes(ops.voice.state)" class="ops-icon-btn" @click="opsVoiceState('idle')" aria-label="Close voice status">✕</button>
+              </div>
+
+              <div class="flex gap-2 items-end">
+                <button class="ops-mic" :class="'vs-' + ops.voice.state" @click="opsMic()" :disabled="ops.sending && ops.voice.state !== 'speaking'"
+                        :aria-label="ops.voice.state === 'listening' ? 'Stop recording' : 'Speak to the assistant'"
+                        :aria-pressed="ops.voice.state === 'listening' ? 'true' : 'false'"
+                        :title="ops.voiceInfo?.ready ? 'Talk (Esc stops)' : (ops.voiceInfo?.active?.stt_error || 'Voice is not configured — Settings → Voice')">🎙</button>
+                <button class="ops-icon-btn ops-attach-btn" @click="$refs.opsFile.click()" aria-label="Attach images or thumbnails" title="Attach images (PNG, JPEG, WebP, GIF · up to 4)">📎</button>
+                <input type="file" x-ref="opsFile" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif" multiple
+                       @change="opsPickFiles($event.target.files); $event.target.value = ''">
+                <label class="sr-only" for="ops-input">Message</label>
+                <textarea id="ops-input" x-ref="opsInput" x-model="ops.input" rows="1" @input="opsAutoGrow($event.target)"
+                          @keydown.enter="if (!$event.shiftKey && !$event.isComposing) { $event.preventDefault(); opsSend(); }"
+                          @paste="opsPaste($event)"
+                          :placeholder="ops.voice.state === 'listening' ? 'Listening…' : 'Message the AI assistant…'"
+                          class="ops-textarea"></textarea>
+                <button class="ops-send" @click="opsSend()" :disabled="ops.sending || (!ops.input.trim() && !ops.attachments.length)" aria-label="Send message">➤</button>
+              </div>
+              <div class="flex gap-3 mt-1.5 text-[10px]" style="color:var(--text-3);">
+                <span>Enter to send · Shift+Enter new line · Esc stops voice · paste or drop images</span>
+                <span class="ml-auto" x-show="ops.voiceInfo" x-text="ops.voiceInfo?.ready ? ('Voice: ' + opsProviderName(ops.voiceInfo.active.stt) + ' + ' + opsProviderName(ops.voiceInfo.active.tts)) : 'Voice not configured'"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right column -->
+          <aside class="ops-col" aria-label="System status">
+            <div class="ops-card">
+              <div class="flex items-center mb-2">
+                <div class="ops-card-title mb-0 flex-1">🩺 System health</div>
+                <button class="ops-mini" @click="opsRunHealth()" :disabled="ops.healthRunning" x-text="ops.healthRunning ? 'Checking…' : 'Run check'"></button>
+              </div>
+              <template x-if="ops.home?.health?.last">
+                <div>
+                  <div class="flex items-center gap-3">
+                    <div x-html="_ring(ops.home.health.last.summary.score, 72)"></div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-sm font-semibold" :style="'color:' + opsScoreColor(ops.home.health.last.summary.score)"
+                           x-text="{ok: 'Healthy', warning: 'Needs attention', critical: 'Problem found'}[ops.home.health.last.summary.status]"></div>
+                      <div class="text-[11px]" style="color:var(--text-3);" x-text="'checked ' + opsAgo(ops.home.health.last.checked_at)"></div>
+                      <div x-html="opsSparkline((ops.home.health.history || []).map(p => p.score))"></div>
+                    </div>
+                  </div>
+                  <ul class="mt-2 space-y-1">
+                    <template x-for="f in (ops.home.health.last.findings || []).slice(0, 4)" :key="f.id">
+                      <li class="text-[11px] flex gap-1.5" :title="f.detail">
+                        <span aria-hidden="true" x-text="f.severity === 'critical' ? '🔴' : f.severity === 'warning' ? '🟠' : '🔵'"></span>
+                        <span class="truncate" style="color:var(--text-2);" x-text="f.title"></span>
+                      </li>
+                    </template>
+                    <li x-show="!(ops.home.health.last.findings || []).length" class="text-[11px]" style="color:#34d399;">✓ All checks passed</li>
+                  </ul>
+                </div>
+              </template>
+              <div x-show="!ops.home?.health?.last" class="text-xs" style="color:var(--text-3);">No health check yet — run one.</div>
+            </div>
+
+            <div class="ops-card">
+              <div class="ops-card-title">📺 Your channels</div>
+              <div class="space-y-2">
+                <template x-for="c in (ops.home?.channels || [])" :key="c.id">
+                  <div class="flex items-center gap-2">
+                    <img x-show="c.thumbnail" :src="c.thumbnail" alt="" class="w-8 h-8 rounded-full object-cover" loading="lazy">
+                    <div x-show="!c.thumbnail" class="w-8 h-8 rounded-full flex items-center justify-center text-xs" style="background:#6366f133;" aria-hidden="true">▶</div>
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-semibold truncate" style="color:var(--text-1);" x-text="c.title"></div>
+                      <div class="text-[10px] truncate" style="color:var(--text-3);" x-text="c.error ? ('⚠ ' + c.error) : ((c.roles || []).join(', ') || 'no role')"></div>
+                    </div>
+                    <div class="text-right">
+                      <div class="text-xs font-semibold" style="color:var(--text-1);" x-text="c.subscribers != null ? Number(c.subscribers).toLocaleString() : '—'"></div>
+                      <div class="text-[10px]" style="color:var(--text-3);">subscribers</div>
+                    </div>
+                  </div>
+                </template>
+                <div x-show="ops.home && !(ops.home.channels || []).length" class="text-xs" style="color:var(--text-3);" x-text="ops.home?.errors?.channels || 'No channels connected.'"></div>
+              </div>
+            </div>
+
+            <div class="ops-card">
+              <div class="flex items-center mb-2">
+                <div class="ops-card-title mb-0 flex-1">⏳ Pending approvals</div>
+                <button class="ops-mini" @click="opsTab('approvals')">View all</button>
+              </div>
+              <div class="space-y-2">
+                <template x-for="a in (ops.home?.pending || []).slice(0, 4)" :key="a.id">
+                  <div class="ops-pend">
+                    <div class="text-xs" style="color:var(--text-1);" x-text="a.summary"></div>
+                    <div class="text-[10px] mt-0.5" style="color:var(--text-3);" x-text="'requested ' + opsAgo(a.created_at)"></div>
+                    <div class="flex gap-2 mt-1.5" x-show="ops.confirming !== a.id">
+                      <button class="ops-btn ops-btn-ok" @click="ops.confirming = a.id">Approve</button>
+                      <button class="ops-btn ops-btn-bad" @click="opsDeny(a.id)">Reject</button>
+                    </div>
+                    <div class="flex gap-2 mt-1.5 items-center" x-show="ops.confirming === a.id">
+                      <span class="text-[10px]" style="color:var(--text-2);">Runs now. Sure?</span>
+                      <button class="ops-btn ops-btn-ok" @click="opsApprove(a.id)">Yes</button>
+                      <button class="ops-btn" @click="ops.confirming = null">No</button>
+                    </div>
+                  </div>
+                </template>
+                <div x-show="!(ops.home?.pending || []).length" class="text-xs" style="color:var(--text-3);">Nothing is waiting for you.</div>
+              </div>
+            </div>
+
+            <div class="ops-card">
+              <div class="ops-card-title">🧾 Recent activity</div>
+              <ul class="space-y-1.5">
+                <template x-for="a in (ops.home?.activity || []).slice(0, 7)" :key="a.id">
+                  <li class="flex gap-2 text-[11px]" :title="a.detail">
+                    <span aria-hidden="true" x-text="a.outcome === 'ok' ? '✅' : a.outcome === 'queued' ? '⏳' : a.outcome === 'denied' ? '✖' : '⚠'"></span>
+                    <span class="flex-1 truncate" style="color:var(--text-2);" x-text="opsToolLabel(a.tool) + ' · ' + a.actor"></span>
+                    <span style="color:var(--text-3);" x-text="opsAgo(a.ts)"></span>
+                  </li>
+                </template>
+                <li x-show="!(ops.home?.activity || []).length" class="text-xs" style="color:var(--text-3);">No actions yet.</li>
+              </ul>
+            </div>
+          </aside>
         </div>
 
         <!-- Approvals -->
@@ -1239,6 +1750,7 @@
           </div>
           <div class="grid grid-cols-2 gap-3">
             <label style="color:var(--text-3);">Manager name<input x-model="ops.settings.persona_name" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);">Your name (for the greeting)<input x-model="ops.settings.owner_name" class="input-field w-full mt-1" placeholder="optional"></label>
             <label style="color:var(--text-3);">Monthly AI budget for the manager (USD)<input type="number" step="1" min="0" x-model.number="ops.settings.monthly_budget_usd" class="input-field w-full mt-1"></label>
             <label style="color:var(--text-3);">Thinking effort
               <select x-model="ops.settings.effort" class="input-field w-full mt-1"><option>low</option><option>medium</option><option>high</option></select></label>
@@ -1253,6 +1765,54 @@
             <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.watchdog.enabled"> Watchdog on</label>
             <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.watchdog.auto_fix"> Watchdog may apply safe repairs</label>
             <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.notify_telegram"> Send briefs, alerts and approvals to Telegram</label>
+          </div>
+          <div class="pt-3" style="border-top:1px solid var(--border);">
+            <div class="text-sm font-semibold mb-1" style="color:var(--text-1);">🎙 Voice</div>
+            <p class="mb-2" style="color:var(--text-3);">Speech runs on this PC's server — API keys stay on the server and are never sent to the browser.
+              Add OpenAI or ElevenLabs keys in ⚙ Settings → API keys to use those providers.</p>
+            <div class="grid grid-cols-2 gap-3">
+              <label class="flex items-center gap-2 col-span-2"><input type="checkbox" x-model="ops.settings.voice.enabled"> Voice chat enabled</label>
+              <label style="color:var(--text-3);">Speech-to-text
+                <select x-model="ops.settings.voice.stt" class="input-field w-full mt-1">
+                  <option value="auto">Automatic (first available)</option>
+                  <template x-for="p in (ops.voiceInfo?.stt || [])" :key="p.id">
+                    <option :value="p.id" x-text="p.label + (p.available ? '' : ' — not available')"></option>
+                  </template>
+                </select></label>
+              <label style="color:var(--text-3);">Text-to-speech
+                <select x-model="ops.settings.voice.tts" class="input-field w-full mt-1">
+                  <option value="auto">Automatic (free voices first)</option>
+                  <template x-for="p in (ops.voiceInfo?.tts || [])" :key="p.id">
+                    <option :value="p.id" x-text="p.label + (p.available ? '' : ' — not available')"></option>
+                  </template>
+                </select></label>
+              <label style="color:var(--text-3);">Whisper model (on this PC)
+                <select x-model="ops.settings.voice.whisper_model" class="input-field w-full mt-1">
+                  <option value="tiny">tiny — fastest</option><option value="base">base — balanced (recommended)</option>
+                  <option value="small">small — better Bangla, slower</option><option value="medium">medium — best, slow on CPU</option>
+                </select></label>
+              <label style="color:var(--text-3);">Spoken language
+                <select x-model="ops.settings.voice.language" class="input-field w-full mt-1">
+                  <option value="auto">Detect automatically</option><option value="en">English</option><option value="bn">Bangla</option>
+                </select></label>
+              <label style="color:var(--text-3);">English voice<input x-model="ops.settings.voice.tts_voice" class="input-field w-full mt-1 mono"></label>
+              <label style="color:var(--text-3);">Bangla voice<input x-model="ops.settings.voice.tts_voice_bn" class="input-field w-full mt-1 mono"></label>
+              <label style="color:var(--text-3);">Ask to confirm below this confidence (0–1)
+                <input type="number" step="0.05" min="0" max="1" x-model.number="ops.settings.voice.min_confidence" class="input-field w-full mt-1"></label>
+              <label style="color:var(--text-3);">Speaking rate<input x-model="ops.settings.voice.tts_rate" class="input-field w-full mt-1 mono" placeholder="+0%"></label>
+              <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.voice.auto_speak"> Read answers aloud after a spoken question</label>
+              <label class="flex items-center gap-2"><input type="checkbox" x-model="ops.settings.voice.live_captions"> Live captions while I talk</label>
+            </div>
+            <div class="mt-2 space-y-0.5">
+              <template x-for="p in [...(ops.voiceInfo?.stt || []), ...(ops.voiceInfo?.tts || [])]" :key="p.label">
+                <div :style="p.available ? 'color:#34d399' : 'color:var(--text-3)'" x-text="(p.available ? '✓ ' : '✗ ') + p.label + (p.reason ? ' — ' + p.reason : '')"></div>
+              </template>
+            </div>
+            <div class="flex items-center gap-2 mt-2">
+              <button @click="opsUnlockAudio(); opsSpeak('Hi! This is your AI manager. Voice is working.', null, true)" class="h-8 px-3 rounded-xl btn-ghost text-xs" :disabled="!ops.voiceInfo?.ready">🔊 Test voice</button>
+              <span x-show="ops.voiceInfo" :style="ops.voiceInfo?.ready ? 'color:#34d399' : 'color:#fbbf24'"
+                    x-text="ops.voiceInfo?.ready ? ('Active: ' + opsProviderName(ops.voiceInfo.active.stt) + ' + ' + opsProviderName(ops.voiceInfo.active.tts)) : (ops.voiceInfo?.active?.stt_error || ops.voiceInfo?.active?.tts_error || 'Voice is off')"></span>
+            </div>
           </div>
           <div class="flex items-center gap-3">
             <button @click="opsSaveSettings()" class="h-8 px-4 rounded-xl btn-primary text-xs">Save</button>
@@ -4875,7 +5435,17 @@
                     <span>›</span><span x-text="issue"></span>
                   </div>
                 </template>
+                <div class="text-xs flex gap-1.5" style="color:var(--text-3);"
+                     x-show="seoScore && seoDesc && (seoScore.missing_keywords||[]).length">
+                  <span>›</span>
+                  <span>Keywords not in the text yet: <span x-text="(seoScore.missing_keywords||[]).join(', ')"></span></span>
+                </div>
               </div>
+              <button x-show="seoScore && seoDesc && seoScore.score < 100" @click="completeChannelSeo()"
+                      :disabled="seoCompleting" title="Adds the missing keywords, schedule, link line or subscribe call to your text (no AI credits used)"
+                      class="mt-3 w-full text-xs btn-ghost h-7 px-2 rounded-lg">
+                <span x-text="seoCompleting ? 'Completing…' : '✨ Complete to 100'"></span>
+              </button>
             </div>
 
             <!-- Optional custom notes -->
@@ -5432,7 +6002,7 @@
                 <div class="font-semibold" x-text="'Storyboard: ' + (medStoryboard?.theme || '') + ' (' + (medStoryboard?.format_style || '') + ')'"></div>
                 <button @click="medStoryboard=null" class="text-xs btn-ghost px-2 py-0.5 rounded">✕</button>
               </div>
-              <div style="color:var(--text-3);" x-text="'Est. size: ' + (medStoryboard?.estimated_gb || '?') + ' GB · Playlist: ' + (medStoryboard?.playlist || 'none') + ' · Real music: ' + ((medStoryboard?.assets?.music_categories||[]).join(', ') || 'ambient pad') + ' · Real SFX: ' + ((medStoryboard?.assets?.sfx_stems||[]).join(', ') || 'procedural')"></div>
+              <div style="color:var(--text-3);" x-text="'Est. size: ' + (medStoryboard?.estimated_gb || '?') + ' GB · Playlist: ' + (medStoryboard?.playlist || 'none') + ' · Music: ' + ((medStoryboard?.assets?.music_categories||[]).join(', ') || (medStoryboard?.assets?.built_in_instruments||[]).join(', ') || 'ambient pad') + ' · Nature: ' + ((medStoryboard?.assets?.sfx_stems||[]).join(', ') || (medStoryboard?.assets?.nature_layers||[]).join(', ') || 'procedural')"></div>
               <div class="flex gap-2 flex-wrap">
                 <template x-for="(sc, idx) in (medStoryboard?.scenes || [])" :key="idx">
                   <div style="width:128px;">
@@ -6388,7 +6958,7 @@ function dash() {
 
     // Sidebar
     activeSection:    'overview',
-    sidebarCollapsed: false,
+    sidebarCollapsed: window.innerWidth < 900,   // start collapsed on phones / narrow windows
 
     // Video library pagination
     page:           1,
@@ -6464,6 +7034,7 @@ function dash() {
     seoNiche:        '',
     seoCustomNotes:  '',
     seoScore:        null,
+    seoCompleting:   false,
     seoGenerating:   false,
     seoApplying:     false,
     seoApplyResult:  null,
@@ -6538,10 +7109,12 @@ function dash() {
     competitorSuggestions: [],
 
     // AI Operations Manager
-    ops: { tab: 'chat', status: null, cid: null, messages: [], input: '', sending: false, progress: [],
-           lastActions: [], error: '', actions: [], actionFilter: 'pending', reports: [], report: null,
+    ops: { tab: 'chat', status: null, home: null, stale: false, cid: null, messages: [], input: '', sending: false,
+           live: null, liveSeconds: 0, rid: null, stopped: false, error: '', clarify: null, confirming: null,
+           attachments: [], channel: '', convQuery: '', actions: [], actionFilter: 'pending', reports: [], report: null,
            generating: false, health: null, healthRunning: false, calendar: null, scorecards: null,
-           planLoading: false, audit: [], settings: null, approvalTools: [], settingsMsg: '' },
+           planLoading: false, audit: [], settings: null, approvalTools: [], settingsMsg: '', voiceInfo: null,
+           voice: { state: 'idle', msg: '', error: '', interim: '', seconds: 0, handsFree: false, muted: false, speakingIdx: null } },
 
     // Growth Intelligence
     intelSummary:    null,
@@ -7235,9 +7808,24 @@ function dash() {
       return html;
     },
     async loadOps() {
-      try { this.ops.status = await (await fetch('/api/ops/status')).json(); } catch(_) {}
-      if (this.ops.status) this.ops.health = this.ops.status.health || this.ops.health;
+      try {
+        const r = await fetch('/api/ops/home');
+        if (r.status === 404) { this.ops.stale = true; return; }
+        this.ops.stale = false;
+        if (r.ok) this.ops.home = await r.json();
+      } catch (e) { this.ops.error = 'Could not reach the dashboard: ' + e; }
+      try {
+        const s = await fetch('/api/ops/status');
+        if (s.ok) { this.ops.status = await s.json(); this.ops.health = this.ops.status.health || this.ops.health; }
+      } catch(_) {}
+      if (!this.ops.voiceInfo) this.opsLoadVoice();
       this.opsTab(this.ops.tab);
+    },
+    async opsRefreshHome() {
+      try { const r = await fetch('/api/ops/home'); if (r.ok) this.ops.home = await r.json(); } catch(_) {}
+    },
+    async opsLoadVoice() {
+      try { const r = await fetch('/api/ops/voice'); if (r.ok) this.ops.voiceInfo = await r.json(); } catch(_) {}
     },
     opsTab(t) {
       this.ops.tab = t;
@@ -7245,52 +7833,657 @@ function dash() {
       if (t === 'reports') this.opsLoadReports();
       if (t === 'plan' && !this.ops.scorecards) this.opsLoadPlan();
       if (t === 'activity') this.opsLoadAudit();
-      if (t === 'settings') this.opsLoadSettings();
+      if (t === 'settings') { this.opsLoadSettings(); this.opsLoadVoice(); }
     },
-    opsNewChat() { this.ops.cid = null; this.ops.messages = []; this.ops.lastActions = []; this.ops.error = ''; },
-    async opsOpenConv(cid) {
-      try {
-        const d = await (await fetch('/api/ops/conversations/' + encodeURIComponent(cid))).json();
-        this.ops.cid = cid; this.ops.messages = d.messages || []; this.ops.lastActions = [];
-        this.$nextTick(() => { const el = this.$refs.opsScroll; if (el) el.scrollTop = el.scrollHeight; });
-      } catch(_) {}
+    opsGreeting() {
+      const h = new Date().getHours();
+      const g = h < 5 ? 'Hello' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+      const n = (this.ops.home?.manager?.owner_name || '').trim();
+      return n ? g + ', ' + n + '!' : g + '!';
     },
-    async opsSend() {
-      const text = (this.ops.input || '').trim();
-      if (!text || this.ops.sending) return;
-      this.ops.input = ''; this.ops.error = ''; this.ops.sending = true; this.ops.progress = [];
-      this.ops.messages.push({ role: 'user', text });
-      this.$nextTick(() => { const el = this.$refs.opsScroll; if (el) el.scrollTop = el.scrollHeight; });
-      try {
-        const r = await fetch('/api/ops/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text, conversation_id: this.ops.cid }) });
-        const d = await r.json();
-        if (!r.ok) { this.ops.error = d.error || ('Request failed (' + r.status + ')'); }
-        else {
-          const fresh = !this.ops.cid;
-          this.ops.cid = d.conversation_id;
-          await this.opsOpenConv(d.conversation_id);
-          this.ops.lastActions = d.actions || [];
-          if (fresh) this.loadOps();
-          else try { this.ops.status = await (await fetch('/api/ops/status')).json(); } catch(_) {}
+    opsAgo(iso) {
+      if (!iso) return '';
+      const t = Date.parse(/[zZ]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso.replace(' ', 'T'));
+      if (isNaN(t)) return '';
+      const s = Math.max(0, (Date.now() - t) / 1000);
+      if (s < 60) return 'just now';
+      if (s < 3600) return Math.floor(s / 60) + 'm ago';
+      if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+      return Math.floor(s / 86400) + 'd ago';
+    },
+    opsRunningList() {
+      const r = this.ops.home?.running || {};
+      return ['main', 'meditation', 'tutorial'].filter(k => r[k]);
+    },
+    opsBudgetPct() {
+      const m = this.ops.home?.manager; if (!m || !m.monthly_budget_usd) return 0;
+      return Math.min(100, 100 * (m.month_spend_usd || 0) / m.monthly_budget_usd);
+    },
+    opsScoreColor(s) { s = Number(s); return (s === null || isNaN(s)) ? 'var(--text-1)' : s >= 80 ? '#34d399' : s >= 60 ? '#fbbf24' : '#f87171'; },
+    opsQuickActions() {
+      return [
+        { icon: '🩺', label: 'System health check', hint: 'Find and fix problems', bg: 'linear-gradient(135deg,#10b981,#0ea5e9)',
+          prompt: 'Run a full system health check and tell me what needs my attention, most important first.' },
+        { icon: '🔥', label: 'Find trending topics', hint: 'Ideas with real demand', bg: 'linear-gradient(135deg,#f97316,#ef4444)',
+          prompt: 'Find the best trending topic opportunities for each of my channels and tell me which to make next.' },
+        { icon: '🖼', label: 'Review thumbnails', hint: 'Score my recent videos', bg: 'linear-gradient(135deg,#ec4899,#8b5cf6)',
+          prompt: 'Audit the thumbnails, titles and SEO of my recent videos and tell me exactly what to fix.' },
+        { icon: '📅', label: 'Prepare schedule', hint: 'Plan the next 7 days', bg: 'linear-gradient(135deg,#6366f1,#22d3ee)',
+          prompt: 'Prepare a publishing schedule for the next 7 days across my channels.' },
+        { icon: '💰', label: 'Monetization progress', hint: 'Partner Program status', bg: 'linear-gradient(135deg,#eab308,#f59e0b)',
+          prompt: 'How close is each channel to the YouTube Partner Program, and what would speed it up?' },
+      ];
+    },
+    opsProviderName(id) {
+      return { whisper_local: 'Whisper (local)', openai: 'OpenAI', edge: 'Edge voices', elevenlabs: 'ElevenLabs' }[id] || id || '—';
+    },
+    opsToolLabel(t) {
+      const m = { system_overview: 'Checking the system overview', list_channels: 'Loading your channels', list_videos: 'Listing videos',
+        get_video: 'Opening a video', review_queue: 'Reading the review queue', costs_and_budget: 'Checking costs and budget',
+        engine_health: 'Checking the AI engines', goals: 'Reading your goals', growth_insights: 'Reading growth insights',
+        learning_insights: 'Reading what has worked', competitor_signals: 'Checking competitors', schedules: 'Reading upload schedules',
+        recent_logs: 'Reading recent logs', channel_analytics: 'Pulling channel analytics', list_pending_actions: 'Listing approvals',
+        recall_notes: 'Recalling notes', save_note: 'Saving a note', refresh_analytics: 'Refreshing analytics',
+        run_competitor_scan: 'Scanning competitors', add_keywords: 'Queueing keywords', start_pipeline: 'Starting a pipeline',
+        stop_pipeline: 'Stopping a pipeline', approve_video: 'Approving a video', reject_video: 'Rejecting a video',
+        regenerate_thumbnail: 'Regenerating a thumbnail', update_schedule: 'Updating a schedule', audit_video: 'Auditing a video',
+        audit_recent_videos: 'Auditing recent videos', audit_channel: 'Auditing a channel', trend_opportunities: 'Finding trend opportunities',
+        earnings_status: 'Checking earnings and YPP', generate_report: 'Writing a report', list_reports: 'Listing reports',
+        plan_calendar: 'Planning the publishing calendar', health_check: 'Running health checks', repair_system: 'Repairing the system' };
+      return m[t] || String(t || '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+    },
+    opsStepIcon(s) { return { running: '◌', ok: '✓', queued: '⏳', refused: '⛔', error: '⚠', stopped: '■' }[s] || '✓'; },
+    opsToolSummary(tools) {
+      const q = (tools || []).filter(t => t.status === 'queued').length, e = (tools || []).filter(t => ['error', 'refused'].includes(t.status)).length;
+      return [q ? q + ' waiting for approval' : '', e ? e + ' failed' : ''].filter(Boolean).join(' · ') || 'done';
+    },
+    opsIsPending(id) { return (this.ops.home?.pending || []).some(a => a.id === id); },
+    opsLivePhase() {
+      const l = this.ops.live; if (!l) return '';
+      const run = (l.tools || []).filter(t => t.status === 'running');
+      if (run.length) return this.opsToolLabel(run[run.length - 1].tool) + '…';
+      return l.tools.length ? 'Thinking about the results…' : 'Thinking…';
+    },
+    opsScroll() { this.$nextTick(() => { const el = this.$refs.opsScroll; if (el) el.scrollTop = el.scrollHeight; }); },
+    opsAutoGrow(el) { el.style.height = 'auto'; el.style.height = Math.min(160, el.scrollHeight) + 'px'; },
+    opsNewChat() {
+      if (this.ops.sending) this.opsStop();
+      this.ops.cid = null; this.ops.messages = []; this.ops.error = ''; this.ops.clarify = null; this.ops.attachments = [];
+      this.$nextTick(() => this.$refs.opsInput?.focus());
+    },
+    opsFromTranscript(rows) {
+      const out = []; let tools = [];
+      const flush = (text) => {
+        out.push({ role: 'assistant', text, tools, visuals: tools.map(t => t.visual).filter(Boolean),
+                   actions: tools.filter(t => t.status === 'queued' && t.action_id).map(t => ({ status: 'queued', action_id: t.action_id, summary: t.summary })) });
+        tools = [];
+      };
+      for (const r of rows || []) {
+        if (r.role === 'tool') {
+          tools.push({ tool: r.tool, status: r.status || 'ok', summary: r.summary || '', visual: r.visual || null, action_id: r.action_id });
+        } else if (r.role === 'assistant') {
+          flush(r.text);
+        } else {
+          if (tools.length) flush('');
+          out.push({ role: 'user', text: r.text, images: r.images || [], voice: !!r.voice });
         }
+      }
+      if (tools.length) flush('');
+      return out;
+    },
+    async opsOpenConv(cid) {
+      if (this.ops.sending) return;
+      try {
+        const r = await fetch('/api/ops/conversations/' + encodeURIComponent(cid));
+        if (!r.ok) { this.ops.error = 'Could not open that conversation (' + r.status + ')'; return; }
+        const d = await r.json();
+        this.ops.cid = cid; this.ops.messages = this.opsFromTranscript(d.messages); this.ops.error = ''; this.ops.clarify = null;
+        if (this.ops.tab !== 'chat') this.ops.tab = 'chat';
+        this.opsScroll();
       } catch (e) { this.ops.error = 'Could not reach the dashboard: ' + e; }
-      this.ops.sending = false;
+    },
+    async opsSend(textArg, voiceMeta) {
+      const typed = textArg === undefined;
+      const text = String(typed ? (this.ops.input || '') : textArg).trim();
+      const images = this.ops.attachments.map(a => ({ media_type: a.type, data: a.data }));
+      if ((!text && !images.length) || this.ops.sending) return;
+      if (typed) { this.ops.input = ''; this.$nextTick(() => { if (this.$refs.opsInput) this.$refs.opsInput.style.height = 'auto'; }); }
+      if (this.ops.tab !== 'chat') this.ops.tab = 'chat';
+      this.ops.attachments = []; this.ops.error = ''; this.ops.clarify = null; this.ops.confirming = null;
+      this.ops.sending = true; this.ops.stopped = false;
+      this.ops.messages.push({ role: 'user', text: text || 'Please review the attached image.',
+                               images: images.map(i => 'data:' + i.media_type + ';base64,' + i.data), voice: !!voiceMeta });
+      this.ops.live = { tools: [] }; this.ops.liveSeconds = 0;
+      const t0 = Date.now(); const timer = setInterval(() => { this.ops.liveSeconds = Math.floor((Date.now() - t0) / 1000); }, 1000);
+      const rid = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const ctrl = new AbortController(); this.ops.rid = rid; this._opsCtrl = ctrl;
+      if (voiceMeta) this.opsVoiceState('processing', 'Thinking…');
+      this.opsScroll();
+      let result = null;
+      try {
+        const r = await fetch('/api/ops/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+          body: JSON.stringify({ message: text, conversation_id: this.ops.cid, images, voice: voiceMeta || null,
+                                 channel: this.ops.channel || null, request_id: rid }) });
+        if (r.status === 404) {
+          this.ops.stale = true;
+          this.ops.error = 'The dashboard server is running an older version — restart it (start_dashboard.bat), then reload this page.';
+        } else if (!r.ok) {
+          let d = {}; try { d = await r.json(); } catch(_) {}
+          this.ops.error = d.error || ('Request failed (' + r.status + ')');
+        } else {
+          const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let i;
+            while ((i = buf.indexOf('\n')) >= 0) {
+              const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+              if (!line) continue;
+              let ev; try { ev = JSON.parse(line); } catch(_) { continue; }
+              const fin = this.opsOnEvent(ev, voiceMeta);
+              if (fin) result = fin;
+            }
+          }
+        }
+      } catch (e) {
+        if (e.name !== 'AbortError') this.ops.error = 'Lost the connection to the dashboard: ' + (e.message || e);
+      }
+      clearInterval(timer);
+      const live = this.ops.live || { tools: [] };
+      this.ops.live = null; this.ops.sending = false; this.ops.rid = null; this._opsCtrl = null;
+      if (result) {
+        const fresh = !this.ops.cid;
+        this.ops.cid = result.conversation_id;
+        this.ops.messages.push({ role: 'assistant', text: result.reply, tools: live.tools, visuals: result.visuals || [],
+                                 actions: result.actions || [] });
+        const idx = this.ops.messages.length - 1;
+        this.opsScroll();
+        await this.opsRefreshHome();
+        if (fresh) try { this.ops.status = await (await fetch('/api/ops/status')).json(); } catch(_) {}
+        const autoSpeak = this.ops.voiceInfo?.settings?.auto_speak !== false;
+        if (voiceMeta && !this.ops.voice.muted && autoSpeak && this.ops.voiceInfo?.ready) this.opsSpeak(result.reply, idx, false);
+        else if (voiceMeta) this.opsAfterVoiceTurn();
+      } else {
+        live.tools.forEach(t => { if (t.status === 'running') t.status = 'stopped'; });
+        if (live.tools.length || this.ops.stopped)
+          this.ops.messages.push({ role: 'assistant', text: this.ops.stopped ? '_Stopped._' : '', tools: live.tools, visuals: [], actions: [] });
+        if (voiceMeta) {
+          if (this.ops.error) { this.opsVoiceState('error'); this.ops.voice.error = this.ops.error; }
+          else this.opsVoiceState('interrupted', 'Stopped.');
+          this.ops.voice.handsFree = false;
+        }
+        this.opsRefreshHome();
+      }
+    },
+    opsOnEvent(ev, voiceMeta) {
+      const live = this.ops.live; if (!live) return null;
+      if (ev.type === 'tool_start') {
+        live.tools.push({ id: ev.id, tool: ev.tool, status: 'running', t0: Date.now(), summary: '' });
+        if (voiceMeta) this.opsVoiceState('executing', this.opsToolLabel(ev.tool) + '…');
+        this.opsScroll();
+      } else if (ev.type === 'tool_end') {
+        const t = live.tools.find(x => x.id === ev.id && x.status === 'running') || live.tools.find(x => x.tool === ev.tool && x.status === 'running');
+        if (t) { t.status = ev.status || 'ok'; t.ms = Date.now() - t.t0; t.summary = ev.summary || ''; t.action_id = ev.action_id; t.visual = ev.visual || null; }
+        if (ev.status === 'queued') this.opsRefreshHome();
+      } else if (ev.type === 'thinking') {
+        if (voiceMeta && this.ops.voice.state !== 'processing') this.opsVoiceState('processing', 'Thinking…');
+      } else if (ev.type === 'result') {
+        return ev;
+      } else if (ev.type === 'error') {
+        this.ops.error = ev.error || 'The assistant failed.';
+      } else if (ev.type === 'cancelled') {
+        this.ops.stopped = true;
+      }
+      return null;
+    },
+    opsStop() {
+      if (!this.ops.sending) return;
+      this.ops.stopped = true;
+      const rid = this.ops.rid;
+      if (rid) fetch('/api/ops/chat/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id: rid }) }).catch(() => {});
+      try { this._opsCtrl?.abort(); } catch(_) {}
+    },
+    opsPickFiles(files) {
+      for (const f of Array.from(files || [])) {
+        if (this.ops.attachments.length >= 4) { this.ops.error = 'You can attach up to 4 images per message.'; break; }
+        if (!/^image\/(png|jpeg|webp|gif)$/.test(f.type)) { this.ops.error = f.name + ': only PNG, JPEG, WebP or GIF images can be attached.'; continue; }
+        if (f.size > 8 * 1024 * 1024) { this.ops.error = f.name + ' is larger than 8 MB.'; continue; }
+        const rd = new FileReader();
+        rd.onload = () => { const url = String(rd.result); this.ops.attachments.push({ name: f.name, type: f.type, url, data: url.split(',')[1] }); };
+        rd.readAsDataURL(f);
+      }
+    },
+    opsPaste(e) {
+      const files = Array.from(e.clipboardData?.files || []).filter(f => f.type.startsWith('image/'));
+      if (files.length) { e.preventDefault(); this.opsPickFiles(files); }
+    },
+
+    // ── Voice ──
+    opsVoiceState(s, msg) { this.ops.voice.state = s; this.ops.voice.msg = msg || ''; if (s !== 'error') this.ops.voice.error = ''; },
+    opsVoiceLabel() {
+      const v = this.ops.voice;
+      return { connecting: 'Connecting…', listening: 'Listening… ' + v.seconds + 's', processing: 'Processing…',
+               executing: 'Working on it…', speaking: 'Speaking…', interrupted: 'Interrupted', error: 'Voice problem' }[v.state] || '';
+    },
+    opsUnlockAudio() {
+      // Must run synchronously inside a click: Chrome keeps an AudioContext suspended otherwise.
+      try {
+        const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+        if (!this._opsCtx) this._opsCtx = new C();
+        if (this._opsCtx.state === 'suspended') this._opsCtx.resume().catch(() => {});
+        return this._opsCtx;
+      } catch(_) { return null; }
+    },
+    _opsCtxRunning() { return !!this._opsCtx && this._opsCtx.state === 'running'; },
+    async opsMic() {
+      this.opsUnlockAudio();
+      const st = this.ops.voice.state;
+      if (st === 'listening') return this.opsStopListening(true);
+      if (st === 'speaking') this.opsInterrupt(true);
+      if (this.ops.sending || st === 'connecting' || st === 'processing') return;
+      await this.opsStartListening();
+    },
+    async opsStartListening() {
+      const v = this.ops.voice;
+      v.interim = ''; v.seconds = 0;
+      if (!this.ops.voiceInfo) await this.opsLoadVoice();
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        this.opsVoiceState('error'); v.error = 'This browser cannot record audio — use Chrome, Edge or Firefox on http://127.0.0.1.'; return;
+      }
+      if (!this.ops.voiceInfo?.ready) {
+        this.opsVoiceState('error');
+        v.error = this.ops.voiceInfo?.active?.stt_error || this.ops.voiceInfo?.active?.tts_error || 'Voice is not configured — open Settings → Voice.'; return;
+      }
+      this.opsVoiceState('connecting', 'Opening the microphone…');
+      try {
+        if (!this._opsStream || !this._opsStream.active)
+          this._opsStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        if (!this._opsWarm) {
+          this.opsVoiceState('connecting', 'Loading the speech model (the first time can take a minute)…');
+          const w = await fetch('/api/ops/voice/warmup', { method: 'POST' });
+          if (!w.ok) { const d = await w.json().catch(() => ({})); throw new Error(d.error || 'The speech model did not load.'); }
+          this._opsWarm = true;
+        }
+      } catch (e) {
+        this.opsVoiceState('error');
+        v.error = e.name === 'NotAllowedError' ? 'Microphone access was blocked — allow it from the icon in the address bar.'
+                : e.name === 'NotFoundError' ? 'No microphone was found.' : String(e.message || e);
+        v.handsFree = false; return;
+      }
+      const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find(m => MediaRecorder.isTypeSupported(m)) || '';
+      let rec;
+      try { rec = new MediaRecorder(this._opsStream, mime ? { mimeType: mime } : undefined); }
+      catch (e) { this.opsVoiceState('error'); v.error = 'Could not start recording: ' + (e.message || e); return; }
+      this._opsChunks = []; this._opsRec = rec; this._opsDiscard = false;
+      rec.ondataavailable = e => { if (e.data && e.data.size) this._opsChunks.push(e.data); };
+      rec.onstop = () => this.opsRecorded(rec.mimeType || mime || 'audio/webm');
+      rec.start(500);
+      const ctx = this.opsUnlockAudio();
+      let src = null, an = null, data = null;
+      try {
+        if (ctx) { src = ctx.createMediaStreamSource(this._opsStream); an = ctx.createAnalyser(); an.fftSize = 1024; src.connect(an); data = new Uint8Array(an.fftSize); }
+      } catch(_) { an = null; }
+      const t0 = Date.now(); let heard = false, lastLoud = Date.now(), floor = 0.02, lastCaption = '', captionAt = Date.now(), level = 0;
+      this.opsVoiceState('listening', 'Speak now — I stop when you pause (or press ✓ Done).');
+      const tick = () => {
+        if (this._opsRec !== rec || rec.state !== 'recording') { try { src && src.disconnect(); } catch(_) {} this.opsDrawWave(0, true); return; }
+        const now = Date.now();
+        const meter = an && this._opsCtxRunning();
+        if (meter) {
+          an.getByteTimeDomainData(data);
+          let sum = 0; for (let k = 0; k < data.length; k++) { const d = (data[k] - 128) / 128; sum += d * d; }
+          const rms = Math.sqrt(sum / data.length);
+          floor = Math.min(floor * 1.002 + 0.00002, Math.max(rms, 0.002));   // tracks the quietest level = room noise
+          level = Math.min(1, rms * 7);
+          if (rms > Math.max(0.018, floor * 3)) { heard = true; lastLoud = now; }
+        } else {
+          level = 0.15 + 0.12 * Math.abs(Math.sin(now / 180));          // no level meter: gentle animation only
+        }
+        this.opsDrawWave(level);
+        // Live captions are a second signal: words appeared = speech; captions stopped changing = pause.
+        if (v.interim && v.interim !== lastCaption) { lastCaption = v.interim; captionAt = now; heard = true; if (!meter) lastLoud = now; }
+        v.seconds = Math.floor((now - t0) / 1000);
+        if (heard && now - lastLoud > (meter ? 1600 : 4500)) return this.opsStopListening(true);
+        if (!heard && now - t0 > 15000) return this.opsStopListening(true);   // let Whisper decide; never throw audio away
+        if (now - t0 > (meter ? 120000 : 45000)) return this.opsStopListening(true);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      clearInterval(this._opsInterim);
+      if (this.ops.voiceInfo?.settings?.live_captions !== false) this._opsInterim = setInterval(() => this.opsInterim(rec), 2500);
+    },
+    opsStopListening(keep) {
+      clearInterval(this._opsInterim);
+      const rec = this._opsRec;
+      if (!rec || rec.state !== 'recording') return;
+      this._opsDiscard = !keep;
+      rec.stop();
+    },
+    async opsInterim(rec) {
+      if (this._opsInterimBusy || this._opsRec !== rec || rec.state !== 'recording' || !this._opsChunks?.length) return;
+      this._opsInterimBusy = true;
+      try {
+        const blob = new Blob(this._opsChunks, { type: rec.mimeType });
+        const r = await fetch('/api/ops/voice/transcribe?interim=1', { method: 'POST', headers: { 'Content-Type': (rec.mimeType || 'audio/webm').split(';')[0] }, body: blob });
+        if (r.ok && this._opsRec === rec && rec.state === 'recording') { const d = await r.json(); if (!d.busy && d.text) this.ops.voice.interim = '“' + d.text + '”'; }
+      } catch(_) {}
+      this._opsInterimBusy = false;
+    },
+    async opsRecorded(mime) {
+      const v = this.ops.voice; const chunks = this._opsChunks || [];
+      this._opsRec = null;
+      if (this._opsDiscard || !chunks.length) { if (['listening', 'connecting'].includes(v.state)) this.opsVoiceState('idle'); return; }
+      this.opsVoiceState('processing', 'Transcribing…');
+      try {
+        const blob = new Blob(chunks, { type: mime });
+        const r = await fetch('/api/ops/voice/transcribe', { method: 'POST', headers: { 'Content-Type': mime.split(';')[0] }, body: blob });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || ('Transcription failed (' + r.status + ')'));
+        v.interim = '';
+        if (!d.text) { this.opsVoiceState('interrupted', "I didn't catch any words — try again."); v.handsFree = false; return; }
+        if (d.uncertain && (d.confidence ?? 0) >= 0.3 && d.no_speech < 0.6) {
+          // Shaky but usable: the assistant may answer, but the server blocks anything that changes the system
+          // and the assistant asks the owner to confirm first.
+          await this.opsSend(d.text, { confidence: d.confidence, uncertain: true, reason: d.reason || '' });
+          return;
+        }
+        if (d.uncertain) {
+          // Too unclear to use: show it, let the owner confirm or correct it.
+          this.ops.clarify = { text: d.text, reason: d.reason, confidence: d.confidence };
+          this.ops.input = d.text; v.handsFree = false; this.opsVoiceState('idle');
+          this.$nextTick(() => this.$refs.opsInput?.focus());
+          if (!v.muted) this.opsSpeak('Sorry, I am not sure I heard that right. Did you say: ' + d.text + '? Please check it and press send, or say it again.', null, true);
+          return;
+        }
+        await this.opsSend(d.text, { confidence: d.confidence, uncertain: false, reason: '' });
+      } catch (e) { this.opsVoiceState('error'); v.error = String(e.message || e); v.handsFree = false; }
+    },
+    async opsSpeak(text, idx, standalone) {
+      this.opsInterrupt(true);
+      const v = this.ops.voice;
+      const token = (this._opsSpeakToken = (this._opsSpeakToken || 0) + 1);
+      this.opsVoiceState('speaking', 'Preparing the voice…'); v.speakingIdx = idx;
+      try {
+        const r = await fetch('/api/ops/voice/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || 'Speech failed (' + r.status + ')'); }
+        const blob = await r.blob();
+        if (token !== this._opsSpeakToken || v.state !== 'speaking') return;      // interrupted while loading
+        const url = URL.createObjectURL(blob); const a = new Audio(url); this._opsAudio = a;
+        try {
+          if (!this._opsCtxRunning()) throw new Error('no meter');      // play directly; routing through a suspended context is silent
+          const ctx = this._opsCtx;
+          const src = ctx.createMediaElementSource(a); const an = ctx.createAnalyser(); an.fftSize = 1024;
+          src.connect(an); an.connect(ctx.destination);
+          const data = new Uint8Array(an.fftSize);
+          const tick = () => {
+            if (this._opsAudio !== a) { this.opsDrawWave(0, true); return; }
+            an.getByteTimeDomainData(data);
+            let sum = 0; for (let k = 0; k < data.length; k++) { const d = (data[k] - 128) / 128; sum += d * d; }
+            this.opsDrawWave(Math.min(1, Math.sqrt(sum / data.length) * 5)); requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+        } catch(_) {}
+        a.onended = () => {
+          URL.revokeObjectURL(url);
+          if (this._opsAudio !== a) return;
+          this._opsAudio = null; v.speakingIdx = null; this.opsVoiceState('idle');
+          if (!standalone) this.opsAfterVoiceTurn();
+        };
+        v.msg = 'Press 🎙 or Esc to interrupt.';
+        a.onerror = () => { if (this._opsAudio === a) { this._opsAudio = null; v.speakingIdx = null; this.opsVoiceState('error'); v.error = 'The browser could not play the answer audio.'; } };
+        try { await a.play(); }
+        catch (e) {
+          this._opsAudio = null; v.speakingIdx = null; URL.revokeObjectURL(url);
+          this.opsVoiceState('error');
+          v.error = e.name === 'NotAllowedError' ? 'The browser blocked sound — click 🔊 Listen on the answer to hear it.' : 'Could not play the answer: ' + (e.message || e);
+          return;
+        }
+        if (!this._opsCtxRunning()) {           // no level meter: animate the wave while it plays
+          const anim = () => { if (this._opsAudio !== a) { this.opsDrawWave(0, true); return; } this.opsDrawWave(0.2 + 0.25 * Math.abs(Math.sin(Date.now() / 140))); requestAnimationFrame(anim); };
+          requestAnimationFrame(anim);
+        }
+      } catch (e) {
+        if (token === this._opsSpeakToken) { this.opsVoiceState('error'); v.error = String(e.message || e); v.speakingIdx = null; }
+      }
+    },
+    opsInterrupt(silent) {
+      const v = this.ops.voice;
+      this._opsSpeakToken = (this._opsSpeakToken || 0) + 1;
+      if (this._opsAudio) { try { this._opsAudio.pause(); } catch(_) {} this._opsAudio = null; }
+      if (v.state === 'speaking') {
+        v.speakingIdx = null;
+        if (silent) this.opsVoiceState('idle');
+        else { this.opsVoiceState('interrupted', 'Stopped speaking.'); setTimeout(() => { if (v.state === 'interrupted') this.opsVoiceState('idle'); }, 1500); }
+      }
+    },
+    opsAfterVoiceTurn() {
+      const v = this.ops.voice;
+      if (v.handsFree && this.activeSection === 'ops')
+        setTimeout(() => { if (['idle', 'processing', 'executing'].includes(v.state) && !this.ops.sending) this.opsStartListening(); }, 350);
+      else if (v.state !== 'speaking') this.opsVoiceState('idle');
+    },
+    opsToggleHandsFree() {
+      this.opsUnlockAudio();
+      const v = this.ops.voice;
+      v.handsFree = !v.handsFree;
+      if (v.handsFree) { if (v.state === 'idle' && !this.ops.sending) this.opsStartListening(); }
+      else { this.opsStopListening(false); if (v.state === 'listening') this.opsVoiceState('idle'); }
+    },
+    opsEscape() {
+      const v = this.ops.voice;
+      if (v.state === 'speaking') { v.handsFree = false; return this.opsInterrupt(false); }
+      if (v.state === 'listening' || v.state === 'connecting') { v.handsFree = false; this.opsStopListening(false); return this.opsVoiceState('idle'); }
+      if (this.ops.sending) { v.handsFree = false; return this.opsStop(); }
+      if (['error', 'interrupted'].includes(v.state)) this.opsVoiceState('idle');
+    },
+    opsDrawWave(level, clear) {
+      const c = this.$refs.opsWave; if (!c) return;
+      const g = c.getContext('2d'); const h = this._opsWaveHist || (this._opsWaveHist = new Array(36).fill(0));
+      h.shift(); h.push(clear ? 0 : level);
+      g.clearRect(0, 0, c.width, c.height);
+      const w = c.width / h.length;
+      const grad = g.createLinearGradient(0, 0, c.width, 0); grad.addColorStop(0, '#6366f1'); grad.addColorStop(1, '#a855f7');
+      g.fillStyle = grad;
+      h.forEach((x, k) => { const bh = Math.max(2, x * c.height); g.fillRect(k * w + 1, (c.height - bh) / 2, Math.max(1, w - 2), bh); });
+    },
+
+    // ── Structured visual answers (built only from tool results) ──
+    _e(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); },
+    _n(x) {
+      if (x === null || x === undefined || x === '') return '—';
+      const n = Number(x); if (!isFinite(n)) return this._e(x);
+      const a = Math.abs(n);
+      return a >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : a >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    },
+    _usd(x) { const n = Number(x); return isFinite(n) ? '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'; },
+    _url(u) { return /^https:\/\//.test(String(u || '')) ? this._e(u) : ''; },
+    _bars(rows, opts) {
+      opts = opts || {};
+      rows = (rows || []).filter(r => isFinite(Number(r.value))).slice(0, opts.max || 8);
+      if (!rows.length) return '';
+      const m = Math.max(...rows.map(r => Number(r.value)), 1e-9);
+      return '<div class="ops-bars" role="img" aria-label="' + this._e(opts.title || 'Bar chart') + '">' + rows.map(r =>
+        '<div class="ops-bar-row"><span class="ops-bar-label" title="' + this._e(r.label) + '">' + this._e(r.label) + '</span>' +
+        '<span class="ops-bar-track"><span class="ops-bar-fill" style="width:' + Math.max(2, Number(r.value) / m * 100).toFixed(1) + '%"></span></span>' +
+        '<span class="ops-bar-val">' + (opts.fmt ? opts.fmt(r.value) : this._n(r.value)) + '</span></div>').join('') + '</div>';
+    },
+    _ring(score, size) {
+      const s = Math.max(0, Math.min(100, Number(score) || 0)), r = 26, c = 2 * Math.PI * r, col = this.opsScoreColor(s);
+      return '<svg width="' + (size || 64) + '" height="' + (size || 64) + '" viewBox="0 0 64 64" role="img" aria-label="Score ' + Math.round(s) + ' out of 100">' +
+        '<circle cx="32" cy="32" r="' + r + '" fill="none" stroke="rgba(255,255,255,.08)" stroke-width="6"/>' +
+        '<circle cx="32" cy="32" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="6" stroke-linecap="round" stroke-dasharray="' + (s / 100 * c).toFixed(1) + ' ' + c.toFixed(1) + '" transform="rotate(-90 32 32)"/>' +
+        '<text x="32" y="37" text-anchor="middle" font-size="15" font-weight="700" fill="#f8fafc">' + Math.round(s) + '</text></svg>';
+    },
+    opsSparkline(vals) {
+      vals = (vals || []).map(Number).filter(v => isFinite(v));
+      if (vals.length < 2) return '<div class="text-[10px]" style="color:var(--text-3);">Trend appears after a few checks.</div>';
+      const w = 150, h = 30, mn = Math.min(...vals, 0), mx = Math.max(...vals, 100);
+      const pts = vals.map((v, i) => (i / (vals.length - 1) * w).toFixed(1) + ',' + (h - (v - mn) / (mx - mn || 1) * (h - 4) - 2).toFixed(1)).join(' ');
+      return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Health score trend over the last ' + vals.length + ' checks">' +
+        '<polyline points="' + pts + '" fill="none" stroke="#34d399" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+    },
+    _prog(label, pct, detail) {
+      const p = Math.max(0, Math.min(100, Number(pct) || 0));
+      return '<div class="ops-prog"><div class="ops-prog-top"><span>' + this._e(label) + '</span><span>' + this._e(detail ?? (p.toFixed(1) + '%')) + '</span></div>' +
+        '<div class="ops-prog-track" role="progressbar" aria-label="' + this._e(label) + '" aria-valuenow="' + Math.round(p) + '" aria-valuemin="0" aria-valuemax="100"><span style="width:' + Math.max(1, p) + '%"></span></div></div>';
+    },
+    _stats(pairs) {
+      pairs = pairs.filter(p => p[1] !== undefined && p[1] !== null);
+      if (!pairs.length) return '';
+      return '<div class="ops-vstats">' + pairs.map(p => '<div><div class="ops-vstat-v">' + (p[2] ? p[2](p[1]) : (typeof p[1] === 'number' ? this._n(p[1]) : this._e(p[1]))) +
+        '</div><div class="ops-vstat-l">' + this._e(p[0]) + '</div></div>').join('') + '</div>';
+    },
+    _card(title, icon, body) { return '<div class="ops-vcard"><div class="ops-vcard-title"><span aria-hidden="true">' + icon + '</span><span>' + this._e(title) + '</span></div>' + body + '</div>'; },
+    _grade(g, s) { return '<span class="ops-grade" style="background:' + this.opsScoreColor(s) + '22;color:' + this.opsScoreColor(s) + '">' + this._e(g || '?') + '</span>'; },
+    _issues(list) {
+      return (list || []).slice(0, 5).map(i => '<div class="mt-1"><span class="ops-sev-' + this._e(i.severity) + '">● ' + this._e(i.area || i.severity || '') + '</span> ' +
+        this._e(i.issue || i.title || '') + (i.fix ? ' <span style="color:var(--text-3)">→ ' + this._e(i.fix) + '</span>' : '') + '</div>').join('');
+    },
+    _ypp(y) {
+      if (!y) return '';
+      let html = this._prog('Subscribers toward 1,000', y.subscribers_pct, (y.subscribers_to_go != null ? this._n(y.subscribers_to_go) + ' to go' : undefined));
+      if (y.watch_hours_pct != null) html += this._prog('Public watch hours toward 4,000', y.watch_hours_pct);
+      return html;
+    },
+    opsVisualHtml(v) {
+      try { return this._visual(v) || ''; } catch (e) { return ''; }
+    },
+    _visual(v) {
+      const d = v && v.data; if (!d || typeof d !== 'object') return '';
+      if (d.error && Object.keys(d).length <= 3) return this._card(this.opsToolLabel(v.tool), '⚠', '<div class="ops-bad">' + this._e(d.error) + '</div>');
+      switch (v.tool) {
+        case 'list_channels': {
+          const chs = d.channels || [];
+          return this._card('Your channels', '📺', '<div class="ops-vgrid">' + chs.map(c => {
+            const l = c.live || {};
+            const img = this._url(l.thumbnail) ? '<img src="' + this._url(l.thumbnail) + '" alt="" loading="lazy">' : '<div class="ops-vch-ph">▶</div>';
+            return '<div class="ops-vch">' + img + '<div class="min-w-0"><div class="ops-vch-t">' + this._e(l.title || c.title || c.label) + '</div>' +
+              '<div class="ops-vch-s">' + this._n(l.subscribers) + ' subs · ' + this._n(l.views) + ' views · ' + this._n(l.videos) + ' videos</div>' +
+              '<div class="ops-vch-s">' + this._e((c.roles || []).join(', ')) + '</div>' + (c.error ? '<div class="ops-bad">' + this._e(c.error) + '</div>' : '') + '</div></div>';
+          }).join('') + '</div>');
+        }
+        case 'channel_analytics': {
+          const ch = d.channel || {};
+          const vids = (d.videos || []).slice().sort((a, b) => (b.views || 0) - (a.views || 0));
+          return this._card('Analytics · ' + (ch.title || d.channel_key || ''), '📊',
+            this._stats([['Subscribers', ch.subscribers], ['Total views', ch.total_views], ['Videos', ch.video_count]]) +
+            this._ypp(d.monetization ? { subscribers_pct: d.monetization.subscribers_pct, watch_hours_pct: d.monetization.watch_hours_pct } : null) +
+            (vids.length ? '<div class="mt-2 mb-1 text-[11px]" style="color:var(--text-3)">Top videos by views</div>' + this._bars(vids.map(x => ({ label: x.title, value: x.views || 0 })), { title: 'Top videos by views', max: 8 }) : ''));
+        }
+        case 'earnings_status': {
+          const y = d.last_365_days || {};
+          const rev = d.estimated_revenue_28d_usd != null || d.estimated_revenue_365d_usd != null;
+          return this._card('Earnings · ' + (d.title || d.channel || ''), '💰',
+            this._stats([['Subscribers', d.subscribers], ['Views (12 mo)', y.views], ['Watch hours (12 mo)', y.watch_hours],
+                         ['Revenue (28 d)', d.estimated_revenue_28d_usd, x => this._usd(x)], ['Revenue (12 mo)', d.estimated_revenue_365d_usd, x => this._usd(x)]]) +
+            this._ypp(d.ypp) +
+            (!rev && d.revenue_note ? '<div class="mt-1 text-[11px]" style="color:var(--text-3)">' + this._e(d.revenue_note) + '</div>' : '') +
+            (d.note ? '<div class="mt-1 text-[11px]" style="color:var(--text-3)">' + this._e(d.note) + '</div>' : '') +
+            (d.error ? '<div class="ops-bad mt-1">' + this._e(d.error) + '</div>' : ''));
+        }
+        case 'audit_video': {
+          const areas = Object.entries(d.areas || {}).filter(([, s]) => s !== null && s !== undefined);
+          const thumb = d.video_id ? 'https://i.ytimg.com/vi/' + encodeURIComponent(d.video_id) + '/mqdefault.jpg' : '';
+          return this._card('Video scorecard', '🎬',
+            '<div class="flex gap-3 items-center">' + this._ring(d.score, 64) + '<div class="min-w-0 flex-1"><div style="color:var(--text-1);font-weight:600">' + this._e(d.title) + '</div>' +
+            '<div class="text-[11px]" style="color:var(--text-3)">' + this._e(d.pipeline) + ' · ' + this._e(d.status) + ' · grade ' + this._e(d.grade) + '</div></div>' +
+            (thumb ? '<img src="' + thumb + '" alt="Thumbnail" style="width:96px;height:54px;object-fit:cover;border-radius:8px">' : '') + '</div>' +
+            '<div class="mt-2">' + this._bars(areas.map(([k, s]) => ({ label: k, value: s })), { title: 'Score by area', fmt: x => Math.round(x) + '' }) + '</div>' +
+            this._issues(d.issues));
+        }
+        case 'audit_recent_videos': {
+          const vids = d.videos || [];
+          return this._card('Recent videos · average ' + this._n(d.average_score), '🎬',
+            '<table class="ops-vtable"><thead><tr><th></th><th>Video</th><th>Score</th><th>Top issue</th></tr></thead><tbody>' +
+            vids.slice(0, 10).map(x => '<tr><td>' + this._grade(x.grade, x.score) + '</td><td style="color:var(--text-1)">' + this._e(x.title) + '</td><td>' + this._n(x.score) +
+              '</td><td>' + this._e(((x.top_issues || [])[0] || {}).issue || '—') + '</td></tr>').join('') + '</tbody></table>' +
+            (d.issue_areas ? '<div class="mt-2 mb-1 text-[11px]" style="color:var(--text-3)">Issues by area</div>' + this._bars(Object.entries(d.issue_areas).map(([k, n]) => ({ label: k, value: n })), { title: 'Issues by area' }) : ''));
+        }
+        case 'audit_channel': {
+          return this._card('Channel scorecard · ' + (d.title || d.channel || ''), '📈',
+            '<div class="flex gap-3 items-center">' + (d.health_score != null ? this._ring(d.health_score, 64) : '') +
+            '<div class="flex-1">' + this._stats([['Subscribers', d.subscribers], ['Uploads (30 d)', d.uploads_last_30_days], ['Ready to publish', d.backlog_ready],
+                                                  ['Days since upload', d.days_since_last_upload]]) + '</div></div>' +
+            this._ypp(d.ypp) + (d.recommendations || []).slice(0, 5).map(r => '<div class="mt-1">➜ ' + this._e(r) + '</div>').join('') +
+            (d.connection_problem ? '<div class="ops-bad mt-1">' + this._e(d.connection_problem) + '</div>' : ''));
+        }
+        case 'trend_opportunities': {
+          const g = d.growth || {};
+          const pick = g.publish_tomorrow, hot = g.highest_viral_probability_topic;
+          const low = (g.low_competition_opportunities || []).slice(0, 5);
+          return this._card('Trend opportunities' + (d.channel ? ' · ' + d.channel : ''), '🔥',
+            this._stats([['Make next', pick?.keyword], ['Viral score', pick?.viral_score], ['Hottest topic', hot?.keyword]]) +
+            (low.length ? '<div class="mt-1 mb-1 text-[11px]" style="color:var(--text-3)">Low-competition openings</div>' +
+              low.map(o => '<div class="mt-0.5">• ' + this._e(o.keyword || o.topic || o.title || JSON.stringify(o).slice(0, 80)) + (o.score != null ? ' <span style="color:var(--text-3)">(' + this._n(o.score) + ')</span>' : '') + '</div>').join('') : '') +
+            ((d.proven_topics || []).length ? '<div class="mt-2 mb-1 text-[11px]" style="color:var(--text-3)">Proven topics on your channel (average views)</div>' +
+              this._bars(d.proven_topics.map(t => ({ label: t.topic, value: t.avg_views })), { title: 'Proven topics by average views', max: 6 }) : ''));
+        }
+        case 'plan_calendar': {
+          const slots = d.slots || [];
+          return this._card('Publishing calendar · next ' + (d.days || slots.length) + ' days', '📅',
+            '<table class="ops-vtable"><thead><tr><th>Day</th><th>Time</th><th>Channel</th><th>Plan</th></tr></thead><tbody>' +
+            slots.map(s => '<tr><td>' + this._e((s.weekday || '').slice(0, 3) + ' ' + (s.date || '').slice(5)) + '</td><td class="mono">' + this._e(s.time) + '</td><td>' + this._e(s.channel_title || s.channel) +
+              '</td><td style="color:var(--text-1)">' + this._e(s.action === 'publish_backlog' ? 'Publish: ' + (s.title || '') : 'Make a new ' + (s.pipeline || '') + ' video') + '</td></tr>').join('') + '</tbody></table>' +
+            (d.notes || []).map(n => '<div class="mt-1 text-[11px]" style="color:var(--text-3)">• ' + this._e(n) + '</div>').join(''));
+        }
+        case 'health_check': {
+          const s = d.summary || {};
+          return this._card('System health', '🩺',
+            '<div class="flex gap-3 items-center">' + this._ring(s.score, 56) + '<div>' + this._e({ ok: 'Healthy', warning: 'Needs attention', critical: 'Problem found' }[s.status] || s.status) +
+            '<div class="text-[11px]" style="color:var(--text-3)">' + this._n(s.critical) + ' critical · ' + this._n(s.warning) + ' warnings</div></div></div>' +
+            (d.findings || []).slice(0, 6).map(f => '<div class="mt-1"><span class="ops-sev-' + this._e(f.severity) + '">●</span> <span style="color:var(--text-1)">' + this._e(f.title) + '</span> <span style="color:var(--text-3)">' + this._e(f.detail) + '</span></div>').join('') +
+            ((d.auto_fixed || []).length ? '<div class="ops-good mt-1">🛠 Fixed: ' + this._e(d.auto_fixed.join('; ')) + '</div>' : ''));
+        }
+        case 'costs_and_budget': {
+          const s = d.summary || {};
+          return this._card('AI costs', '💳',
+            this._stats([['This month', s.this_month_cost_usd, x => this._usd(x)], ['This week', s.this_week_cost_usd, x => this._usd(x)],
+                         ['Per video', s.avg_cost_per_video, x => this._usd(x)], ['Calls', s.total_calls]]) +
+            this._bars(Object.entries(s.by_stage || {}).sort((a, b) => b[1] - a[1]).map(([k, x]) => ({ label: k.replace(/_/g, ' '), value: x })), { title: 'Spend by stage', fmt: x => this._usd(x), max: 7 }));
+        }
+        case 'system_overview': {
+          const run = d.running || {};
+          const counts = d.videos || {};
+          return this._card('Pipelines', '⚙',
+            '<div class="flex gap-2 flex-wrap mb-2">' + ['main', 'meditation', 'tutorial'].map(k => '<span class="ops-chip" style="' + (run[k] ? 'border-color:#34d39977;color:#6ee7b7' : '') + '">' +
+              (run[k] ? '● ' : '○ ') + k + (run[k] ? ' running' : ' idle') + '</span>').join('') + '</div>' +
+            '<table class="ops-vtable"><thead><tr><th>Pipeline</th><th>Ready</th><th>Held</th><th>In progress</th><th>Published</th></tr></thead><tbody>' +
+            Object.entries(counts).map(([k, c]) => '<tr><td style="color:var(--text-1)">' + this._e(k) + '</td><td>' + this._n(c.ready || 0) + '</td><td>' + this._n(c.held || 0) + '</td><td>' + this._n(c.in_progress || 0) +
+              '</td><td>' + this._n(c.published || 0) + '</td></tr>').join('') + '</tbody></table>' +
+            this._stats([['Awaiting approval', d.pending_approvals], ['Review queue', typeof d.review_queue === 'number' ? d.review_queue : undefined]]));
+        }
+        default: return this._generic(v);
+      }
+    },
+    _generic(v) {
+      const d = v.data;
+      const rows = Array.isArray(d) ? d : (Object.values(d).find(x => Array.isArray(x) && x.length && x[0] && typeof x[0] === 'object') || null);
+      const scalars = Array.isArray(d) ? [] : Object.entries(d).filter(([, x]) => x !== null && ['number', 'string', 'boolean'].includes(typeof x) && String(x).length < 60).slice(0, 6);
+      let body = this._stats(scalars.map(([k, x]) => [k.replace(/_/g, ' '), typeof x === 'boolean' ? (x ? 'yes' : 'no') : x]));
+      if (rows && rows.length && rows[0] && typeof rows[0] === 'object') {
+        const cols = Object.keys(rows[0]).filter(k => ['string', 'number'].includes(typeof rows[0][k])).slice(0, 4);
+        body += '<table class="ops-vtable"><thead><tr>' + cols.map(c => '<th>' + this._e(c.replace(/_/g, ' ')) + '</th>').join('') + '</tr></thead><tbody>' +
+          rows.slice(0, 8).map(r => '<tr>' + cols.map(c => '<td>' + (typeof r[c] === 'number' ? this._n(r[c]) : this._e(String(r[c] ?? '').slice(0, 90))) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+      }
+      return body ? this._card(this.opsToolLabel(v.tool).replace(/^(Checking|Loading|Reading|Listing|Pulling) /, ''), '📋', body) : '';
     },
     async opsLoadActions() {
       try { this.ops.actions = (await (await fetch('/api/ops/actions?status=' + this.ops.actionFilter)).json()).actions || []; } catch(_) {}
     },
     async opsApprove(id) {
-      const r = await fetch('/api/ops/actions/' + id + '/approve', { method: 'POST' });
-      const d = await r.json();
-      this.ops.lastActions = this.ops.lastActions.filter(a => a.action_id !== id);
-      this.ops.error = r.ok ? '' : ('Action failed: ' + (d.error || JSON.stringify(d.result || d)).slice(0, 300));
-      this.opsLoadActions(); this.loadOps();
+      this.ops.confirming = null;
+      try {
+        const r = await fetch('/api/ops/actions/' + id + '/approve', { method: 'POST' });
+        const d = await r.json().catch(() => ({}));
+        this.ops.error = r.ok ? '' : ('Action failed: ' + String(d.error || JSON.stringify(d.result || d)).slice(0, 300));
+      } catch (e) { this.ops.error = 'Could not reach the dashboard: ' + e; }
+      this.opsLoadActions(); this.opsRefreshHome();
     },
     async opsDeny(id) {
-      await fetch('/api/ops/actions/' + id + '/deny', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      this.ops.lastActions = this.ops.lastActions.filter(a => a.action_id !== id);
-      this.opsLoadActions(); this.loadOps();
+      this.ops.confirming = null;
+      try { await fetch('/api/ops/actions/' + id + '/deny', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch(_) {}
+      this.opsLoadActions(); this.opsRefreshHome();
     },
     async opsLoadReports() {
       try { this.ops.reports = (await (await fetch('/api/ops/reports')).json()).reports || []; } catch(_) {}
@@ -7314,6 +8507,7 @@ function dash() {
       this.ops.healthRunning = true;
       try { this.ops.health = await (await fetch('/api/ops/health/run', { method: 'POST' })).json(); } catch(_) {}
       this.ops.healthRunning = false;
+      this.opsRefreshHome();
     },
     async opsLoadPlan() {
       this.ops.planLoading = true;
@@ -7337,7 +8531,7 @@ function dash() {
       const r = await fetch('/api/ops/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(this.ops.settings) });
       const d = await r.json();
-      if (r.ok) { this.ops.settings = d.settings; this.ops.settingsMsg = '✓ Saved'; this.loadOps(); }
+      if (r.ok) { this.ops.settings = d.settings; this.ops.settingsMsg = '✓ Saved'; this.loadOps(); this.opsLoadVoice(); this._opsWarm = false; }
       else this.ops.settingsMsg = d.error || 'Could not save';
     },
 
@@ -7593,6 +8787,25 @@ function dash() {
         await this.scoreChannelSeo();
       } catch(e) { alert('Generate failed: ' + e); }
       this.seoGenerating = false;
+    },
+
+    // Fills in what the checklist still misses (keywords, schedule, link line, subscribe call). No AI call.
+    async completeChannelSeo() {
+      this.seoCompleting = true;
+      this.seoCurrentError = null;
+      try {
+        const r = await fetch('/api/channel-seo/complete', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ channel: this.seoChannel, description: this.seoDesc, keywords: this.seoKeywords }),
+        });
+        const d = await r.json();
+        if (d.error) throw new Error(d.error);
+        this.seoDesc     = d.description;
+        this.seoKeywords = Array.isArray(d.keywords) ? d.keywords : [];
+        this.seoScore    = d;
+        if (this.seoData) { this.seoData.description = d.description; this.seoData.keywords = d.keywords; }
+      } catch(e) { this.seoCurrentError = 'Could not complete: ' + e.message; }
+      this.seoCompleting = false;
     },
 
     async scoreChannelSeo() {
@@ -8306,12 +9519,9 @@ function dash() {
         this.loadSysInfo();
         return;
       }
-      if (msg.type === 'ops_event' && msg.event === 'tool_start' && this.ops.sending
-          && (!this.ops.cid || msg.conversation_id === this.ops.cid)) {
-        this.ops.progress.push(msg.tool);
-      }
       if (msg.type === 'ops_pending' || msg.type === 'ops_report' || msg.type === 'ops_health') {
         fetch('/api/ops/status').then(r => r.json()).then(d => { this.ops.status = d; if (d.health) this.ops.health = d.health; }).catch(() => {});
+        if (this.activeSection === 'ops') this.opsRefreshHome();
         if (msg.type === 'ops_pending' && this.ops.tab === 'approvals') this.opsLoadActions();
         if (msg.type === 'ops_report' && this.ops.tab === 'reports') this.opsLoadReports();
       }

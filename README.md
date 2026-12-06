@@ -427,8 +427,13 @@ You can talk to it, ask it for reports, and let it do routine operations work.
 Anything that changes what gets made or published waits for your approval.
 
 **Where to find it**
-- Dashboard → **🧭 AI Manager**: chat, approvals inbox, reports, health board,
-  7-day publishing plan with channel/video scorecards, activity log, settings.
+- Dashboard → **🧭 AI Manager**. The home screen shows live KPIs (channels,
+  active AI engines, running pipelines, approvals, health score), quick actions,
+  conversation history, the assistant, system health with a trend line, your
+  channels, pending approvals and recent activity. Other tabs: approvals inbox,
+  reports, health board, 7-day publishing plan with channel/video scorecards,
+  activity log, settings. If the page says the server is "running an older
+  version", restart the dashboard (`start_dashboard.bat`).
 - Telegram: send any normal message to talk to it, or use `/m <text>`, `/brief`,
   `/report [channel]`, `/health`, `/approvals`, `/newchat`. Approval requests
   arrive with ✅ Approve / ✖ Deny buttons.
@@ -473,6 +478,39 @@ shows estimated revenue only when the channel's login has the
 `yt-analytics-monetary.readonly` permission (useful once a channel is in YPP).
 The manager never promises income. It reports what the data shows and
 recommends what is most likely to help.
+
+**Talking to the assistant**
+- Answers stream in as they are prepared. A step list shows each tool as it runs
+  (expand it on any answer). **■ Stop** (or Esc) cancels a running answer.
+- Answers come with cards and charts built only from the tool results:
+  channel cards, analytics, earnings and YPP progress, video and channel
+  scorecards, trend opportunities, publishing calendar, health, costs and
+  pipeline status. Approval requests appear as cards with a confirm step.
+- 📎 attaches up to 4 images (or paste or drop them), for example a thumbnail to
+  review. Images are checked and shrunk to 1568 px on the server.
+- The channel selector focuses the assistant on one channel.
+
+**Voice** (`ops/voice.py`, AI Manager → Settings → Voice). Press 🎙 and talk.
+Recording stops when you pause, the server transcribes it, and the answer is read
+aloud. **Voice chat** keeps listening after each answer (hands-free). Press 🎙 or
+Esc to interrupt it while it speaks. 🔊/🔇 mutes spoken answers. Live captions
+show what it heard while you talk.
+
+| | Provider | Needs |
+|---|---|---|
+| Speech-to-text | Whisper on this PC (default; `base` model, downloads ~140 MB once) | `openai-whisper` + ffmpeg |
+| | OpenAI transcription | `OPENAI_API_KEY` |
+| Text-to-speech | Microsoft Edge neural voices (default, free; Bangla voice for Bangla text) | `edge-tts` |
+| | OpenAI speech / ElevenLabs | `OPENAI_API_KEY` / `ELEVENLABS_API_KEY` |
+
+All speech providers run on the server, and keys never reach the browser. The
+settings screen shows which providers are ready, and why the others aren't.
+Voice follows the same rules as typing, plus two more:
+- A spoken request never runs an approval-tier action by itself, even on
+  autopilot. It always waits for your approval.
+- When a transcript is unclear (Whisper confidence below the threshold, 0.55 by
+  default, re-checked on the server), nothing that changes the system can run.
+  The page shows what it heard and asks you to confirm or say it again.
 
 **Cost.** The manager runs on `claude-opus-5-5` with prompt caching. Expect a few
 cents per chat message and roughly $0.03–0.15 per brief or report. It has its own

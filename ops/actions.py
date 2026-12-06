@@ -37,10 +37,12 @@ def decide(tool: tools.Tool, cfg: Optional[dict] = None) -> str:
 
 
 async def invoke(name: str, params: dict, actor: str = "manager", conversation_id: str = "",
-                 reason: str = "") -> dict:
+                 reason: str = "", force_queue: bool = False) -> dict:
     """
     Entry point for the manager, the watchdog and the scheduler.
     Returns {"status": "ok"|"error"|"queued"|"refused", ...}.
+    force_queue: an approval-tier tool always waits for the owner, even on autopilot
+    (used for spoken requests, so voice can never skip the approval step).
     """
     tool = tools.get(name)
     if tool is None:
@@ -48,6 +50,8 @@ async def invoke(name: str, params: dict, actor: str = "manager", conversation_i
     params = dict(params or {})
     reason = reason or str(params.get("reason") or "")
     verdict = decide(tool)
+    if force_queue and tool.tier == "approval" and verdict == "run":
+        verdict = "queue"
     if verdict == "refuse":
         store.audit(actor, name, tool.tier, params, "denied", "autonomy level is observe", conversation_id)
         return {"status": "refused",
