@@ -11,7 +11,7 @@ import logging
 from jsonio import atomic_write_text as _atomic_write_text
 import re
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +58,7 @@ def _load(channel_id: str | None = None) -> dict:
 
 def _save(mem: dict, channel_id: str | None = None) -> None:
     import state_store
-    mem["updated_at"] = datetime.utcnow().isoformat()
+    mem["updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
     state_store.save(_memory_key(channel_id), mem)
 
 
@@ -107,7 +107,7 @@ def record_video(
         "script_words":    script_words,
         "thumbnail_style": thumbnail_style,
         "engagement_rate": round((likes + comments) / max(views, 1), 4),
-        "recorded_at":     datetime.utcnow().isoformat(),
+        "recorded_at":     datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
     })
     if channel_id:
         entry["channel_id"] = channel_id

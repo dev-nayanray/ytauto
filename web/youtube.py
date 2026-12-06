@@ -220,9 +220,9 @@ async def sync_all(request: Request, channel: str = "") -> JSONResponse:
 
             import datetime as _dt
             cfg = _growth._agent_settings_load()
-            cfg["last_learn_at"] = _dt.datetime.utcnow().isoformat()
+            cfg["last_learn_at"] = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat()
             cfg["next_learn_at"] = (
-                _dt.datetime.utcnow() +
+                _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) +
                 _dt.timedelta(hours=cfg.get("interval_hours", 6))
             ).isoformat()
             cfg["last_learn_count"] = count

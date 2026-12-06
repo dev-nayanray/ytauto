@@ -32,7 +32,9 @@ _RULES: list[tuple[str, str, re.Pattern]] = [
      re.compile(r"\b(cure[sd]?|treat(s|ment)?|diagnos(e|is)|heal(s)?)\b.{0,30}\b(cancer|diabetes|depression|anxiety|"
                 r"disease|covid|adhd|autism)\b", re.I)),
     ("gambling", "gambling / betting content",
-     re.compile(r"\b(betting|casino|sports ?bet|gambl(e|ing)|slot machines?|poker bot)\b", re.I)),
+     re.compile(r"\b(sports ?bet(ting)?|betting (sites?|apps?|odds|tips|strateg(y|ies)|systems?|platforms?|bonus(es)?)|"
+                r"bet(ting)? on (football|soccer|cricket|sports|horses?|matches|games)|online bets?|bookmakers?|"
+                r"casinos?|gambling|slot machines?|poker bots?|roulette)\b", re.I)),
     ("piracy", "piracy or bypassing paid software / paywalls",
      re.compile(r"\b(cracked (software|version|apk|app)|crack (download|for (windows|mac|pc))|(windows|office|photoshop|software|idm) crack|keygen|"
                 r"pirat(e|ed) (software|movies|games)|bypass (paywall|license|activation)|free (download )?full version|"

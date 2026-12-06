@@ -79,35 +79,6 @@ def _as_plain_text(kwargs: dict) -> dict | None:
     return None
 
 
-def esc(value: object) -> str:
-    """HTML-escape a dynamic value for parse_mode=HTML messages.
-
-    Unescaped '<' / '&' (e.g. "<HttpError 429 ...>") make Telegram reject the
-    whole message with 400 "can't parse entities" — alerts then vanish
-    exactly when something is broken.
-    """
-    import html
-    return html.escape(str(value), quote=False)
-
-
-def _api(method: str, **kwargs) -> bool:
-    """POST to Telegram Bot API. Returns True on success."""
-    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        return False
-    try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}",
-            timeout=10,
-            **kwargs,
-        )
-        if not r.ok:
-            logger.warning(f"Telegram {method} failed: {r.text[:200]}")
-        return r.ok
-    except Exception as exc:
-        logger.warning(f"Telegram request failed: {exc}")
-        return False
-
-
 def send(text: str, parse_mode: str = "HTML") -> bool:
     """Send a plain text message."""
     return _api("sendMessage", json={

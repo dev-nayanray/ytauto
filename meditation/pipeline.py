@@ -55,6 +55,12 @@ def _state(slug: str, state: str, **kw) -> None:
         logger.debug(f"state update failed: {exc}")
 
 
+def _esc(value) -> str:
+    """Error text like '<HttpError 400 ...>' must not be read as HTML by Telegram."""
+    import html
+    return html.escape(str(value), quote=False)
+
+
 def _notify(text: str) -> None:
     try:
         import telegram_bot as tg
@@ -239,7 +245,7 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             prog.start("research")
             prog.done("research", msg, status="failed")
             prog.finish("failed")
-            _notify(f"💾 <b>Meditation video not started</b>\n{msg}")
+            _notify(f"💾 <b>Meditation video not started</b>\n{_esc(msg)}")
             return Result(slug or "", s.out_root, "failed", reasons=[msg])
 
     def _check_stop(what: str = "") -> None:
@@ -586,7 +592,7 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             prog.start("upload")
             prog.done("upload", "held for review: " + "; ".join(reasons)[:200], status="held")
             prog.finish("held")
-            _notify(f"⏸ <b>Meditation video held</b>\n{'; '.join(reasons)[:300]}")
+            _notify(f"⏸ <b>Meditation video held</b>\n{_esc('; '.join(reasons)[:300])}")
             return Result(slug, out_dir, "held", reasons=reasons)
         _state(slug, "gate_passed")
 
@@ -608,14 +614,14 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             _state(slug, "held")
             prog.done("upload", str(blocked), status="held")
             prog.finish("held")
-            _notify(f"🛑 <b>Meditation upload held</b>\n{blocked}")
+            _notify(f"🛑 <b>Meditation upload held</b>\n{_esc(blocked)}")
             return Result(slug, out_dir, "held", reasons=[str(blocked)])
         pa = out_dir / "publish_at.txt"
         _state(slug, "scheduled", video_id=video_id,
                publish_at=pa.read_text(encoding="utf-8").strip() if pa.exists() else None)
         prog.done("upload", f"https://youtu.be/{video_id}")
         prog.finish("scheduled")
-        _notify(f"🧘 <b>Meditation video scheduled</b>\n{meta['title'][:90]}\nhttps://youtu.be/{video_id}")
+        _notify(f"🧘 <b>Meditation video scheduled</b>\n{_esc(meta['title'][:90])}\nhttps://youtu.be/{video_id}")
         return Result(slug, out_dir, "scheduled", video_id=video_id)
     except StopRequested as stop:
         runcontrol.clear_stop(runcontrol.MEDITATION_STOP_FILE)
@@ -630,7 +636,7 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         prog.finish("failed")
         if slug:
             _state(slug, "failed", error=f"{stage}: {exc}")
-        _notify(f"❌ <b>Meditation pipeline failed</b> at {stage}\n{str(exc)[:300]}")
+        _notify(f"❌ <b>Meditation pipeline failed</b> at {stage}\n{_esc(str(exc)[:300])}")
         return Result(slug or "", out_dir or s.out_root, "failed", reasons=[f"{stage}: {exc}"])
 
 

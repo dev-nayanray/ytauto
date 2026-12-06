@@ -11,7 +11,7 @@ import logging
 
 from jsonio import atomic_write_text as _atomic_write_text
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -135,7 +135,7 @@ def log_usage(
     _migrate_json_once()
     _insert_entries([{
         "id":            str(uuid.uuid4()),
-        "timestamp":     datetime.utcnow().isoformat(),
+        "timestamp":     datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         "slug":          slug,
         "keyword":       keyword,
         "stage":         stage,
@@ -194,7 +194,7 @@ def record_anthropic_failure(error: object) -> None:
         return
 
     state = _load_health()
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     was_already_known = state.get("credit_exhausted", False)
     last_alert = state.get("last_alert_at")
     should_alert = not was_already_known or not last_alert or (
@@ -229,7 +229,7 @@ def record_anthropic_success() -> None:
     state = _load_health()
     if state.get("credit_exhausted"):
         state["credit_exhausted"] = False
-        state["recovered_at"] = datetime.utcnow().isoformat()
+        state["recovered_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
         _save_health(state)
         try:
             import telegram_bot as _tg
@@ -288,7 +288,7 @@ def log_fixed_cost(stage: str, model: str, cost_usd: float, slug: str = "", keyw
     slug = _slug_for(stage, slug)
     _migrate_json_once()
     _insert_entries([{
-        "id": str(uuid.uuid4()), "timestamp": datetime.utcnow().isoformat(),
+        "id": str(uuid.uuid4()), "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         "slug": slug, "keyword": keyword, "stage": stage, "model": model,
         "input_tokens": 0, "output_tokens": 0, "cost_usd": round(float(cost_usd), 6), "run_id": "",
     }])
@@ -314,7 +314,7 @@ def get_summary() -> dict:
             "unique_videos":       0,
         }
 
-    now          = datetime.utcnow()
+    now          = datetime.now(timezone.utc).replace(tzinfo=None)
     month_prefix = now.strftime("%Y-%m")
     week_cutoff  = (now - timedelta(days=7)).isoformat()
 
@@ -422,7 +422,7 @@ def get_per_video() -> list[dict]:
 def get_daily_totals(days: int = 30) -> list[dict]:
     """Return daily cost totals for last N days, filling missing days with 0."""
     entries = _load()
-    cutoff  = (datetime.utcnow() - timedelta(days=days)).date()
+    cutoff  = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)).date()
 
     daily: dict[str, float] = {}
     for e in entries:
@@ -435,7 +435,7 @@ def get_daily_totals(days: int = 30) -> list[dict]:
 
     result = []
     cur    = cutoff
-    today  = datetime.utcnow().date()
+    today  = datetime.now(timezone.utc).replace(tzinfo=None).date()
     while cur <= today:
         ds = cur.isoformat()
         result.append({"date": ds, "cost_usd": round(daily.get(ds, 0.0), 4)})
@@ -479,7 +479,7 @@ def backfill_from_outputs(output_dir: Path, model: str = "claude-sonnet-4-6") ->
                 input_toks   = _SCRIPT_INPUT_OVERHEAD
                 cost         = compute_cost(model, input_toks, output_toks)
                 # Use file mtime as approximate timestamp
-                mtime = datetime.utcfromtimestamp(script_path.stat().st_mtime).isoformat()
+                mtime = datetime.fromtimestamp(script_path.stat().st_mtime, timezone.utc).replace(tzinfo=None).isoformat()
                 keyword = slug.replace("_", " ")
                 new_entries.append({
                     "id":            str(uuid.uuid4()),
@@ -509,7 +509,7 @@ def backfill_from_outputs(output_dir: Path, model: str = "claude-sonnet-4-6") ->
                     excerpt_len = min(2000, len(script_path.read_text(encoding="utf-8")))
                 input_toks  = _SEO_INPUT_OVERHEAD + int(excerpt_len / _CHARS_PER_TOKEN)
                 cost        = compute_cost(model, input_toks, output_toks)
-                mtime       = datetime.utcfromtimestamp(seo_path.stat().st_mtime).isoformat()
+                mtime       = datetime.fromtimestamp(seo_path.stat().st_mtime, timezone.utc).replace(tzinfo=None).isoformat()
                 keyword     = slug.replace("_", " ")
                 new_entries.append({
                     "id":            str(uuid.uuid4()),

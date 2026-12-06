@@ -515,9 +515,9 @@ async def _agent_auto_learn_loop() -> None:
                         })
 
             # Record last-run time and schedule next
-            now_iso = _dt.datetime.utcnow().isoformat()
+            now_iso = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None).isoformat()
             interval_h = int(cfg.get("interval_hours", 6))
-            next_iso = (_dt.datetime.utcnow() +
+            next_iso = (_dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) +
                         _dt.timedelta(hours=interval_h)).isoformat()
             cfg["last_learn_at"] = now_iso
             cfg["next_learn_at"] = next_iso

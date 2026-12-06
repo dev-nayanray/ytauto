@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import random
+import re
 from datetime import datetime, timedelta, timezone
 
 from meditation.scenes import SCENE_INFO, VARIANTS
@@ -298,6 +299,35 @@ CONCEPT_SCHEMA = {
 }
 
 
+# Promises a video can only keep when the matching setting is on: (setting, sentence pattern).
+_SETTING_CLAIMS = (
+    ("music_fade_out_minutes", re.compile(r"\b(music|pad|melody|piano|drone)\b[^.]{0,60}\bfades?\b|\bfades? (out|away)\b", re.I)),
+    ("sleep_dim_minutes", re.compile(r"\b(screen|picture|image|video)\b[^.]{0,40}\b(dims?|dimming|darkens?)\b|"
+                                     r"\b(dims?|darkens?)\b[^.]{0,20}\b(screen|picture)\b|near-dark", re.I)),
+    ("black_screen_after", re.compile(r"\bblack screen\b|\b(screen|picture)\b[^.]{0,30}\b(goes|turns|fades to) "
+                                      r"(black|dark)\b|\bdark screen\b", re.I)),
+)
+
+
+def strip_unsupported(text: str, s) -> str:
+    """Drop sentences that promise a fade-out, dimming or black screen the settings do not produce."""
+    off = [rx for name, rx in _SETTING_CLAIMS
+           if not (int(getattr(s, name, 0) or 0) > 0
+                   or (name == "sleep_dim_minutes" and int(getattr(s, "black_screen_after", 0) or 0) > 0))]
+    if not off or not text:
+        return text
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    kept = [p for p in parts if not any(rx.search(p) for rx in off)]
+    if len(parts) == 1 and not kept:                # one clause: cut it at the claim instead of losing it all
+        first = min(m.start() for rx in off for m in [rx.search(text)] if m)
+        head = text[:first]
+        joins = list(re.finditer(r",|;|\s[-–]\s|\b(with|and|while|as|so|then)\b", head, re.I))
+        if joins:
+            head = head[:joins[-1].start()]
+        return head.strip(" ,;:-–") or text
+    return " ".join(kept).strip()
+
+
 def research(s, recent: list[dict], slug: str, theme: str | None = None,
              minutes: float = 60, brief: dict | None = None) -> tuple[dict, str]:
     """Returns (concept, by) where by is 'claude' or 'local'. *brief*: the user's custom theme."""
@@ -307,6 +337,7 @@ def research(s, recent: list[dict], slug: str, theme: str | None = None,
     history = "\n".join(f"- [{r.get('theme')}] {r.get('title')}" for r in recent[-15:]) or "- (no videos yet)"
     trends = _youtube_trends()
     trend_txt = "\n".join(f"- {t}" for t in trends) if trends else "(not available)"
+    _, grounding = _audio_grounding(s, THEMES[theme] if theme else {})
     prompt = (
         f"Plan the next video for this channel. Length: {minutes:.0f} minutes.\n\n"
         f"{_identity()}"
@@ -322,11 +353,17 @@ def research(s, recent: list[dict], slug: str, theme: str | None = None,
         + "Pick one concrete angle with strong search demand that fits the channel: a specific place, season, "
           "weather or moment (e.g. 'snowfall over a Norwegian fjord village at night', 'monsoon rain on a Kerala "
           "houseboat'), never a generic 'relaxing nature'. working_title is a draft title idea; keywords are 6-12 "
-          "search phrases people really type (long-tail included)."
+          "search phrases people really type (long-tail included).\n\n"
+        + grounding
+        + "\nThe angle and working_title describe only what this production can really do: never promise that "
+          "the music fades out, the screen dims or turns black, or any sound or instrument not listed above."
     )
     data = _ask(s, CONCEPT_SCHEMA, prompt, slug, "research", web_search=bool(s.web_research), effort="high")
     if data and data.get("theme") in THEMES and (not theme or data["theme"] == theme):
         data["keywords"] = [k for k in data.get("keywords", []) if isinstance(k, str)][:15]
+        for key in ("angle", "working_title"):
+            if isinstance(data.get(key), str):
+                data[key] = strip_unsupported(data[key], s)
         return data, "claude"
     concept = local_concept(theme, recent, slug)
     if brief and brief.get("text"):

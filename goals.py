@@ -10,7 +10,7 @@ import logging
 
 from jsonio import atomic_write_text as _atomic_write_text
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +119,7 @@ def create_goal(
         "deadline":    deadline,
         "notes":       notes,
         "status":      STATUS_ACTIVE,
-        "created_at":  datetime.utcnow().isoformat(),
+        "created_at":  datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         "completed_at": None,
         # for cost_limit: goal is complete when current STAYS UNDER target
         "invert":      goal_type == "cost_limit",
@@ -173,7 +173,7 @@ def _period_end(g: dict) -> str:
     """Last day a goal is judged on: its deadline, or (for monthly/limit goals) month end."""
     if g.get("deadline"):
         return g["deadline"]
-    created = (g.get("created_at") or datetime.utcnow().isoformat())[:10]
+    created = (g.get("created_at") or datetime.now(timezone.utc).replace(tzinfo=None).isoformat())[:10]
     import calendar
     y, m = int(created[:4]), int(created[5:7])
     return f"{y:04d}-{m:02d}-{calendar.monthrange(y, m)[1]:02d}"
@@ -188,8 +188,8 @@ def check_all_goals(stats: dict, channel_id: str | None = None) -> list[dict]:
     import state_store
 
     newly_completed: list[dict] = []
-    today = datetime.utcnow().date().isoformat()
-    now_iso = datetime.utcnow().isoformat()
+    today = datetime.now(timezone.utc).replace(tzinfo=None).date().isoformat()
+    now_iso = datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
     def _apply(goals: list[dict]) -> list[dict]:
         newly_completed.clear()

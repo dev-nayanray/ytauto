@@ -284,7 +284,7 @@ def _score_youtube_opportunity(keyword: str) -> float:
         resp = yt.search().list(
             q=keyword, part="id,snippet", type="video",
             order="relevance", maxResults=5,
-            publishedAfter=(datetime.datetime.utcnow() -
+            publishedAfter=(datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) -
                             datetime.timedelta(days=180)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         ).execute()
         yt_quota.record(101)
@@ -326,7 +326,7 @@ def _fetch_youtube_search_ideas(seeds: list[str]) -> list[tuple[str, float]]:
     try:
         from googleapiclient.discovery import build
         yt        = build("youtube", "v3", developerKey=YOUTUBE_API_KEY)
-        cutoff    = (datetime.datetime.utcnow() - datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cutoff    = (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for seed in seeds[:8]:
             if yt_quota.is_exhausted():
                 break

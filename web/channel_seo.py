@@ -264,7 +264,7 @@ def _fetch_live(cid: str) -> dict:
         "subscribers": int(stats.get("subscriberCount", 0) or 0),
         "video_count": int(stats.get("videoCount", 0) or 0),
         "view_count": int(stats.get("viewCount", 0) or 0),
-        "top_videos": top, "fetched_at": _dt.utcnow().isoformat(),
+        "top_videos": top, "fetched_at": _dt.now(__import__("datetime").timezone.utc).replace(tzinfo=None).isoformat(),
     }
 
 
@@ -427,7 +427,7 @@ async def generate_channel_seo(request: Request) -> JSONResponse:
     previous = _channel_seo_load(cid)
     result = {
         **seo,
-        "generated_at": __import__("datetime").datetime.utcnow().isoformat(),
+        "generated_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).replace(tzinfo=None).isoformat(),
         "applied": False, "channel": cid, "channel_name": channel_name, "niche": prof.get("niche", ""),
         "current_description": current_description, "current_keywords": current_keywords,
         "history": previous.get("history", []),            # keep the undo history across generations
@@ -472,7 +472,7 @@ async def apply_channel_seo(request: Request) -> JSONResponse:
         ).execute())
         saved = _channel_seo_load(cid)
         saved["applied"] = True
-        saved["applied_at"] = __import__("datetime").datetime.utcnow().isoformat()
+        saved["applied_at"] = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).replace(tzinfo=None).isoformat()
         saved["applied_description"] = desc
         saved["applied_keywords"] = keywords
         saved.setdefault("history", []).append({"at": saved["applied_at"], "previous": previous})
