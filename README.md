@@ -139,6 +139,33 @@ Mac notes: if macOS refuses to open the file the first time, right-click it →
 once. On a Mac the packages go into a private `.venv` folder inside the
 project, created automatically.
 
+### Desktop app
+
+The start files open **ytauto Studio** in its own app window instead of the
+browser (add `--browser` for the old behaviour). The first start offers a
+shortcut: Desktop + Start menu on Windows, `~/Applications/ytauto.app` on Mac.
+
+- **Windows:** closing the window keeps ytauto running in the tray, so the daily
+  schedule keeps working. The tray menu shows the next scheduled video, a
+  *Start with Windows* switch and *Quit*.
+- **Mac:** closing asks whether to quit or keep it running in the Dock.
+
+```bash
+python desktop.py                    # open the app
+python desktop.py --install          # create the shortcut (Windows / Mac)
+python desktop.py --autostart on     # start with the computer, hidden in the tray
+python desktop.py --uninstall        # remove shortcuts and autostart
+```
+
+### Daily meditation schedule
+
+**Schedule** page: up to 6 runs a day, each with its own time, weekdays, length,
+theme (*Claude picks the trend*, *next in rotation*, or a fixed theme) and an
+optional custom theme. *Upload automatically* off = the videos are made and kept
+for review. Runs happen while the app is open; a run that comes due while
+another video is being made waits up to 12 hours, and missed runs are listed
+(and reported by the AI Ops watchdog).
+
 ---
 
 ## Install

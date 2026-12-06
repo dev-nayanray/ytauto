@@ -32,6 +32,7 @@ REQUIRED = (
     ("fastapi", "fastapi"), ("uvicorn", "uvicorn"), ("jinja2", "jinja2"), ("numpy", "numpy"),
     ("PIL", "Pillow"), ("requests", "requests"), ("anthropic", "anthropic"),
     ("googleapiclient", "google-api-python-client"), ("dotenv", "python-dotenv"), ("psutil", "psutil"),
+    ("webview", "pywebview"), ("pystray", "pystray"),                    # the desktop app window + tray
 )
 # Installed with PyTorch: heavy, so the user chooses the small (CPU) or the large (NVIDIA) download.
 PYTORCH = ("torch", "torchvision", "torchaudio")
@@ -191,7 +192,34 @@ def dashboard_running() -> bool:
         return False
 
 
+def start_desktop() -> int | None:
+    """Open the desktop app (its own window, tray on Windows). None = not possible, use the browser."""
+    if "--browser" in sys.argv[1:] or missing_packages((("webview", "pywebview"),)):
+        return None
+    marker = ROOT / "data" / "desktop_shortcut_offered"
+    if not marker.exists() and (IS_WIN or IS_MAC):
+        where = "on the Desktop and in the Start menu" if IS_WIN else "in your Applications folder"
+        if ask(f"  Create a ytauto Studio app shortcut {where}? [Y/n]: ", "y") in ("y", "yes", ""):
+            run([sys.executable, "desktop.py", "--install"])
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1", encoding="utf-8")
+    say()
+    say("Opening ytauto Studio in its own window." + (" Closing the window keeps it running in the tray "
+                                                     "(right-click the tray icon to quit)." if IS_WIN else ""))
+    exe = sys.executable
+    if IS_WIN:
+        w = Path(exe).with_name("pythonw.exe")
+        exe = str(w if w.exists() else exe)
+        subprocess.Popen([exe, "desktop.py"], cwd=str(ROOT), creationflags=0x00000008 | 0x00000200)  # detached
+        say("You can close this window now.")
+        return 0
+    return subprocess.call([exe, "desktop.py"], cwd=str(ROOT))
+
+
 def start_dashboard() -> int:
+    desktop = start_desktop()
+    if desktop is not None:
+        return desktop
     if dashboard_running():
         say("The dashboard is already running — opening it in your browser.")
         webbrowser.open(DASHBOARD)

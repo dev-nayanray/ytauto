@@ -40,3 +40,6 @@ sentence-transformers>=3.0.0
 
 # Meditation scene rendering: size parallel workers to free RAM
 psutil>=5.9
+# Desktop app (its own window + Windows tray): python desktop.py
+pywebview>=5.0
+pystray>=0.19
