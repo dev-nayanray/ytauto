@@ -29,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--minutes", type=float, default=None, help="video length (clamped to min/max settings)")
     p.add_argument("--theme", choices=sorted(THEMES), default=None)
     p.add_argument("--dry-run", action="store_true", help="render and check, but don't upload")
+    p.add_argument("--custom-theme", default="", help="your own theme, e.g. 'Kyoto temple garden in rain'")
+    p.add_argument("--mood", default="", help="night | day | dusk | warm_indoor | mystical")
+    p.add_argument("--purpose", default="", help="sleep | relaxation | meditation | focus")
+    p.add_argument("--clips", type=int, default=None, help="different real clips in this video (4-40)")
     a = p.parse_args(argv)
 
     s = med_settings.load()
@@ -43,7 +47,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     from meditation.pipeline import run
-    results = run(count=a.count, theme=a.theme, minutes=a.minutes, dry_run=a.dry_run)
+    from meditation.custom import clean_brief
+    try:
+        brief = clean_brief({"text": a.custom_theme, "mood": a.mood, "purpose": a.purpose, "clips": a.clips})
+    except ValueError as exc:
+        p.error(str(exc))
+    results = run(count=a.count, theme=a.theme, minutes=a.minutes, dry_run=a.dry_run, brief=brief)
     for r in results:
         print(f"{r.state:12} {r.slug}  {r.video_id or ''}  {'; '.join(r.reasons)}")
     return 0 if results and all(r.state in ("scheduled", "gate_passed") for r in results) else 1

@@ -139,36 +139,142 @@ def build_metadata(theme: dict, minutes: float, settings, slug: str, credits: li
                 logger.info("Meditation SEO: LLM text failed policy/length checks — keeping the template")
 
     written_by = "claude" if title != base["title"] else "template"
-    lines = [intro, ""]
-    chap = chapter_lines((plan or {}).get("chapters") or [])
-    if chap:
-        lines += ["Chapters:", *chap, ""]
-    if library_tracks:
-        lines.append("Music:")
-        lines += [f"• {re.sub(r'[_-]+', ' ', t.rsplit('.', 1)[0])}" for t in library_tracks]
-        lines.append("")
-    if sfx_stems:
-        lines.append("Natural Soundscapes: " + ", ".join(st.replace("_", " ") for st in sfx_stems))
-        lines.append("")
-    lines.append(f"Ambient soundscape composed for {settings.channel_name}.")
     try:
         import channels
         prof = channels.load_profile("meditation")
     except Exception:
         prof = {}
-    if prof.get("links"):
-        lines += [""] + [f"• {ln}" for ln in prof["links"][:6]]
     if prof.get("keywords"):
         tags += [k for k in prof["keywords"] if k.lower() not in {t.lower() for t in tags}][:8]
-    if credits:
-        kind = "Footage" if any(c.startswith("Video by") for c in credits) else "Photos"
-        lines += ["", f"{kind} credits:"]
-        lines += [f"• {c}" for c in credits[:40]]
-    lines += ["", "This video is for relaxation only and is not a medical treatment. "
-                  "Do not listen while driving or operating machinery.", "", " ".join(base["hashtags"])]
-    return {
-        "title": title, "description": "\n".join(lines), "tags": tags, "hashtags": base["hashtags"],
+
+    def describe(intro_text: str) -> str:
+        lines = [intro_text, ""]
+        chap = chapter_lines((plan or {}).get("chapters") or [])
+        if chap:
+            lines += ["Chapters:", *chap, ""]
+        if library_tracks:
+            lines.append("Music:")
+            lines += [f"• {re.sub(r'[_-]+', ' ', t.rsplit('.', 1)[0])}" for t in library_tracks]
+            lines.append("")
+        if sfx_stems:
+            lines.append("Natural Soundscapes: " + ", ".join(st.replace("_", " ") for st in sfx_stems))
+            lines.append("")
+        lines.append(f"Ambient soundscape composed for {settings.channel_name}.")
+        if prof.get("links"):
+            lines += [""] + [f"• {ln}" for ln in prof["links"][:6]]
+        if credits:
+            kind = "Footage" if any(c.startswith("Video by") for c in credits) else "Photos"
+            lines += ["", f"{kind} credits:"]
+            lines += [f"• {c}" for c in credits[:40]]
+        lines += ["", "This video is for relaxation only and is not a medical treatment. "
+                      "Do not listen while driving or operating machinery.", "", " ".join(base["hashtags"])]
+        return "\n".join(lines)
+
+    meta = {
+        "title": title, "description": describe(intro), "tags": tags, "hashtags": base["hashtags"],
         "theme": theme["label"], "minutes": minutes, "written_by": written_by,
         "playlist": theme.get("playlist") or "",
         "format_style": (plan or {}).get("format_style") or theme.get("format_style") or "deep_sleep_music",
     }
+    return optimize(meta, intro, describe, theme, minutes, settings, slug, concept, plan, base, use_llm)
+
+
+_BODY_MARKERS = ("\nChapters:", "\nMusic:", "\nNatural Soundscapes:", "\nAmbient soundscape composed")
+
+
+def rescore_video(out_dir, settings, use_llm: bool = True) -> dict:
+    """
+    Score an existing video's seo.json and bring it to 100 the same way a new video is (repair from its
+    real facts; Claude only when *use_llm*). Saves seo.json and returns {"before", "after", "title"}.
+    """
+    from pathlib import Path
+
+    from jsonio import atomic_write_json, read_json
+    from meditation import footage as med_footage
+    from meditation.themes import THEMES
+    out_dir = Path(out_dir)
+    meta = read_json(out_dir / "seo.json", default=None)
+    if not meta or not meta.get("title"):
+        raise ValueError("this video has no SEO metadata yet")
+    saved = read_json(out_dir / "plan.json", default={}) or {}
+    man = read_json(out_dir / "manifest.json", default={}) or {}
+    concept = saved.get("concept") or {}
+    plan = dict(saved.get("plan") or {})
+    if not plan.get("footage_seen"):
+        plan["footage_seen"] = med_footage.chosen_descriptions(out_dir / "work")
+    theme = THEMES.get(man.get("theme") or concept.get("theme") or "") or THEMES["deep_sleep"]
+    minutes = float(man.get("minutes") or meta.get("minutes") or saved.get("minutes") or 60)
+    desc = str(meta.get("description") or "")
+    cut = min((i for i in (desc.find(m) for m in _BODY_MARKERS) if i > 0), default=len(desc))
+    intro, rest = desc[:cut].strip(), desc[cut:].strip()
+
+    def describe(intro_text: str) -> str:
+        return intro_text.strip() + ("\n\n" + rest if rest else "")
+
+    from meditation import seo_score
+    base = template_metadata(theme, minutes, settings, random.Random(out_dir.name))
+    before = seo_score.score_metadata(meta, seo_context(theme, minutes, settings, concept, plan, base))["score"]
+    new = optimize(dict(meta), intro, describe, theme, minutes, settings, out_dir.name, concept, plan, base, use_llm)
+    atomic_write_json(out_dir / "seo.json", new)
+    return {"before": before, "after": new["seo_score"], "title": new["title"]}
+
+
+def seo_context(theme: dict, minutes: float, settings, concept: dict | None, plan: dict | None,
+                base: dict) -> dict:
+    """The facts the SEO score and its repair work from (all of them true for this video)."""
+    from meditation.director import on_screen, recent_creative
+    textures = list((theme.get("textures") or {}).keys())
+    sound = ", ".join(t.replace("_", " ") for t in textures) or "a calm ambient soundscape"
+    wave = brainwave_label(theme.get("beat_hz")) if getattr(settings, "binaural", False) else ""
+    return {
+        "keywords": [k for k in (concept or {}).get("keywords") or [] if isinstance(k, str)],
+        "theme_label": theme["label"], "length_text": length_label(minutes),
+        "recent_titles": recent_creative(getattr(settings, "out_root", None))["titles"][-30:],
+        "on_screen": on_screen(plan),
+        "sound_line": f"{sound}{' with a gentle ' + wave.lower() + ' binaural layer (use headphones)' if wave else ''}; "
+                      "steady from start to finish, with no voices and no sudden sounds.",
+        "uses": {"sleep": ["falling asleep", "deep rest", "quiet nights"],
+                 "focus": ["studying", "reading", "deep work"],
+                 "meditation": ["meditation", "breathing practice", "stillness"]}.get(
+                     theme.get("purpose", ""), ["relaxing", "unwinding", "stress relief"]),
+        "playlist": theme.get("playlist") or theme["label"],
+        "hashtags": base.get("hashtags") or [],
+        "extra_tags": base.get("tags") or [],
+    }
+
+
+def optimize(meta: dict, intro: str, describe, theme: dict, minutes: float, settings, slug: str,
+             concept: dict | None, plan: dict | None, base: dict, use_llm: bool) -> dict:
+    """
+    Score the metadata (meditation.seo_score) and bring it to 100: fix what can be fixed from known
+    facts, and when rules still fail ask Claude to rewrite the title / intro / tags (twice at most).
+    The best-scoring version is kept; its score and checks are saved with it.
+    """
+    import content_policy
+    from meditation import seo_score
+    ctx = seo_context(theme, minutes, settings, concept, plan, base)
+    best = seo_score.complete_metadata(meta, ctx)
+    result = seo_score.score_metadata(best, ctx)
+    for _ in range(2 if use_llm else 0):
+        if result["score"] >= 100:
+            break
+        from meditation.director import repair_seo
+        failed = [c for c in result["checks"] if not c["ok"]]
+        facts = {k: ctx[k] for k in ("keywords", "theme_label", "length_text", "on_screen", "sound_line", "uses")}
+        facts["place"] = (plan or {}).get("place") or ""
+        new = repair_seo(dict(best, intro=intro), failed, facts, settings, slug)
+        if not new:
+            break
+        cand_intro = (new.get("description") or intro).strip()
+        cand = dict(best, title=new["title"].strip(), description=describe(cand_intro),
+                    tags=list(dict.fromkeys([*new.get("tags", []), *best["tags"]])))
+        if not content_policy.check_text(f"{cand['title']}\n{cand['description']}").ok:
+            continue
+        cand = seo_score.complete_metadata(cand, ctx)
+        r = seo_score.score_metadata(cand, ctx)
+        if r["score"] > result["score"]:
+            best, result, intro = cand, r, cand_intro
+            best["written_by"] = "claude"
+    best["seo_score"] = result["score"]
+    best["seo_checks"] = result["checks"]
+    return best

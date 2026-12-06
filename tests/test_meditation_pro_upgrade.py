@@ -243,7 +243,7 @@ def test_10h_duration_allowed_and_bitrate_caps_defined():
     s = ms.MeditationSettings(max_minutes=600, target_minutes=480, resolution="2160p")
     s.apply_resolution()
     assert s.validate() == []
-    assert s.effective_maxrate_mbps == 12.0
+    assert s.effective_maxrate_mbps == 20.0
     s.max_bitrate_mbps = 8.5
     assert s.effective_maxrate_mbps == 8.5
 

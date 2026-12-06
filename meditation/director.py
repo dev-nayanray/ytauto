@@ -136,6 +136,13 @@ def claude_status(s=None) -> tuple[bool, str]:
     if not ANTHROPIC_API_KEY:
         return False, "ANTHROPIC_API_KEY is not set — add it in ⚙ Settings"
     try:
+        import ai_guard
+        allowed, why = ai_guard.check("meditation_director")
+        if not allowed:
+            return False, f"switched off: {why}"
+    except Exception:
+        pass
+    try:
         from cost_tracker import is_anthropic_known_exhausted
         if is_anthropic_known_exhausted():
             return False, "Anthropic credit is exhausted"
@@ -214,6 +221,10 @@ def _log_usage(stage: str, resp, slug: str) -> None:
     try:
         from cost_tracker import log_usage
         log_usage(f"meditation_{stage}", resp.model, resp.usage.input_tokens, resp.usage.output_tokens, slug=slug)
+        searches = int(getattr(getattr(resp.usage, "server_tool_use", None), "web_search_requests", 0) or 0)
+        if searches:                                    # web search is billed per search ($10 / 1000)
+            from cost_tracker import log_fixed_cost
+            log_fixed_cost(f"meditation_{stage}_web_search", resp.model, searches * 0.01, slug=slug)
     except Exception:
         pass
 
@@ -224,6 +235,31 @@ def _record_failure(exc) -> None:
         record_anthropic_failure(exc)
     except Exception:
         pass
+
+
+def trend_thumbnails(query: str, limit: int = 4) -> list[bytes]:
+    """Thumbnails of the most-viewed long videos for *query* in the last 30 days (needs YOUTUBE_API_KEY)."""
+    key = os.environ.get("YOUTUBE_API_KEY", "")
+    if not key or not query:
+        return []
+    import requests
+    after = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        r = requests.get("https://www.googleapis.com/youtube/v3/search", timeout=20, params={
+            "part": "snippet", "q": query, "type": "video", "order": "viewCount", "publishedAfter": after,
+            "maxResults": limit, "videoDuration": "long", "key": key})
+        r.raise_for_status()
+        urls = [((it.get("snippet") or {}).get("thumbnails") or {}).get("high", {}).get("url")
+                for it in r.json().get("items", [])]
+        out = []
+        for u in [u for u in urls if u][:limit]:
+            img = requests.get(u, timeout=15)
+            if img.ok and img.content:
+                out.append(img.content)
+        return out
+    except Exception as exc:
+        logger.info(f"Trend thumbnails skipped: {exc}")
+        return []
 
 
 def _youtube_trends(limit: int = 12) -> list[str]:
@@ -263,8 +299,8 @@ CONCEPT_SCHEMA = {
 
 
 def research(s, recent: list[dict], slug: str, theme: str | None = None,
-             minutes: float = 60) -> tuple[dict, str]:
-    """Returns (concept, by) where by is 'claude' or 'local'."""
+             minutes: float = 60, brief: dict | None = None) -> tuple[dict, str]:
+    """Returns (concept, by) where by is 'claude' or 'local'. *brief*: the user's custom theme."""
     if theme and theme not in THEMES:
         raise ValueError(f"unknown theme {theme!r}")
     catalog = "\n".join(f"- {k}: {v['label']} ({v['purpose']})" for k, v in THEMES.items())
@@ -276,19 +312,34 @@ def research(s, recent: list[dict], slug: str, theme: str | None = None,
         f"{_identity()}"
         f"Themes you can choose from:\n{catalog}\n\n"
         f"{'The theme is fixed: ' + theme + '. Choose the angle within it.' if theme else 'Choose the theme.'}\n\n"
+        f"{_brief_note(brief)}"
         f"Recent videos on the channel (do not repeat an angle; vary themes):\n{history}\n\n"
         f"Most-viewed long meditation videos on YouTube in the last 30 days:\n{trend_txt}\n\n"
         f"{NICHE_INSIGHTS}\n\n"
         + ("Use web search (a few queries) to check what calm/sleep/meditation content people are looking "
            "for right now, seasonal moments, and title wording that works. " if s.web_research else "")
-        + "Pick one concrete angle with strong search demand that fits the channel. working_title is a draft "
-          "title idea; keywords are 6-12 search phrases."
+        + f"{variety_brief(getattr(s, 'out_root', None))}\n\n"
+        + "Pick one concrete angle with strong search demand that fits the channel: a specific place, season, "
+          "weather or moment (e.g. 'snowfall over a Norwegian fjord village at night', 'monsoon rain on a Kerala "
+          "houseboat'), never a generic 'relaxing nature'. working_title is a draft title idea; keywords are 6-12 "
+          "search phrases people really type (long-tail included)."
     )
-    data = _ask(s, CONCEPT_SCHEMA, prompt, slug, "research", web_search=bool(s.web_research))
+    data = _ask(s, CONCEPT_SCHEMA, prompt, slug, "research", web_search=bool(s.web_research), effort="high")
     if data and data.get("theme") in THEMES and (not theme or data["theme"] == theme):
         data["keywords"] = [k for k in data.get("keywords", []) if isinstance(k, str)][:15]
         return data, "claude"
-    return local_concept(theme, recent, slug), "local"
+    concept = local_concept(theme, recent, slug)
+    if brief and brief.get("text"):
+        concept.update(angle=brief["text"], working_title=brief["text"].title(),
+                       keywords=[brief["text"].lower(), *concept["keywords"]][:12])
+    return concept, "local"
+
+
+def _brief_note(brief: dict | None) -> str:
+    if not brief or not brief.get("text"):
+        return ""
+    from meditation.custom import research_note
+    return research_note(brief) + "\n\n"
 
 
 def local_concept(theme: str | None, recent: list[dict], slug: str) -> dict:
@@ -299,21 +350,78 @@ def local_concept(theme: str | None, recent: list[dict], slug: str) -> dict:
             "keywords": th["image_queries"], "trend_notes": "local planner (Claude not used)"}
 
 
+# ── variety memory ──────────────────────────────────────────────────────────────
+
+def recent_creative(out_root, limit: int = 30) -> dict[str, list[str]]:
+    """What the channel's last *limit* videos already used: titles, places, thumbnail words,
+    chapter names, shots and angles (read from their plan.json / seo.json)."""
+    from pathlib import Path
+    out: dict[str, list[str]] = {"titles": [], "places": [], "thumbnail_text": [], "chapters": [],
+                                 "shots": [], "angles": []}
+    try:
+        root = Path(out_root) if out_root else None
+        if not root or not root.exists():
+            return out
+        dirs = sorted((d for d in root.iterdir() if d.is_dir() and d.name.startswith("med_")),
+                      key=lambda d: d.stat().st_mtime)[-limit:]
+    except OSError:
+        return out
+    from jsonio import read_json
+    for d in dirs:
+        saved = read_json(d / "plan.json", default={}) or {}
+        plan = saved.get("plan") or {}
+        concept = saved.get("concept") or {}
+        seo = read_json(d / "seo.json", default={}) or {}
+        if seo.get("title"):
+            out["titles"].append(str(seo["title"]))
+        if plan.get("place"):
+            out["places"].append(str(plan["place"]))
+        if plan.get("thumbnail_text"):
+            out["thumbnail_text"].append(str(plan["thumbnail_text"]))
+        out["chapters"] += [str(c.get("title")) for c in plan.get("chapters") or [] if isinstance(c, dict)]
+        out["shots"] += [str(sc.get("shot") or sc.get("footage_query") or "") for sc in plan.get("scenes") or []
+                         if isinstance(sc, dict) and (sc.get("shot") or sc.get("footage_query"))]
+        if concept.get("angle"):
+            out["angles"].append(str(concept["angle"]))
+    for k, v in out.items():
+        out[k] = list(dict.fromkeys(x for x in v if x))
+    return out
+
+
+def variety_brief(out_root, limit: int = 30) -> str:
+    """Prompt text: everything recent videos used, which this video must not repeat."""
+    used = recent_creative(out_root, limit)
+    if not any(used.values()):
+        return "This is one of the channel's first videos: set a high bar for the look and the wording."
+    parts = ["ALREADY USED by the channel's recent videos - this video must feel clearly new, so do NOT repeat "
+             "or lightly reword any of these:"]
+    names = {"angles": "Angles", "places": "Places", "titles": "Titles", "thumbnail_text": "Thumbnail words",
+             "chapters": "Chapter names", "shots": "Shots / footage subjects"}
+    for k, label in names.items():
+        if used[k]:
+            parts.append(f"- {label}: " + "; ".join(used[k][-40:]))
+    return "\n".join(parts)
+
+
 # ── stage 2: script ─────────────────────────────────────────────────────────────
 
 def _script_schema() -> dict:
     return {
         "type": "object",
         "properties": {
+            "place": {"type": "string", "description": "the one place / setting the whole video lives in"},
+            "title_idea": {"type": "string"},
             "scenes": {"type": "array", "items": {
                 "type": "object",
                 "properties": {
                     "scene": {"type": "string", "enum": sorted(SCENE_INFO)},
                     "variant": {"type": "string"},
                     "minutes_on_screen": {"type": "number"},
+                    "shot": {"type": "string", "description": "what the real footage shows: subject, place, "
+                                                              "light, camera movement"},
                     "footage_query": {"type": "string"},
                 },
-                "required": ["scene", "variant", "minutes_on_screen", "footage_query"],
+                "required": ["scene", "variant", "minutes_on_screen", "shot", "footage_query"],
                 "additionalProperties": False,
             }},
             "music": {
@@ -335,9 +443,52 @@ def _script_schema() -> dict:
             }},
             "creative_notes": {"type": "string"},
         },
-        "required": ["scenes", "music", "thumbnail_text", "thumbnail_sub", "chapters", "creative_notes"],
+        "required": ["place", "title_idea", "scenes", "music", "thumbnail_text", "thumbnail_sub", "chapters",
+                     "creative_notes"],
         "additionalProperties": False,
     }
+
+
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "score": {"type": "integer", "description": "0-100 against the checklist"},
+        "problems": {"type": "array", "items": {"type": "string"}},
+        "fix_brief": {"type": "string", "description": "exact instructions for the rewrite"},
+    },
+    "required": ["score", "problems", "fix_brief"],
+    "additionalProperties": False,
+}
+
+SCRIPT_CHECKLIST = (
+    "Quality checklist (100 points):\n"
+    "- 20 one cohesive, specific place/setting that matches the concept and mood (no random mix of locations)\n"
+    "- 20 every shot is a DIFFERENT real subject, concretely described (subject, place, light, camera move), "
+    "and its footage_query is a precise 2-5 word stock search for exactly that shot\n"
+    "- 15 the order makes a calm visual journey (e.g. wide establishing shot -> details -> stillness), "
+    "no jarring jumps in light or colour\n"
+    "- 15 nothing repeats or lightly rewords what the channel already used (see the ALREADY USED list)\n"
+    "- 10 chapter names are specific to this video's places/moments, not generic ('Settle in', 'Deep rest')\n"
+    "- 10 thumbnail_text: 1-3 strong words a viewer would click, truthful; thumbnail_sub a clear benefit\n"
+    "- 10 the music recipe suits the purpose (delta for sleep, alpha/theta for calm, beta for focus) and "
+    "only names sounds that really exist\n"
+)
+
+MIN_SCRIPT_SCORE = 85
+
+
+def shot_count(fmt: str, s) -> int:
+    """How many different shots the script plans: one per real clip (Settings: footage clips per video,
+    4-40). ambient_room is one calm hero setting (2 angles at most), Quran videos use 3-5 quiet skies."""
+    if fmt == "ambient_room":
+        return 2
+    if fmt == "quran_recitation":
+        return 5
+    try:
+        n = int(getattr(s, "scenic_clips_count", 20) or 20)
+    except (TypeError, ValueError):
+        n = 20
+    return max(4, min(40, n))
 
 
 def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str]:
@@ -358,6 +509,7 @@ def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str
         "Every scene of this video must show a DIFFERENT real subject (e.g. not two rain-on-glass shots).\n"
         f"Animated scenes that suit this theme (use these for the 'scene' field): "
         f"{', '.join(THEME_SCENES.get(concept['theme'], list(SCENE_INFO)))}.\n")
+    n_shots = shot_count(fmt, s)
     if fmt == "ambient_room":
         scene_rule = (
             "- ARCHETYPE: ambient_room (Ambient Renders / Nomadic Ambience style). "
@@ -365,10 +517,9 @@ def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str
             "and immersive without jarring scene cuts; minutes_on_screen 3-4."
         )
     elif fmt == "scenic_film":
-        n_clips = max(6, min(16, int(getattr(s, "scenic_clips_count", 20))))
         scene_rule = (
             f"- ARCHETYPE: scenic_film (Scenic Relaxation / 4K Relaxation Film style). "
-            f"Choose {n_clips} distinct 4K nature/aerial footage queries belonging to ONE cohesive region or biome "
+            f"Choose {n_shots} distinct 4K nature/aerial shots belonging to ONE cohesive region or biome "
             "(e.g. Swiss Alps, Norway Fjords, Dolomites, Iceland Waterfalls, Pacific Coast); minutes_on_screen 1.5-2.5."
         )
     elif fmt == "quran_recitation":
@@ -380,38 +531,89 @@ def write_script(concept: dict, minutes: float, s, slug: str) -> tuple[dict, str
     else:
         scene_rule = (
             f"- ARCHETYPE: deep_sleep_music (Soothing Relaxation / Meditative Mind / SleepTube style). "
-            f"Choose {s.scenes_per_video} scenes (2-5) that match the concept and mood, each with one of its variants; "
-            "minutes_on_screen 2-4 per scene before it cross-fades to the next."
+            f"Choose {n_shots} distinct shots of the same place/mood (each a DIFFERENT real subject or angle), "
+            "each with one of its scene's variants; minutes_on_screen 1.5-4 per shot before it cross-fades to the next."
         )
     prompt = (
-        f"Write the production script for this video.\n\nConcept: {json.dumps(concept, ensure_ascii=False)}\n"
+        "Write the production script for this video as a professional film director would: one specific "
+        "place, a deliberate shot list and a calm visual journey that holds viewers for the full length.\n\n"
+        f"Concept: {json.dumps(concept, ensure_ascii=False)}\n"
         f"Length: {minutes:.0f} minutes. Theme sound defaults: root {th['base_hz']} Hz, chord {th['chord']} "
         f"semitones, binaural beat {th.get('beat_hz')} Hz, textures {th.get('textures')}, bowls/min {th.get('bowls')}.\n\n"
         f"{grounding}\n\n"
-        f"Animated scenes you can use (each is a seamless loop; the sequence repeats for the whole video):\n"
-        f"{scenes_txt}\n{footage_txt}\n"
+        f"{variety_brief(getattr(s, 'out_root', None))}\n\n"
+        f"Animated scenes (only a BACKUP used when no real footage is found; pick the closest one for the "
+        f"'scene' field - it never names the video):\n{scenes_txt}\n{footage_txt}\n"
         f"Rules:\n{scene_rule}\n"
+        "- place: the one specific place / setting of the whole video (e.g. 'Lofoten fishing village in winter', "
+        "'Kyoto temple garden in rain'), chosen to fit the concept and NOT used recently.\n"
+        "- title_idea: a fresh, specific draft title built from the place and the real sound.\n"
+        "- shot: for each scene, one sentence describing the REAL filmed shot - subject, place, light/time of day "
+        "and camera movement (e.g. 'slow aerial over snow-covered cabins with warm windows at blue hour'). "
+        "Order the shots as a journey: wide establishing views first, then closer calm details, then stillness.\n"
+        "- footage_query: a 2-5 word search for REAL filmed stock video (Pexels/Pixabay) matching exactly that "
+        "shot and the mood. Landscape, no people, no cars/traffic, no buildings with signs, no text.\n"
         "- music: base_hz 60-300, chord = 2-5 semitone offsets from the root (-12..24), beat_hz 0.5-16 "
         "(delta 1-4 sleep, theta 4-8 meditation, alpha 8-12 relaxation, 12-15 focus), textures 0-0.8 "
         "(0 = off), bowls_per_minute 0-4.\n"
-        "- footage_query: for each scene, a 2-5 word search for REAL filmed stock video (Pexels/Pixabay) that matches "
-        "the scene, lighting/mood, and concept. Landscape, no people, no buildings with signs/banners, no traffic, no text.\n"
-        "- thumbnail_text: 1-3 big words in the style of top channels (max 20 characters), strictly truthful to verified audio "
-        "(e.g. 'HEAVY RAIN NIGHT', 'DEEP SLEEP', 'NORWAY 4K'); thumbnail_sub: max 40 characters, short truthful benefit line.\n"
-        f"- chapters: 3-6 chapters across the {minutes:.0f} minutes, first at minute 0, describing the "
-        "listening journey (e.g. 'Settle in', 'Deep rest').\n- creative_notes: one or two sentences on the idea."
+        "- thumbnail_text: 1-3 big words in the style of top channels (max 20 characters), strictly truthful "
+        "(e.g. 'HEAVY RAIN NIGHT', 'NORWAY 4K', 'SNOWY CABIN'); thumbnail_sub: max 40 characters, short truthful "
+        "benefit line.\n"
+        f"- chapters: 3-6 chapters across the {minutes:.0f} minutes, first at minute 0, each named after the "
+        "place or moment on screen then (e.g. 'Blue hour over the fjord'), never generic.\n"
+        "- creative_notes: one or two sentences on the idea.\n\n"
+        f"{SCRIPT_CHECKLIST}"
     )
-    data = _ask(s, _script_schema(), prompt, slug, "script")
-    if data:
-        plan = clean_script(data, concept, minutes, s)
-        if plan:
-            plan["format_style"] = fmt
-            plan["verified_assets"] = assets
-            return plan, "claude"
+    data = _ask(s, _script_schema(), prompt, slug, "script", effort="high")
+    plan = clean_script(data, concept, minutes, s) if data else None
+    if plan:
+        plan = review_script(plan, data, prompt, concept, minutes, s, slug)
+        plan["format_style"] = fmt
+        plan["verified_assets"] = assets
+        return plan, "claude"
     plan = local_script(concept, minutes, s, slug)
     plan["format_style"] = fmt
     plan["verified_assets"] = assets
     return plan, "local"
+
+
+def review_script(plan: dict, raw: dict, prompt: str, concept: dict, minutes: float, s, slug: str) -> dict:
+    """
+    A second Claude pass grades the script against SCRIPT_CHECKLIST. Below MIN_SCRIPT_SCORE the script is
+    rewritten once with the reviewer's notes, and the rewrite is graded too; the better-graded one is kept.
+    The grade is saved on the plan ("review").
+    """
+    def grade(p_raw: dict) -> dict | None:
+        r = _ask(s, REVIEW_SCHEMA, (
+            "Grade this meditation video production script strictly against the checklist. Be a demanding "
+            f"editor.\n\nBrief the writer had:\n{prompt}\n\nScript:\n{json.dumps(p_raw, ensure_ascii=False)}"),
+            slug, "script_review", effort="medium")
+        if not r:
+            return None
+        r["score"] = max(0, min(100, int(r.get("score") or 0)))
+        r["problems"] = [str(x)[:200] for x in r.get("problems") or []][:8]
+        return r
+
+    first = grade(raw)
+    if not first:
+        return plan
+    plan["review"] = {"score": first["score"], "problems": first["problems"], "rewrites": 0}
+    if first["score"] >= MIN_SCRIPT_SCORE:
+        return plan
+    data = _ask(s, _script_schema(), (
+        f"{prompt}\n\nAn editor graded your first draft {first['score']}/100.\nProblems: "
+        f"{'; '.join(first['problems'])}\nFix it: {first.get('fix_brief', '')}\n\nFirst draft:\n"
+        f"{json.dumps(raw, ensure_ascii=False)}\n\nWrite the improved script."), slug, "script", effort="high")
+    better = clean_script(data, concept, minutes, s) if data else None
+    if not better:
+        return plan
+    second = grade(data)
+    score = second["score"] if second else first["score"]
+    if score < first["score"]:
+        return plan
+    better["review"] = {"score": score, "problems": (second or first)["problems"], "rewrites": 1,
+                        "first_score": first["score"]}
+    return better
 
 
 def _clamp(v, lo, hi, default):
@@ -425,7 +627,7 @@ def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
     """Validate and clamp Claude's script. Returns None if nothing usable is left."""
     th = THEMES[concept["theme"]]
     fmt = resolve_format_style(concept["theme"], s)
-    max_scenes = max(5, int(getattr(s, "scenic_clips_count", 20))) if fmt == "scenic_film" else 5
+    max_scenes = max(5, shot_count(fmt, s))
     min_scenes = 1 if fmt == "ambient_room" else 2
     scenes = []
     suited = THEME_SCENES.get(concept["theme"]) or list(SCENE_INFO)
@@ -438,6 +640,7 @@ def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
         variant = it.get("variant") if it.get("variant") in VARIANTS[name] else next(iter(VARIANTS[name]))
         scenes.append({"scene": name, "variant": variant,
                        "seconds": round(_clamp(it.get("minutes_on_screen"), 1.5, 4, 2.5) * 60),
+                       "shot": " ".join(str(it.get("shot") or "").split())[:160],
                        "footage_query": " ".join(str(it.get("footage_query") or "").split()[:6])[:60]})
     if len(scenes) < min_scenes:
         return None
@@ -453,6 +656,8 @@ def clean_script(data: dict, concept: dict, minutes: float, s) -> dict | None:
              "textures": {k: v for k, v in textures.items() if v > 0},
              "bowls": round(_clamp(m.get("bowls_per_minute"), 0, 4, th.get("bowls") or 0), 2)}
     return {"scenes": scenes, "music": music,
+            "place": " ".join(str(data.get("place") or "").split())[:80],
+            "title_idea": " ".join(str(data.get("title_idea") or "").split())[:100],
             "thumbnail_text": (str(data.get("thumbnail_text") or th["label"]).strip()[:20] or th["label"]),
             "thumbnail_sub": str(data.get("thumbnail_sub") or "").strip()[:40],
             "chapters": clean_chapters(data.get("chapters") or [], minutes),
@@ -479,6 +684,19 @@ def clean_chapters(chapters: list, minutes: float) -> list[dict]:
     return out if len(out) >= 3 else []
 
 
+# Chapter names for the local planner (Claude unavailable): drawn at random per video so they vary.
+_LOCAL_CHAPTERS = {
+    "sleep": ["Lights down", "Slow breathing", "Drifting off", "Into deep sleep", "Quiet night", "Still waters",
+              "The long rest", "Soft darkness", "Night deepens", "Until morning"],
+    "focus": ["Clear mind", "First deep work", "In the flow", "Steady pace", "Second wind", "Calm focus",
+              "Long stretch", "Final push"],
+    "meditation": ["Arrive", "Breath awareness", "Open stillness", "Inner quiet", "Spacious mind", "Return",
+                   "Grounding", "Resting awareness"],
+    "relaxation": ["Unwind", "Shoulders drop", "Slow down", "Easy breathing", "Warm calm", "Gentle drift",
+                   "Soft stillness", "Peaceful hour"],
+}
+
+
 def local_script(concept: dict, minutes: float, s, slug: str) -> dict:
     rng = random.Random(slug)
     key = concept["theme"]
@@ -491,9 +709,9 @@ def local_script(concept: dict, minutes: float, s, slug: str) -> dict:
     if fmt == "ambient_room":
         n = 1
     elif fmt == "scenic_film":
-        n = max(4, min(int(getattr(s, "scenic_clips_count", 20)), max(len(footage_pool), 6)))
+        n = max(4, min(shot_count(fmt, s), max(len(footage_pool), 6)))
     else:
-        n = max(2, min(len(pool), int(getattr(s, "scenes_per_video", 4))))
+        n = max(2, min(shot_count(fmt, s), max(len(footage_pool), len(pool))))
     scenes = []
     for i in range(n):
         sc = pool[i % len(pool)]
@@ -501,13 +719,12 @@ def local_script(concept: dict, minutes: float, s, slug: str) -> dict:
         scenes.append({"scene": sc, "variant": rng.choice(list(VARIANTS[sc])),
                        "seconds": rng.choice([120, 150, 180]), "footage_query": fq})
     q = max(1, int(minutes // 4))
-    return {"scenes": scenes,
+    names = rng.sample(_LOCAL_CHAPTERS.get(th.get("purpose", ""), _LOCAL_CHAPTERS["relaxation"]), 4)
+    return {"scenes": scenes, "place": "", "title_idea": "",
             "music": {"base_hz": th["base_hz"], "chord": list(th["chord"]), "beat_hz": th.get("beat_hz") or 6,
                       "textures": dict(th.get("textures") or {}), "bowls": th.get("bowls") or 0},
             "thumbnail_text": th["label"][:20], "thumbnail_sub": "",
-            "chapters": clean_chapters([{"minute": 0, "title": "Settle in"}, {"minute": q, "title": "Let go"},
-                                        {"minute": 2 * q, "title": "Deep rest"},
-                                        {"minute": 3 * q, "title": "Stillness"}], minutes),
+            "chapters": clean_chapters([{"minute": i * q, "title": n} for i, n in enumerate(names)], minutes),
             "creative_notes": "local planner (Claude not used)"}
 
 
@@ -541,6 +758,18 @@ _ARCHETYPE_TITLE_GUIDE = {
 }
 
 
+def on_screen(plan: dict | None) -> list[str]:
+    """Truthful list of what the finished video shows."""
+    plan = plan or {}
+    seen = [str(x) for x in plan.get("footage_seen") or [] if x]
+    if seen:
+        return seen[:24]
+    shots = [str(sc.get("shot") or sc.get("footage_query") or "") for sc in plan.get("scenes") or []]
+    if any(shots) and plan.get("visual") != "animated":
+        return [x for x in shots if x][:24]
+    return [str(sc.get("scene", "")).replace("_", " ") for sc in plan.get("scenes") or []]
+
+
 def write_seo(base: dict, theme: dict, minutes: float, slug: str, s=None, concept: dict | None = None,
               plan: dict | None = None, length_text: str = "") -> dict | None:
     if s is None:
@@ -552,7 +781,10 @@ def write_seo(base: dict, theme: dict, minutes: float, slug: str, s=None, concep
         "theme": theme["label"], "purpose": theme["purpose"], "length": length_text,
         "format_style": fmt,
         "angle": (concept or {}).get("angle"), "keywords": (concept or {}).get("keywords"),
-        "scenes": [x["scene"].replace("_", " ") for x in (plan or {}).get("scenes", [])],
+        "place": (plan or {}).get("place") or "",
+        # What is really on screen: the chosen clips' own descriptions, else the script's shot list. The
+        # animated backup scene names ("moonlit lake") are used only when the video really is animated.
+        "on_screen": on_screen(plan),
         "sound": {"binaural_beat_hz": theme.get("beat_hz"), "textures": list((theme.get("textures") or {})),
                   "singing_bowls": bool(theme.get("bowls")),
                   "real_music_categories": assets.get("music_categories") or [],
@@ -564,14 +796,44 @@ def write_seo(base: dict, theme: dict, minutes: float, slug: str, s=None, concep
         f"Write the YouTube metadata for this finished video. Facts: {json.dumps(facts, ensure_ascii=False)}\n\n"
         f"{grounding}\n\n"
         f"Title pattern for this format: {_ARCHETYPE_TITLE_GUIDE.get(fmt, '')}\n"
+        "The title, description and tags may only name places, subjects and weather that appear in 'on_screen' "
+        "or 'place' (never a lake, aurora, rain or forest that is not really shown).\n"
         f"Rules: title under 90 characters and it must contain '{length_text}'; lead with the main search "
         "phrase; no emojis in the title; NEVER mention instruments or effects not in VERIFIED PRODUCTION CAPABILITIES. "
-        "description: 3-5 calm sentences for the top of the description "
-        "(what it is, what it helps with in non-medical words, how to use it), naturally using the keywords. "
-        "tags: 10-15 search phrases."
+        "The pattern is a guide, not a template: word this title freshly and specifically (place, weather, "
+        "sound), different from every recent title below.\n"
+        "description: 3 short paragraphs (180-260 words in all) for the top of the description: (1) the main "
+        "search phrase in the first sentence and what the viewer sees and hears, (2) what it is good for in "
+        "non-medical words (sleep, study, unwinding) and how to use it, (3) a warm line inviting them to "
+        "subscribe/save it. Use the keywords naturally, no keyword lists. "
+        "tags: 20-30 search phrases people really type, from broad ('sleep music') to long-tail "
+        "('snowfall sounds for sleeping 3 hours'), the main search phrase first.\n"
+        f"Recent titles on the channel (do not echo them): {'; '.join(recent_creative(getattr(s, 'out_root', None))['titles'][-20:]) or '(none)'}"
     )
-    data = _ask(s, SEO_SCHEMA, prompt, slug, "seo", effort="low")
+    data = _ask(s, SEO_SCHEMA, prompt, slug, "seo", effort="medium")
     if not data or not data.get("title"):
         return None
-    data["tags"] = [t for t in data.get("tags", []) if isinstance(t, str)][:20]
+    data["tags"] = [t for t in data.get("tags", []) if isinstance(t, str)][:40]
+    return data
+
+
+def repair_seo(meta: dict, failed: list[dict], facts: dict, s, slug: str) -> dict | None:
+    """Claude rewrites the title / description intro / tags so the failed SEO checks pass, using only
+    the video's real facts. None when Claude is not available."""
+    prompt = (
+        f"{_identity()}"
+        "This YouTube video's metadata misses some SEO rules. Rewrite it so every rule passes, keeping it "
+        "truthful to the facts (never name a place, sound or instrument that is not in the facts).\n\n"
+        f"Facts: {json.dumps(facts, ensure_ascii=False)}\n\n"
+        f"Current title: {meta.get('title')}\nCurrent description intro: {meta.get('intro') or ''}\n"
+        f"Current tags: {', '.join(meta.get('tags') or [])}\n\n"
+        "Failed rules:\n" + "\n".join(f"- {c['label']}: {c['tip']}" for c in failed) + "\n\n"
+        "Return title (45-90 characters, main search phrase first, the length at the end), description "
+        "(the intro only: 3 short paragraphs, 220-320 words, the main search phrase in the first sentence; "
+        "chapters, credits and hashtags are added automatically) and 20-30 tags."
+    )
+    data = _ask(s, SEO_SCHEMA, prompt, slug, "seo_repair", effort="medium")
+    if not data or not data.get("title"):
+        return None
+    data["tags"] = [t for t in data.get("tags", []) if isinstance(t, str)][:40]
     return data

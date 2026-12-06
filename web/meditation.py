@@ -99,6 +99,13 @@ def _videos(limit: int = 50) -> list[dict]:
             "run_state": prog.get("state"),
             "description": seo.get("description"),
             "tags": seo.get("tags") or [],
+            "seo_score": seo.get("seo_score"),
+            "seo_missing": [c.get("label") for c in seo.get("seo_checks") or [] if not c.get("ok")],
+            "script_review": (plan.get("plan") or {}).get("review"),
+            "thumbnail_variants": [f"/output_meditation/{d.name}/{p.name}" for p in sorted(d.glob("thumbnail_v[0-9].jpg"))],
+            "thumbnail_pick": man.get("thumbnail_pick"),
+            "quality": (read_json(d / "quality_report.json", default={}) or {}).get("summary"),
+            "place": (plan.get("plan") or {}).get("place"),
         })
     return out
 
@@ -242,6 +249,46 @@ async def meditation_storyboard(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
 
+@router.post("/api/meditation/{slug}/seo-fix")
+async def meditation_seo_fix(slug: str) -> JSONResponse:
+    """Re-score a video's title/description/tags and repair them to 100 (saved to seo.json). An uploaded
+    video is not changed on YouTube: its new text is in the upload kit to paste into YouTube Studio."""
+    d = _safe_dir(slug)
+    if d is None or not d.exists():
+        return JSONResponse({"error": "video not found"}, status_code=404)
+    from meditation import director, seo as med_seo
+    s = _s()
+    try:
+        res = await asyncio.to_thread(med_seo.rescore_video, d, s, director.claude_status(s)[0])
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    res["uploaded"] = (d / "uploaded.txt").exists()
+    return JSONResponse({"ok": True, **res})
+
+
+@router.post("/api/meditation/{slug}/use-thumbnail")
+async def meditation_use_thumbnail(slug: str, request: Request) -> JSONResponse:
+    """Make one of the video's thumbnail designs (thumbnail_v1..3.jpg) its thumbnail."""
+    import re as _re
+    import shutil
+    d = _safe_dir(slug)
+    if d is None or not d.exists():
+        return JSONResponse({"error": "video not found"}, status_code=404)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    name = str((body or {}).get("file") or "")
+    if not _re.fullmatch(r"thumbnail_v[0-9]\.jpg", name) or not (d / name).exists():
+        return JSONResponse({"error": "unknown thumbnail design"}, status_code=400)
+    shutil.copyfile(d / name, d / "thumbnail.jpg")
+    man = read_json(d / "manifest.json", default={}) or {}
+    man["thumbnail_pick"] = {**(man.get("thumbnail_pick") or {}), "file": name, "reason": "chosen by you"}
+    atomic_write_json(d / "manifest.json", man)
+    return JSONResponse({"ok": True, "uploaded": (d / "uploaded.txt").exists(),
+                         "thumbnail": f"/output_meditation/{d.name}/thumbnail.jpg?v={int(datetime.now().timestamp())}"})
+
+
 @router.post("/api/meditation/{slug}/regenerate-thumbnail")
 async def meditation_regenerate_thumbnail(slug: str, request: Request) -> JSONResponse:
     """Instantly restyle an existing video's thumbnail using any competitor template."""
@@ -285,7 +332,8 @@ async def meditation_settings_save(request: Request) -> JSONResponse:
     return JSONResponse({"ok": not s.validate(), "problems": s.validate(), "settings": med_settings.as_dict(s)})
 
 
-async def _run_task(count: int, minutes: float | None, theme: str | None, dry_run: bool) -> None:
+async def _run_task(count: int, minutes: float | None, theme: str | None, dry_run: bool,
+                    brief: dict | None = None) -> None:
     _proc["running"] = True
     _proc["log"].clear()
     try:
@@ -296,6 +344,15 @@ async def _run_task(count: int, minutes: float | None, theme: str | None, dry_ru
             cmd += ["--theme", theme]
         if dry_run:
             cmd.append("--dry-run")
+        if brief:
+            if brief.get("text"):
+                cmd += ["--custom-theme", brief["text"]]
+            if brief.get("mood"):
+                cmd += ["--mood", brief["mood"]]
+            if brief.get("purpose"):
+                cmd += ["--purpose", brief["purpose"]]
+            if brief.get("clips"):
+                cmd += ["--clips", str(brief["clips"])]
         await _core._broadcast({"type": "log", "level": "INFO", "text": f"🧘 Meditation run started ({count} video(s))"})
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE,
                                                     stderr=asyncio.subprocess.STDOUT, cwd=str(_core.BASE))
@@ -327,8 +384,14 @@ async def meditation_run(request: Request) -> JSONResponse:
     from meditation.themes import THEMES
     if theme and theme not in THEMES:
         return JSONResponse({"error": f"unknown theme {theme}"}, status_code=400)
+    from meditation.custom import clean_brief
+    try:
+        brief = clean_brief({"text": body.get("custom_theme"), "mood": body.get("mood"),
+                             "purpose": body.get("purpose"), "clips": body.get("clips")})
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     _proc["running"] = True
-    asyncio.create_task(_run_task(count, minutes, theme, bool(body.get("dry_run"))))
+    asyncio.create_task(_run_task(count, minutes, theme, bool(body.get("dry_run")), brief))
     return JSONResponse({"status": "started", "count": count})
 
 

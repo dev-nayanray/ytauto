@@ -131,6 +131,53 @@ class Progress:
             logger.debug(f"progress write failed: {exc}")
 
 
+def quality_report(out_dir: Path, s, plan: dict | None, meta: dict | None, thumb_pick: dict | None = None) -> dict:
+    """
+    What this video is made of, for the dashboard and for checking quality later: every real clip's
+    source resolution, beauty score and subject, the final picture, and the script / SEO / thumbnail
+    results. Saved as quality_report.json.
+    """
+    from jsonio import atomic_write_json, read_json
+    choices = read_json(out_dir / "work" / "footage" / "choices.json", default={}) or {}
+    clips = []
+    for k in sorted((k for k in choices if str(k).isdigit() and isinstance(choices[k], dict)), key=int):
+        c = choices[k]
+        from meditation.footage import describe_choice
+        clips.append({"shot": int(k) + 1, "source": c.get("source"), "width": c.get("width"),
+                      "height": c.get("height"), "native": int(c.get("height") or 0) >= s.height
+                      or bool(c.get("local_path")), "vision_score": c.get("vision_score"),
+                      "subject": describe_choice(c)})
+    video = out_dir / "video.mp4"
+    final = {}
+    if video.exists():
+        try:
+            from meditation.render import probe
+            info = probe(video) or {}
+            dur = float(info.get("duration") or 0)
+            final = {"width": info.get("width"), "height": info.get("height"), "minutes": round(dur / 60, 1),
+                     "size_gb": round(video.stat().st_size / 1e9, 2),
+                     "avg_mbps": round(video.stat().st_size * 8 / dur / 1e6, 1) if dur else None}
+        except Exception as exc:
+            final = {"error": str(exc)[:120]}
+    scores = [float(c["vision_score"]) for c in clips if c.get("vision_score") is not None]
+    report = {
+        "clips": clips,
+        "summary": {"clips": len(clips), "native_resolution": sum(c["native"] for c in clips),
+                    "avg_vision_score": round(sum(scores) / len(scores), 1) if scores else None,
+                    "target": f"{s.width}x{s.height}", "bitrate_cap_mbps": s.effective_maxrate_mbps},
+        "final": final,
+        "script": (plan or {}).get("review"),
+        "place": (plan or {}).get("place"),
+        "seo_score": (meta or {}).get("seo_score"),
+        "thumbnail": thumb_pick,
+    }
+    try:
+        atomic_write_json(out_dir / "quality_report.json", report)
+    except OSError as exc:
+        logger.debug(f"quality report not saved: {exc}")
+    return report
+
+
 def _recent_videos(root: Path, limit: int = 15) -> list[dict]:
     from jsonio import read_json
     if not root.exists():
@@ -146,24 +193,30 @@ def _recent_videos(root: Path, limit: int = 15) -> list[dict]:
 
 
 def run_one(theme: str | None = None, minutes: float | None = None, dry_run: bool = False,
-            s=None, slug: str | None = None) -> Result:
+            s=None, slug: str | None = None, brief: dict | None = None) -> Result:
+    """One video. *brief* is the user's custom theme for this run:
+    {"text": "Kyoto temple garden in rain", "mood": "night", "purpose": "sleep", "clips": 24} (all optional)."""
     import runcontrol
     import state_store
     from jsonio import atomic_write_json, read_json
-    from meditation import director
+    from meditation import custom, director
 
     s = s or med_settings.load()
     problems = s.validate()
     if problems:
         raise ValueError("meditation settings: " + "; ".join(problems))
     minutes = s.clamp_minutes(minutes)
+    brief = custom.clean_brief(brief)
+    if brief and brief.get("text") and not theme:
+        theme = custom.base_theme(brief)        # the closest built-in theme lends its sound and style
     if slug is None:                         # resume a stopped / failed run instead of starting over
         cur = read_json(s.out_root / "_current_run.json", default=None) or {}
         prev = s.out_root / str(cur.get("slug") or "")
         if (cur.get("state") in ("failed", "stopped") and cur.get("slug") and (prev / "plan.json").exists()
                 and not (prev / "uploaded.txt").exists() and not (prev / "rejected.json").exists()):
             saved = read_json(prev / "plan.json", default={}) or {}
-            if not theme or saved.get("concept", {}).get("theme") == theme:
+            same_brief = not brief or (saved.get("concept") or {}).get("custom") == brief
+            if (not theme or saved.get("concept", {}).get("theme") == theme) and same_brief:
                 slug, minutes = cur["slug"], float(saved.get("minutes") or minutes)
                 logger.info(f"Resuming the unfinished video {slug}")
     duration = minutes * 60.0
@@ -201,6 +254,7 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         claude_ok, why = director.claude_status(s)
         if saved and saved.get("concept"):
             concept, c_by = saved["concept"], saved.get("concept_by")
+            brief = brief or concept.get("custom")
             prog.start("research")
             prog.done("research", "reused from the earlier run", by=c_by)
             if saved.get("plan"):
@@ -211,8 +265,13 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             prog.start("research", by="claude" if claude_ok else "local",
                        detail="Claude is researching trends" if claude_ok else f"local planner ({why})")
             recent = _recent_videos(s.out_root)
-            concept, c_by = director.research(s, recent, slug or "med_research", theme=theme, minutes=minutes)
+            concept, c_by = director.research(s, recent, slug or "med_research", theme=theme, minutes=minutes,
+                                              **({"brief": brief} if brief else {}))
+            if brief:
+                concept["custom"] = brief
             prog.done("research", f"{THEMES[concept['theme']]['label']}: {concept['angle']}", by=c_by)
+        if brief and brief.get("clips"):
+            s.scenic_clips_count = int(brief["clips"])   # this run only; the saved settings stay as they are
         # The video gets its folder as soon as the research exists, so a stop or crash from here on
         # resumes with the same research instead of paying for it again (it used to end with slug None).
         slug = slug or make_slug(concept["theme"], minutes, s.out_root)
@@ -227,9 +286,14 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             stage = "script"
             prog.start("script", by="claude" if claude_ok else "local")
             plan, p_by = director.write_script(concept, minutes, s, slug)
-            prog.done("script", " -> ".join(f"{x['scene'].replace('_', ' ')} ({x['variant'].replace('_', ' ')})"
-                                           for x in plan["scenes"]), by=p_by)
-        th = director.sound_recipe(concept, plan)
+            review = plan.get("review") or {}
+            prog.done("script", (f"{plan['place']}: " if plan.get("place") else "")
+                      + f"{len(plan['scenes'])} shots"
+                      + (f", editor score {review['score']}/100" if review.get("score") is not None else ""),
+                      by=p_by)
+        th = custom.apply_to_theme(director.sound_recipe(concept, plan), brief)
+        if brief and brief.get("text"):
+            th["brief"] = brief["text"]
         theme_key = concept["theme"]
         atomic_write_json(out_dir / "plan.json", {"concept": concept, "concept_by": c_by, "plan": plan,
                                                   "plan_by": p_by, "minutes": minutes})
@@ -243,6 +307,7 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         fmt = plan.get("format_style") or director.resolve_format_style(theme_key, s)
         quran_pkg = None
         music = None
+        mode_used = "quran" if fmt == "quran_recitation" else s.visual_mode
         hero_loop_for_short: Path | None = None
         soundtrack_for_short: Path | None = None
 
@@ -418,7 +483,11 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
                                              strict_length_bounds=(fmt != "quran_recitation"))
         prog.done("checks", "passed" if ok else "; ".join(reasons), status="done" if ok else "warning")
 
-        # 8. SEO (Claude)
+        # 8. SEO (Claude) - describes what is really on screen
+        if mode_used == "footage" and fmt != "quran_recitation":
+            from meditation import footage as med_footage
+            plan["footage_seen"] = med_footage.chosen_descriptions(work)
+        plan["visual"] = mode_used
         stage = "seo"
         prog.start("seo", by="claude" if director.claude_status(s)[0] else "local")
         meta = med_seo.build_metadata(
@@ -430,7 +499,8 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         )
         atomic_write_json(out_dir / "seo.json", meta)
         _state(slug, "seo_done")
-        prog.done("seo", meta["title"], by="claude" if meta.get("written_by") == "claude" else "local")
+        prog.done("seo", (f"SEO {meta['seo_score']}/100 - " if meta.get("seo_score") is not None else "")
+                  + meta["title"], by="claude" if meta.get("written_by") == "claude" else "local")
 
         # 9. thumbnail
         stage = "thumbnail"
@@ -439,19 +509,23 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         t_label = quran_pkg.surah_name if quran_pkg else (plan.get("thumbnail_text") or th["label"])
         t_sub = quran_pkg.reciter_name if quran_pkg else (plan.get("thumbnail_sub") or med_seo.length_label(minutes))
         badge_parts = [med_seo.length_label(minutes).upper()]
-        if s.resolution == "2160p" and thumb_style == "scenic_4k":
-            badge_parts.insert(0, "4K HDR")
+        if s.resolution == "2160p":
+            badge_parts.insert(0, "4K")                  # true: the video is 4K (it is not HDR)
         elif getattr(s, "black_screen_after", 0):
             badge_parts.append("DARK SCREEN")
         elif theme_key == "healing_frequency":
             badge_parts.insert(0, f"{int(round(th['base_hz'] * 2))} Hz")
-        thumb = med_thumb.make_thumbnail(
-            previews or [], t_label, t_sub, out_dir / "thumbnail.jpg",
-            style=thumb_style, mood=th.get("mood", "day"),
-            scores=preview_scores, badge=" • ".join(badge_parts),
-        )
+        variants = med_thumb.make_variants(
+            previews or [], t_label, t_sub, out_dir, style=thumb_style, mood=th.get("mood", "day"),
+            scores=preview_scores, badge=" • ".join(badge_parts))
+        refs = director.trend_thumbnails((concept.get("keywords") or [concept.get("angle") or th["label"]])[0])
+        pick, why_pick = med_thumb.choose_variant(variants, meta["title"], th.get("mood", "day"), s=s,
+                                                  references=refs, slug=slug)
+        thumb = out_dir / "thumbnail.jpg"
+        shutil.copyfile(variants[pick]["path"], thumb)
+        thumb_style = variants[pick]["style"]
         _state(slug, "thumbnailed")
-        prog.done("thumbnail", f"{t_label} ({thumb_style})")
+        prog.done("thumbnail", f"{t_label} ({thumb_style}, design {pick + 1} of {len(variants)})")
         atomic_write_json(out_dir / "manifest.json", {
             "theme": theme_key, "format_style": fmt, "thumbnail_style": thumb_style,
             "playlist": meta.get("playlist") or th.get("playlist"),
@@ -467,11 +541,16 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
             "resolution": s.resolution, "width": s.width, "height": s.height,
             "footage_queries": [sc.get("footage_query") for sc in plan["scenes"] if sc.get("footage_query")],
             "vision_scores": preview_scores,
+            "thumbnail_variants": [{"file": v["path"].name, "style": v["style"], "cover": v["cover"]}
+                                   for v in variants],
+            "thumbnail_pick": {"file": variants[pick]["path"].name, "reason": why_pick,
+                               "compared_with_trends": len(refs)},
             "planned_by": {"research": c_by, "script": p_by, "seo": meta.get("written_by")},
             "created_at": datetime.now().isoformat(timespec="seconds"),
         })
         recent = (state_store.load("meditation_recent", {}) or {}).get("themes", [])
         state_store.save("meditation_recent", {"themes": (recent + [theme_key])[-10:]})
+        quality_report(out_dir, s, plan, meta, {"file": variants[pick]["path"].name, "reason": why_pick})
         # The video, Short and thumbnail are final: the loops, footage and stems behind them are not needed.
         freed = clean_work(out_dir)
         if freed:
@@ -481,6 +560,10 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
         policy = content_policy.check_text(f"{meta['title']}\n{meta['description']}")
         if not policy.ok:
             ok, reasons = False, reasons + policy.reasons
+        if meta.get("seo_score") is not None and meta["seo_score"] < getattr(s, "min_seo_score", 0):
+            missing = [c["label"] for c in meta.get("seo_checks") or [] if not c.get("ok")]
+            ok, reasons = False, reasons + [f"SEO score {meta['seo_score']}/100 is below the minimum "
+                                            f"{s.min_seo_score} (missing: {', '.join(missing)})"]
         if not ok:
             atomic_write_json(out_dir / "held_for_review.json", {"quality_score": None, "reasons": reasons})
             _state(slug, "held")
@@ -538,7 +621,7 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
 # Typical size of the finished picture per resolution (Mbit/s, bitrate-capped calm footage) —
 # used to warn before work is spent on a video that can't fit on the disk.
 # The final check uses the real loop's bitrate.
-TYPICAL_MBPS = {"720p": 2.5, "1080p": 5.0, "1440p": 8.0, "2160p": 12.0}
+TYPICAL_MBPS = {"720p": 2.5, "1080p": 6.0, "1440p": 10.0, "2160p": 20.0}
 
 
 class DiskFull(RuntimeError):
@@ -667,7 +750,7 @@ def _render_scenes(plan: dict, work: Path, slug: str, check_stop) -> list[tuple[
 
 
 def run(count: int = 1, theme: str | None = None, minutes: float | None = None,
-        dry_run: bool = False) -> list[Result]:
+        dry_run: bool = False, brief: dict | None = None) -> list[Result]:
     """Run *count* videos under the meditation run lock."""
     import runcontrol
     if not runcontrol.acquire_run_lock(runcontrol.MEDITATION_LOCK_FILE):
@@ -677,7 +760,7 @@ def run(count: int = 1, theme: str | None = None, minutes: float | None = None,
     try:
         results = []
         for _ in range(max(1, count)):
-            r = run_one(theme=theme, minutes=minutes, dry_run=dry_run)
+            r = run_one(theme=theme, minutes=minutes, dry_run=dry_run, brief=brief)
             results.append(r)
             if r.state in ("stopped",):
                 break

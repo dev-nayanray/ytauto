@@ -4240,6 +4240,56 @@
           <button @click="costTab='budget'"
                   class="flex-1 py-1.5 rounded-lg text-xs font-medium transition"
                   :style="costTab==='budget' ? 'background:var(--brand);color:white;' : 'color:var(--text-3);'">Budget & ROI</button>
+          <button @click="costTab='guard'; loadAiGuard()"
+                  class="flex-1 py-1.5 rounded-lg text-xs font-medium transition"
+                  :style="costTab==='guard' ? 'background:var(--brand);color:white;' : 'color:var(--text-3);'">🛡 AI switches</button>
+        </div>
+
+        <!-- ── AI switches: on/off + daily limit per paid AI feature ── -->
+        <div x-show="costTab==='guard'" class="space-y-3 text-xs">
+          <div class="glass rounded-2xl p-4 flex items-center gap-3 flex-wrap">
+            <div>
+              <div class="font-semibold text-sm">All paid AI</div>
+              <div style="color:var(--text-3);">Master switch: when off, no feature can call Claude (everything uses its free fallback).</div>
+            </div>
+            <button class="ml-auto h-8 px-4 rounded-xl font-semibold" @click="setAiMaster(!aiGuard.master)"
+                    :style="aiGuard.master ? 'background:rgba(16,185,129,.15);color:#10b981;border:1px solid rgba(16,185,129,.35);' : 'background:rgba(248,113,113,.15);color:#f87171;border:1px solid rgba(248,113,113,.35);'"
+                    x-text="aiGuard.master ? '● ON' : '○ OFF'"></button>
+          </div>
+          <div class="glass rounded-2xl p-4">
+            <div class="flex items-center mb-2">
+              <div class="font-semibold text-sm">Who spends what</div>
+              <div class="ml-auto" style="color:var(--text-3);" x-text="'All-time total $' + (aiGuard.total||0).toFixed(2)"></div>
+            </div>
+            <div style="color:var(--text-3);" class="mb-3">A feature that reaches its daily limit is paused until tomorrow (UTC) and you get a Telegram alert. Empty limit = no limit. 🔁 = runs by itself in the background.</div>
+            <table class="w-full">
+              <thead><tr style="color:var(--text-3);" class="text-left">
+                <th class="py-1">Feature</th><th>On</th><th class="text-right">Today</th><th class="text-right">All time</th>
+                <th class="text-right">Calls</th><th class="text-right">Daily limit $</th><th>Status</th></tr></thead>
+              <tbody>
+                <template x-for="f in (aiGuard.features||[])" :key="f.key">
+                  <tr style="border-top:1px solid rgba(255,255,255,.06);">
+                    <td class="py-1.5" :title="Object.entries(f.stages||{}).map(([k,v]) => k + ': $' + v).join('\n')">
+                      <span x-show="f.background" title="runs by itself">🔁 </span><span x-text="f.label"></span></td>
+                    <td><input type="checkbox" :checked="f.enabled" @change="setAiFeature(f.key, { enabled: $event.target.checked })"></td>
+                    <td class="text-right" x-text="'$' + f.today.toFixed(2)"></td>
+                    <td class="text-right" :style="f.total >= 1 ? 'color:#f87171;font-weight:600' : ''" x-text="'$' + f.total.toFixed(2)"></td>
+                    <td class="text-right" x-text="f.calls"></td>
+                    <td class="text-right"><input type="number" min="0" step="0.05" class="input-field" style="width:80px;height:26px;text-align:right;"
+                           :value="f.daily_cap_usd ?? ''" placeholder="none"
+                           @change="setAiFeature(f.key, { daily_cap_usd: $event.target.value === '' ? null : +$event.target.value })"></td>
+                    <td :style="!f.enabled || f.paused || !aiGuard.master ? 'color:#f87171' : 'color:#10b981'"
+                        x-text="!aiGuard.master ? 'blocked (master off)' : (!f.enabled ? 'off' : (f.paused ? 'paused (limit reached)' : 'on'))"></td>
+                  </tr>
+                </template>
+                <tr x-show="aiGuard.other" style="border-top:1px solid rgba(255,255,255,.06);color:var(--text-3);">
+                  <td class="py-1.5">Other (preflight checks)</td><td></td><td class="text-right" x-text="'$' + (aiGuard.other?.today||0).toFixed(2)"></td>
+                  <td class="text-right" x-text="'$' + (aiGuard.other?.total||0).toFixed(2)"></td><td class="text-right" x-text="aiGuard.other?.calls||0"></td><td></td><td></td>
+                </tr>
+              </tbody>
+            </table>
+            <div x-show="aiGuardMsg" class="mt-2" style="color:#fbbf24;" x-text="aiGuardMsg"></div>
+          </div>
         </div>
 
         <!-- ── Overview Tab ── -->
@@ -5937,6 +5987,32 @@
                 </template>
               </select>
             </label>
+            <div class="rounded-xl p-2.5 space-y-2" style="background:rgba(255,255,255,0.03);border:1px solid var(--border,rgba(255,255,255,0.08));">
+              <label class="block" style="color:var(--text-3);">✍️ Custom theme <span style="opacity:.7">(optional: your own idea for this video)</span>
+                <input type="text" maxlength="120" x-model="medForm.custom_theme" class="input-field w-full mt-1"
+                       placeholder="e.g. Kyoto temple garden in rain at night">
+              </label>
+              <div class="grid gap-2" style="grid-template-columns:1fr 1fr;" x-show="medForm.custom_theme">
+                <label class="block" style="color:var(--text-3);">Mood / light
+                  <select x-model="medForm.mood" class="input-field w-full mt-1">
+                    <option value="">Auto</option><option value="night">🌙 Night</option><option value="dusk">🌆 Dusk</option>
+                    <option value="day">☀️ Day</option><option value="warm_indoor">🕯 Warm indoor</option><option value="mystical">✨ Mystical</option>
+                  </select>
+                </label>
+                <label class="block" style="color:var(--text-3);">Purpose
+                  <select x-model="medForm.purpose" class="input-field w-full mt-1">
+                    <option value="">Auto</option><option value="sleep">😴 Sleep</option><option value="relaxation">🌿 Relaxation</option>
+                    <option value="meditation">🧘 Meditation</option><option value="focus">🎯 Focus</option>
+                  </select>
+                </label>
+              </div>
+              <label class="block" style="color:var(--text-3);"
+                     title="How many different real clips this video uses (4-40). A stock clip, or one that looks like it, is never used in two videos.">
+                🎬 Footage clips in this video: <b x-text="medForm.clips || medSet.scenic_clips_count || 20"></b>
+                <input type="range" min="4" max="40" step="1" class="w-full mt-1"
+                       :value="medForm.clips || medSet.scenic_clips_count || 20" @input="medForm.clips = +$event.target.value">
+              </label>
+            </div>
             <div>
               <div style="color:var(--text-3);" class="mb-1">Production style (competitor archetype)</div>
               <div class="flex gap-1.5 flex-wrap">
@@ -6116,7 +6192,29 @@
                   <span x-show="v.format_style" class="med-pill" style="height:20px;font-size:10px;" x-text="v.format_style"></span>
                   <span x-show="v.playlist" class="med-pill" style="height:20px;font-size:10px;" x-text="'📂 ' + v.playlist"></span>
                   <span x-show="v.resolution" class="med-pill" style="height:20px;font-size:10px;" x-text="v.resolution"></span>
+                  <span x-show="v.seo_score != null" class="med-pill" style="height:20px;font-size:10px;"
+                        :class="v.seo_score >= 100 ? 'med-ok' : (v.seo_score >= 90 ? '' : 'med-warn')"
+                        :title="(v.seo_missing||[]).length ? 'Missing: ' + v.seo_missing.join('; ') : 'Every SEO rule passes'"
+                        x-text="'SEO ' + v.seo_score + '/100'"></span>
+                  <span x-show="v.quality && v.quality.clips" class="med-pill" style="height:20px;font-size:10px;"
+                        :class="v.quality && v.quality.native_resolution === v.quality.clips ? 'med-ok' : ''"
+                        :title="v.quality ? ('Clips at full ' + v.quality.target + ' resolution: ' + v.quality.native_resolution + ' of ' + v.quality.clips
+                                 + (v.quality.avg_vision_score != null ? ' · average beauty score ' + v.quality.avg_vision_score + '/10' : '')
+                                 + ' · bitrate cap ' + v.quality.bitrate_cap_mbps + ' Mbps') : ''"
+                        x-text="v.quality ? ('🎥 ' + v.quality.native_resolution + '/' + v.quality.clips + ' native' + (v.quality.avg_vision_score != null ? ' · ★' + v.quality.avg_vision_score : '')) : ''"></span>
+                  <span x-show="v.script_review" class="med-pill" style="height:20px;font-size:10px;"
+                        :title="(v.script_review?.problems||[]).join('; ') || 'Script editor score'"
+                        x-text="'Script ' + v.script_review?.score + '/100'"></span>
                 </div>
+                <div x-show="(v.thumbnail_variants||[]).length > 1" class="flex gap-1.5 items-center">
+                  <span style="color:var(--text-3);">Designs:</span>
+                  <template x-for="tv in (v.thumbnail_variants||[])" :key="tv">
+                    <img :src="tv" @click="useThumb(v, tv)" class="rounded cursor-pointer" style="width:64px;height:36px;object-fit:cover;"
+                         :style="v.thumbnail_pick && tv.endsWith(v.thumbnail_pick.file) ? 'outline:2px solid #34d399;' : 'opacity:.75;'"
+                         :title="v.thumbnail_pick && tv.endsWith(v.thumbnail_pick.file) ? 'In use: ' + (v.thumbnail_pick.reason || '') : 'Use this design'">
+                  </template>
+                </div>
+                <div x-show="v.place" style="color:var(--text-2);" x-text="'📍 ' + v.place"></div>
                 <div x-show="v.angle" style="color:var(--text-3);" x-text="v.angle"></div>
                 <div x-show="v.publish_at" style="color:var(--text-3);" x-text="'Publishes ' + new Date(v.publish_at).toLocaleString()"></div>
                 <div x-show="v.held_reasons" style="color:#fbbf24;" x-text="'Held: ' + (v.held_reasons||[]).join('; ')"></div>
@@ -6126,7 +6224,12 @@
                   <button x-show="v.video_url" @click="medPlayer = v" class="h-7 px-3 rounded-lg text-xs btn-ghost">▶ Watch</button>
                   <a x-show="v.short_url" :href="v.short_url" target="_blank" class="h-7 px-2.5 rounded-lg text-xs btn-ghost flex items-center" title="Open 9:16 vertical Short">📱 Short</a>
                   <button x-show="v.thumbnail" @click="restyleThumb(v)" class="h-7 px-2.5 rounded-lg text-xs btn-ghost" title="Regenerate thumbnail in selected style">🎨 Thumb</button>
+                  <button x-show="v.title && v.title !== v.slug && v.seo_score !== 100" @click="fixSeo(v)" :disabled="medSeoBusy[v.slug]"
+                          class="h-7 px-2.5 rounded-lg text-xs btn-ghost disabled:opacity-60" title="Re-score the title, description and tags and repair them to 100"
+                          x-text="medSeoBusy[v.slug] ? '⏳ SEO…' : '🎯 SEO to 100'"></button>
                   <a x-show="v.video_id" :href="'https://youtu.be/' + v.video_id" target="_blank" class="h-7 px-3 rounded-lg text-xs btn-ghost flex items-center">YouTube ↗</a>
+                  <button x-show="v.video_id && v.has_video" @click="openUploadKit(v.slug)" class="h-7 px-2.5 rounded-lg text-xs btn-ghost"
+                          title="Copy the current title, description and tags into YouTube Studio">📋 SEO text</button>
                   <button x-show="v.has_video && !v.video_id && !v.rejected" @click="approveMeditation(v.slug)"
                           :disabled="v.uploading || medUploading[v.slug]"
                           :title="med.channel_connected ? 'Upload to ' + (med.channel || 'the meditation channel') : 'Connect the channel first (Setup step 3)'"
@@ -6993,7 +7096,11 @@ function dash() {
     csVoiceStyle:        'professional',
     csCaptionStyle:      'classic',
     med: { videos: [], themes: {}, running: false },
-    medForm: { theme: '', minutes: 90, dry_run: false },
+    medSeoBusy: {},
+    aiGuard: { master: true, features: [], total: 0 },
+    aiGuardMsg: '',
+    medForm: Object.assign({ theme: '', minutes: 90, dry_run: false, custom_theme: '', mood: '', purpose: '', clips: 0 },
+                           (() => { try { return JSON.parse(localStorage.getItem('medForm') || '{}'); } catch (e) { return {}; } })()),
     medStoryboard: null,
     medStoryBusy: false,
     medPlayer: null,
@@ -8931,6 +9038,30 @@ function dash() {
       this.medBusy = false;
       await this.loadMeditation();
     },
+    async useThumb(v, url) {
+      const file = url.split('/').pop();
+      try {
+        const d = await (await fetch('/api/meditation/' + v.slug + '/use-thumbnail', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file }) })).json();
+        if (d.ok) {
+          v.thumbnail = d.thumbnail; v.thumbnail_pick = { file, reason: 'chosen by you' };
+          this.medMsg = '✅ Thumbnail design ' + file.replace(/\D/g, '') + ' is now used'
+            + (d.uploaded ? ' — already on YouTube: set it in YouTube Studio (or use Test & Compare with the other designs).' : '.');
+        } else { this.medMsg = 'Thumbnail error: ' + (d.error || 'failed'); }
+      } catch (e) { this.medMsg = String(e); }
+    },
+    async fixSeo(v) {
+      this.medSeoBusy = { ...this.medSeoBusy, [v.slug]: true };
+      try {
+        const d = await (await fetch('/api/meditation/' + v.slug + '/seo-fix', { method: 'POST' })).json();
+        if (d.ok) {
+          this.medMsg = '✅ SEO ' + d.before + ' → ' + d.after + '/100: ' + d.title
+            + (d.uploaded ? ' — already on YouTube: paste the new title/description/tags from 📋 Upload kit into YouTube Studio.' : '');
+          await this.loadMeditation();
+        } else { this.medMsg = 'SEO error: ' + (d.error || 'failed'); }
+      } catch (e) { this.medMsg = String(e); }
+      this.medSeoBusy = { ...this.medSeoBusy, [v.slug]: false };
+    },
     async restyleThumb(v) {
       const style = (this.medSet.thumbnail_style && this.medSet.thumbnail_style !== 'auto') ? this.medSet.thumbnail_style : (v.thumbnail_style || 'cozy_ambience');
       try {
@@ -8958,7 +9089,11 @@ function dash() {
       this.medBusy = true; this.medMsg = '';
       const r = await fetch('/api/meditation/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ count: 1, minutes: this.medForm.minutes, theme: this.medForm.theme || null,
-                               dry_run: this.medForm.dry_run }) });
+                               dry_run: this.medForm.dry_run, custom_theme: (this.medForm.custom_theme || '').trim(),
+                               mood: this.medForm.custom_theme ? this.medForm.mood : '',
+                               purpose: this.medForm.custom_theme ? this.medForm.purpose : '',
+                               clips: this.medForm.clips || null }) });
+      try { localStorage.setItem('medForm', JSON.stringify(this.medForm)); } catch (e) {}
       const d = await r.json();
       this.medMsg = d.error || 'Started. Claude is planning the video…';
       this.medBusy = false;
@@ -9195,6 +9330,22 @@ function dash() {
     },
 
     // ── Cost Analysis ──────────────────────────────────────────────────
+    async loadAiGuard() {
+      try { this.aiGuard = await (await fetch('/api/ai-guard')).json(); this.aiGuardMsg = ''; }
+      catch (e) { this.aiGuardMsg = 'Could not load (restart the dashboard to enable AI switches): ' + e; }
+    },
+    async setAiFeature(key, change) {
+      const r = await fetch('/api/ai-guard/feature', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, ...change }) });
+      const d = await r.json();
+      if (d.error) { this.aiGuardMsg = d.error; return; }
+      this.aiGuard = d; this.aiGuardMsg = '✅ Saved.';
+    },
+    async setAiMaster(enabled) {
+      const d = await (await fetch('/api/ai-guard/master', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }) })).json();
+      this.aiGuard = d; this.aiGuardMsg = enabled ? '✅ Paid AI is on.' : '⛔ All paid AI is off.';
+    },
     async loadCosts() {
       this.costLoading = true;
       try {

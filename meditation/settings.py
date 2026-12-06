@@ -23,8 +23,9 @@ RESOLUTION_ALIASES = {"720": "720p", "hd": "720p", "1080": "1080p", "fhd": "1080
                       "1440": "1440p", "2k": "1440p", "qhd": "1440p", "2160": "2160p", "4k": "2160p", "uhd": "2160p"}
 # Quality (x264 CRF) per resolution for the final picture: lower = better / bigger.
 RESOLUTION_CRF = {"720p": 20, "1080p": 19, "1440p": 19, "2160p": 20}
-# Smart bitrate caps (Mbps) so 8-10h 4K/1080p videos stay compact (4-12 GB instead of 100 GB).
-RESOLUTION_MAXRATE_MBPS = {"720p": 2.5, "1080p": 5.0, "1440p": 8.0, "2160p": 12.0}
+# Smart bitrate caps (Mbps): high enough that calm 4K footage stays clean on YouTube (it re-encodes
+# everything, so a richer upload keeps more detail), low enough that 8-10 h videos stay a few GB/hour.
+RESOLUTION_MAXRATE_MBPS = {"720p": 2.5, "1080p": 6.0, "1440p": 10.0, "2160p": 20.0}
 FORMAT_STYLES = ("auto", "ambient_room", "scenic_film", "deep_sleep_music", "quran_recitation")
 THUMBNAIL_STYLES = ("auto", "cozy_ambience", "scenic_4k", "deep_sleep", "quran", "classic")
 MUSIC_PROVIDERS = ("library", "elevenlabs", "replicate", "ambient")
@@ -98,6 +99,7 @@ class MeditationSettings:
     channel_name: str = "Calm Waves"     # shown in descriptions
     auto_playlist: bool = True           # auto-add uploaded video to niche YouTube playlist
     generate_short: bool = True          # auto-cut a 45s 9:16 vertical Short from the hero scene
+    min_seo_score: int = 90              # a video whose SEO score (0-100) stays below this is held for review
     # Encoding
     preset: str = "veryfast"
     crf: int = 23
@@ -169,6 +171,8 @@ class MeditationSettings:
             problems.append(f"resolution must be one of {', '.join(RESOLUTIONS)}")
         if not 1 <= self.scenes_per_video <= 40:
             problems.append("scenes_per_video must be 1-40")
+        if not 0 <= self.min_seo_score <= 100:
+            problems.append("min_seo_score must be 0-100")
         if not 4 <= self.scenic_clips_count <= 40:
             problems.append("scenic_clips_count must be 4-40")
         if self.motion not in ("slow_zoom", "static"):

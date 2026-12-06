@@ -24,8 +24,10 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import random
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,12 +53,17 @@ SCENE_QUERIES: dict[str, list[str]] = {
     "cosmic": ["starry night sky timelapse", "milky way night", "stars night sky"],
     "lotus_pond": ["lotus pond", "water lily pond", "calm pond water"],
 }
-# Clips showing these are a poor fit for faceless calm videos.
+# Clips showing these are a poor fit for faceless calm videos (whole words of the clip's title/tags,
+# so "cars on street in winter" is caught as well as "car").
 _BAD_WORDS = (
-    "woman", "man ", "people", "person", "girl", "boy", "couple", "selfie", "dance",
-    "party", "traffic", "city street", "car ", "text", "logo", "sign", "billboard",
-    "banner", "advertisement", "snowmobile", "tourist", "crowd", "wedding", "fitness",
+    "woman", "women", "man", "men", "people", "person", "girl", "girls", "boy", "boys", "couple", "selfie",
+    "dance", "dancing", "party", "traffic", "car", "cars", "truck", "trucks", "bus", "vehicle", "vehicles",
+    "motorcycle", "highway", "text", "logo", "sign", "signs", "billboard", "banner", "advertisement",
+    "snowmobile", "tourist", "tourists", "crowd", "wedding", "fitness", "hand", "hands", "child", "children",
+    "kid", "kids", "family", "portrait", "model",
 )
+_BAD_PHRASES = ("city street",)
+SIMILAR_BITS = 8          # two previews whose 64-bit fingerprints differ in fewer bits look the same
 
 # Unified cinematic FFmpeg color grading filters per theme profile.
 COLOR_GRADES: dict[str, str] = {
@@ -176,8 +183,9 @@ def pick_file(video: dict, width: int, height: int) -> dict | None:
 
 
 def _looks_unsuitable(video: dict) -> bool:
-    slug = (video.get("url") or video.get("tags") or "").lower().replace("-", " ").replace(",", " ")
-    return any(w in slug + " " for w in _BAD_WORDS)
+    text = " ".join(str(video.get(k) or "") for k in ("url", "tags")).lower()
+    words = set(re.findall(r"[a-z]+", text))
+    return bool(words & set(_BAD_WORDS)) or any(ph in text.replace("-", " ") for ph in _BAD_PHRASES)
 
 
 def _match(query: str, text: str) -> float:
@@ -296,15 +304,51 @@ def search_vault(vault_dir: Path, theme_key: str, query: str = "") -> list[dict]
 
 # ── preview inspection + Claude Vision QA ───────────────────────────────────────
 
+_PREVIEWS: dict[tuple, bytes] = {}   # preview pictures fetched in this run (each is needed several times)
+
+
 def _fetch_preview_bytes(image_url: str | None, session=None) -> bytes | None:
     if not image_url:
         return None
+    key = (id(session), image_url)
+    if key in _PREVIEWS:
+        return _PREVIEWS[key]
     import requests
     try:
         r = (session or requests).get(image_url, timeout=15)
-        return r.content if r.ok and r.content else None
+        raw = r.content if r.ok and r.content else None
     except Exception:
         return None
+    if isinstance(raw, (bytes, bytearray)) and raw:
+        if len(_PREVIEWS) > 120:
+            _PREVIEWS.clear()
+        _PREVIEWS[key] = bytes(raw)
+    return raw
+
+
+def preview_hash(raw: bytes | None) -> int | None:
+    """64-bit difference hash of a picture: near-identical shots (the same lake filmed twice, a re-upload,
+    a re-crop) get fingerprints a few bits apart. None when the picture cannot be read."""
+    if not raw:
+        return None
+    from PIL import Image
+    try:
+        img = Image.open(io.BytesIO(raw)).convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+    except Exception:
+        return None
+    px = list(img.getdata())
+    bits = 0
+    for row in range(8):
+        for col in range(8):
+            bits = (bits << 1) | (px[row * 9 + col] > px[row * 9 + col + 1])
+    return bits
+
+
+def looks_like(h: int | None, others) -> bool:
+    """True when fingerprint *h* is within SIMILAR_BITS of any of *others*."""
+    if h is None:
+        return False
+    return any(o is not None and bin(int(h) ^ int(o)).count("1") < SIMILAR_BITS for o in others)
 
 
 def too_dark(image_url: str | None, session=None, min_mean: float = 14.0) -> bool:
@@ -416,6 +460,12 @@ def vision_verify_preview(raw: bytes, query: str, theme_label: str, mood: str,
     if s is not None and not getattr(s, "vision_verify", True):
         return True, h_score, "vision_disabled"
     try:
+        import ai_guard
+        if not ai_guard.check("meditation_vision")[0]:
+            return True, h_score, "vision_switched_off"
+    except Exception:
+        pass
+    try:
         from meditation.director import claude_status
         c_ok, _ = claude_status(s)
     except Exception:
@@ -474,6 +524,11 @@ def vision_verify_preview(raw: bytes, query: str, theme_label: str, mood: str,
                 {"type": "text", "text": prompt},
             ]}],
         )
+        try:                                            # this check used to cost money without a record
+            from cost_tracker import log_usage
+            log_usage("meditation_vision", resp.model, resp.usage.input_tokens, resp.usage.output_tokens)
+        except Exception:
+            pass
         texts = [b.text for b in resp.content if b.type == "text" and b.text.strip()]
         if not texts:
             return True, h_score, "vision_empty"
@@ -490,7 +545,7 @@ def vision_verify_preview(raw: bytes, query: str, theme_label: str, mood: str,
 def evaluate_candidate(cand: dict, query: str, theme: dict, s=None, session=None) -> tuple[bool, float, str]:
     """Run local + Vision QA on a candidate clip before downloading."""
     mood = str((theme or {}).get("mood") or "day")
-    label = str((theme or {}).get("label") or "Meditation")
+    label = str((theme or {}).get("brief") or (theme or {}).get("label") or "Meditation")
     if cand.get("local_path"):
         return True, 9.0, "local_vault"
     img_url = cand.get("image")
@@ -622,14 +677,27 @@ def clip_is_calm(path: Path, max_diff: float = 34.0) -> bool:
         return True
 
 
+def exposure_filter(mean: float | None, mood: str | None) -> str:
+    """A gentle gamma that brings a clip's brightness toward its mood's target, so the clips of one
+    video match each other (no clip noticeably darker or brighter than the rest). Empty when the clip
+    is already close or its brightness is unknown."""
+    if not mean or not mood or mood not in MOOD_TARGET or mean <= 4:
+        return ""
+    target = MOOD_TARGET[mood]
+    if abs(mean - target) < target * 0.12:
+        return ""
+    gamma = max(0.8, min(1.25, math.log(mean / 255.0) / math.log(target / 255.0)))
+    return f"eq=gamma={gamma:.3f}" if abs(gamma - 1.0) >= 0.02 else ""
+
+
 def loop_filter(length: float, width: int, height: int, fps: int, xfade: float,
-                grade: str | None = None) -> str:
+                grade: str | None = None, exposure: str = "") -> str:
     """
     Scale/crop to the frame, optionally apply cinematic color grading, then make the
     clip loop seamlessly: play [xfade, L] and cross-fade its last *xfade* seconds into
     [0, xfade] — the output ends exactly where it starts. Output length = L - xfade.
     """
-    g = grade_filter(grade)
+    g = ",".join(f for f in (exposure, grade_filter(grade)) if f)
     g_part = f",{g}" if g else ""
     return (f"[0:v]trim=0:{length:.3f},setpts=PTS-STARTPTS,"
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
@@ -643,7 +711,7 @@ LOOP_SECONDS = 90.0             # of a clip's length used for its loop: more = l
 
 
 def prepare_loop(raw: Path, dest: Path, s, max_len: float = LOOP_SECONDS, xfade: float = 2.5,
-                 grade: str | None = None) -> float:
+                 grade: str | None = None, mood: str | None = None) -> float:
     """
     Turn a downloaded clip into a seamless loop at the video's size. Returns the loop length (s).
     Up to *max_len* seconds of the source are used: the longer the loop, the less it repeats.
@@ -657,8 +725,12 @@ def prepare_loop(raw: Path, dest: Path, s, max_len: float = LOOP_SECONDS, xfade:
     if not (dest.exists() and dest.stat().st_size > 0):
         crf = str(getattr(s, "video_crf", 18))
         maxrate = getattr(s, "effective_maxrate_mbps", 12.0)
+        exposure = ""
+        if mood and use_grade:                  # colour grading on: match the clips' brightness too
+            frame = clip_frame(raw, 0.4, 320)
+            exposure = exposure_filter(frame_metrics(frame, 320)["mean"] if frame is not None else None, mood)
         _ffmpeg("-i", str(raw), "-filter_complex",
-                loop_filter(length, s.width, s.height, s.fps, xfade, grade=use_grade),
+                loop_filter(length, s.width, s.height, s.fps, xfade, grade=use_grade, exposure=exposure),
                 "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", crf,
                 "-maxrate", f"{maxrate * 1.4:.1f}M", "-bufsize", f"{maxrate * 2.8:.1f}M",
                 "-pix_fmt", "yuv420p", "-r", str(s.fps), str(dest))
@@ -683,14 +755,16 @@ def load_used() -> dict:
     try:
         data = json.loads(USED_FILE.read_text(encoding="utf-8"))
         return {"ids": list(data.get("ids") or []), "queries": list(data.get("queries") or []),
-                "rejected": list(data.get("rejected") or [])}
+                "rejected": list(data.get("rejected") or []), "hashes": list(data.get("hashes") or [])}
     except (OSError, ValueError):
-        return {"ids": [], "queries": [], "rejected": []}
+        return {"ids": [], "queries": [], "rejected": [], "hashes": []}
 
 
-def remember_used(ids: list, queries: list[str], keep: int = 600, rejected: list | None = None) -> None:
+def remember_used(ids: list, queries: list[str], keep: int = 600, rejected: list | None = None,
+                  hashes: list | None = None) -> None:
     from jsonio import atomic_write_json
     data = load_used()
+    data["hashes"] = (data["hashes"] + [h for h in hashes or [] if h is not None and h not in data["hashes"]])[-keep:]
     data["ids"] = (data["ids"] + [i for i in ids if i not in data["ids"]])[-keep:]
     data["queries"] = (data["queries"] + queries)[-60:]
     old_rejected = list(data.get("rejected") or [])
@@ -703,6 +777,27 @@ def remember_used(ids: list, queries: list[str], keep: int = 600, rejected: list
         atomic_write_json(USED_FILE, data)
     except OSError as exc:
         logger.debug(f"could not save used footage: {exc}")
+
+
+def describe_choice(c: dict) -> str:
+    """Short truthful description of a chosen clip: the stock page's own title
+    ("glowing lanterns in falling snow at night"), else the search that found it."""
+    page = str(c.get("page") or "").rstrip("/")
+    slug = page.rsplit("/", 1)[-1] if "/video/" in page else ""
+    words = [w for w in re.split(r"[-_]+", slug) if w and not w.isdigit()]
+    return " ".join(words) if len(words) >= 2 else str(c.get("query") or "").strip()
+
+
+def chosen_descriptions(work: Path) -> list[str]:
+    """What the clips chosen for this video (work/footage/choices.json) show, in shot order."""
+    try:
+        data = json.loads((work / "footage" / "choices.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    keys = sorted((k for k in data if str(k).isdigit() and isinstance(data[k], dict)), key=int)
+    return list(dict.fromkeys(d for d in (describe_choice(data[k]) for k in keys) if d))
 
 
 def scene_queries(scene: dict, theme: dict, rng=None) -> list[str]:
@@ -758,6 +853,8 @@ def clips_wanted(plan: dict, s) -> int:
     (4–40) the plan's scenes are used as they are.
     """
     scenes = len(plan.get("scenes") or [])
+    if plan.get("format_style") == "ambient_room":     # one hero setting: only the first clip is shown
+        return 1
     want = int(getattr(s, "scenic_clips_count", 0) or 0)
     if not 4 <= want <= 40:
         return max(1, scenes)
@@ -829,6 +926,8 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
     vault_only = bool(has_vault and not key and not pb_key)
     banned: set = set(used["ids"]) | set(used.get("rejected") or []) | {c.get("id") for c in chosen()}
     banned |= set(cache.get("_rejected") or [])
+    # fingerprints of every clip earlier videos showed, and of the clips this video already has
+    seen_hashes: list = list(used.get("hashes") or []) + [c.get("phash") for c in chosen() if c.get("phash")]
     refused: dict = {}                                   # clip id -> how often a check refused it in this run
     pages: dict[tuple[str, int], list[dict]] = {}        # search results fetched in this run
     verdicts: dict[tuple, tuple[bool, float, str]] = {}  # vision results of this run
@@ -879,7 +978,12 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
                         refused[c["id"]] = refused.get(c["id"], 0) + 1
                         logger.info(f"Footage skipped ({c.get('id')} for '{q}'): {reason}")
                         continue
-                    item = dict(c, query=q, vision_score=vscore, vision_reason=reason)
+                    h = preview_hash(_fetch_preview_bytes(c.get("image"), session)) if c.get("image") else None
+                    if looks_like(h, seen_hashes):
+                        refused[c["id"]] = refused.get(c["id"], 0) + 2
+                        logger.info(f"Footage skipped ({c.get('id')} for '{q}'): looks like a clip already used")
+                        continue
+                    item = dict(c, query=q, vision_score=vscore, vision_reason=reason, phash=h)
                     (good if vscore >= VISION_MIN_SCORE else reserve).append((vscore, item))
                     if vscore >= VISION_MIN_SCORE:
                         found += 1
@@ -892,6 +996,9 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
         pool = good or reserve
         if not pool:
             return None
+        # a clip at the video's full resolution (true 4K for a 4K video) beats an upscaled one
+        native = [it for it in pool if it[1].get("local_path") or int(it[1].get("height") or 0) >= s.height]
+        pool = native or pool
         pool.sort(key=lambda item: (-item[0], -float(item[1].get("duration") or 0)))
         best = pool[0][0]
         return rng.choice([c for score, c in pool if score >= best - 0.7])
@@ -927,6 +1034,8 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
                 cache[str(i)] = choice = {k: v for k, v in choice.items() if not k.startswith("_")}
                 save()
             banned.add(choice["id"])
+            if choice.get("phash") is not None:
+                seen_hashes.append(choice["phash"])
             stock = not choice.get("local_path")
             raw = Path(choice["local_path"]) if not stock else (fdir / f"{i:02d}_raw_{choice['id']}.mp4")
             length = 0.0
@@ -945,7 +1054,8 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
                     f"(score={choice.get('vision_score', '?')})"
                 )
                 try:
-                    length = prepare_loop(raw, loop, s, grade=grade) if grade else prepare_loop(raw, loop, s)
+                    length = (prepare_loop(raw, loop, s, grade=grade, mood=mood) if grade
+                              else prepare_loop(raw, loop, s))
                 except TypeError:                      # a stand-in without the grade parameter
                     length = prepare_loop(raw, loop, s)
             except _Reject as exc:
@@ -994,7 +1104,8 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
             weight = sum(taken[k]["length"] for k in mine)
             for k in mine:
                 res.clips[k] = (res.clips[k][0], share[si] * taken[k]["length"] / weight)
-        remember_used([t["choice"].get("id") for t in taken], res.queries, rejected=rejected)
+        remember_used([t["choice"].get("id") for t in taken], res.queries, rejected=rejected,
+                      hashes=[t["choice"].get("phash") for t in taken])
     if len(res.clips) < 1:
         raise FootageUnavailable("no new, good enough real footage was found for this video's scenes")
     if len(res.clips) == 1 and len(shots) > 1:

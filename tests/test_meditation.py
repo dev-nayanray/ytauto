@@ -340,6 +340,7 @@ def test_e2e_meditation_dry_run_renders_a_checked_video(s, monkeypatch):
     s.min_minutes, s.max_minutes, s.target_minutes = 1, 2, 1
     s.width, s.height, s.fps, s.seconds_per_image, s.fade_seconds = 320, 180, 12, 20, 2
     s.max_unique_images, s.preset, s.visual_mode, s.use_claude = 3, "ultrafast", "photos", False
+    s.min_seo_score = 0          # a 1-minute video can't carry chapters; this test is about the render
     res = pipeline.run_one(theme="ocean_waves", minutes=1, dry_run=True, s=s)
     assert res.state == "gate_passed", res.reasons
     info = med_render.probe(res.out_dir / "video.mp4")
@@ -544,6 +545,7 @@ def test_e2e_animated_dry_run_runs_all_ten_stages(s, monkeypatch):
     monkeypatch.setattr(pipeline, "_render_scenes", fake_render)
     s.min_minutes, s.max_minutes, s.target_minutes = 1, 2, 1
     s.width, s.height, s.fps, s.preset, s.crf = 320, 180, 12, "ultrafast", 30
+    s.min_seo_score = 0          # a 1-minute video can't carry chapters; this test is about the stages
     res = pipeline.run_one(theme="deep_sleep", minutes=1, dry_run=True, s=s)
     assert res.state == "gate_passed", res.reasons
     info = med_render.probe(res.out_dir / "video.mp4")

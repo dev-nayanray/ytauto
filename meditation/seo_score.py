@@ -1,0 +1,220 @@
+"""
+Per-video SEO score (0-100) for meditation videos, and the repair that brings it to 100.
+
+Every point is a concrete, checkable rule taken from how YouTube search and the top channels in the
+niche work (title length and keyword position, a long keyword-rich description, chapters, hashtags,
+a full tag budget, a playlist, a title that is new for the channel, and no false or medical claims).
+
+  score_metadata(meta, ctx)  -> {"score", "checks": [{id, label, points, max, ok, tip}], "grade"}
+  complete_metadata(meta, ctx) -> meta with every rule that can be fixed without inventing facts fixed
+"""
+from __future__ import annotations
+
+import difflib
+import re
+
+TITLE_MIN, TITLE_MAX = 45, 90       # YouTube shows ~70 characters; 100 is the hard limit
+DESC_GOOD = 1500                    # characters: long enough for search to understand the video
+TAGS_MIN_CHARS, TAGS_MAX_CHARS = 300, 500   # YouTube's tag budget is 500 characters
+HASHTAGS = (3, 5)
+
+# Claims that are false for these videos, or not allowed for them.
+_FALSE_CLAIMS = [
+    (re.compile(r"\bHDR\b"), "HDR (the videos are SDR)"),
+    (re.compile(r"\b8K\b"), "8K"),
+]   # medical claims are content_policy's job (it knows the disclaimer is allowed)
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def keyword_in(keyword: str, text: str) -> bool:
+    """True when most (2/3) of the keyword's words appear in *text*."""
+    kw = [w for w in _words(keyword) if len(w) > 2]
+    if not kw:
+        return True
+    have = set(_words(text))
+    return sum(w in have or w.rstrip("s") in have for w in kw) / len(kw) >= 0.66
+
+
+def primary_keyword(ctx: dict) -> str:
+    kws = [k for k in ctx.get("keywords") or [] if isinstance(k, str) and k.strip()]
+    return (kws[0] if kws else ctx.get("theme_label") or "").strip()
+
+
+def _chapter_lines(desc: str) -> list[str]:
+    return re.findall(r"(?m)^\s*(\d{1,2}:\d{2}(?::\d{2})?)\s+\S", desc or "")
+
+
+def _hashtags(desc: str) -> list[str]:
+    return re.findall(r"(?<!\w)#[A-Za-z0-9_]+", desc or "")
+
+
+def tag_chars(tags: list[str]) -> int:
+    # YouTube counts a tag with a space as if it were quoted (+2) and a comma between tags
+    return sum(len(t) + (2 if " " in t else 0) for t in tags) + max(0, len(tags) - 1)
+
+
+def _false_claims(text: str, ctx: dict) -> list[str]:
+    found = [name for rx, name in _FALSE_CLAIMS if rx.search(text or "")]
+    for word in ctx.get("forbidden_words") or []:
+        if re.search(rf"\b{re.escape(word)}\b", text or "", re.I):
+            found.append(word)
+    try:
+        import content_policy
+        res = content_policy.check_text(text or "")
+        if not res.ok:
+            found += [reason for _, reason in res.issues]
+    except Exception:
+        pass
+    return found
+
+
+def score_metadata(meta: dict, ctx: dict) -> dict:
+    """
+    *meta*: {"title", "description", "tags", "playlist"}.
+    *ctx*: {"keywords": [...], "theme_label", "length_text", "recent_titles": [...], "forbidden_words": [...]}.
+    """
+    title = str(meta.get("title") or "")
+    desc = str(meta.get("description") or "")
+    tags = [str(t) for t in meta.get("tags") or [] if str(t).strip()]
+    kw = primary_keyword(ctx)
+    length_text = ctx.get("length_text") or ""
+    similar = max((difflib.SequenceMatcher(None, title.lower(), str(t).lower()).ratio()
+                   for t in ctx.get("recent_titles") or [] if t and str(t) != title), default=0.0)
+    chapters = _chapter_lines(desc)
+    tags_n = tag_chars(tags)
+    hashtags = _hashtags(desc)
+    claims = _false_claims(" ".join([title, desc, " ".join(tags)]), ctx)
+    checks = [
+        ("title_length", f"Title {TITLE_MIN}-{TITLE_MAX} characters", 10, TITLE_MIN <= len(title) <= TITLE_MAX,
+         f"title is {len(title)} characters"),
+        ("title_keyword", "Main search phrase at the start of the title", 10,
+         keyword_in(kw, title[:45]), f"put '{kw}' in the first words of the title"),
+        ("title_length_text", "Video length in the title", 5, not length_text or length_text.lower() in title.lower(),
+         f"add '{length_text}' to the title"),
+        ("title_unique", "Title is new for the channel", 10, similar < 0.75,
+         f"title is {similar:.0%} like an earlier one"),
+        ("desc_length", f"Description at least {DESC_GOOD} characters", 10, len(desc) >= DESC_GOOD,
+         f"description is {len(desc)} characters"),
+        ("desc_keyword", "Main search phrase in the first 150 characters", 10, keyword_in(kw, desc[:150]),
+         f"use '{kw}' in the first sentence"),
+        ("chapters", "Chapters (3 or more, first at 0:00)", 10,
+         len(chapters) >= 3 and chapters[0] in ("0:00", "00:00"), "add timestamped chapters starting at 0:00"),
+        ("hashtags", f"{HASHTAGS[0]}-{HASHTAGS[1]} hashtags", 5, HASHTAGS[0] <= len(hashtags) <= HASHTAGS[1],
+         f"{len(hashtags)} hashtags"),
+        ("tags_budget", f"Tags use {TAGS_MIN_CHARS}-{TAGS_MAX_CHARS} characters", 10,
+         TAGS_MIN_CHARS <= tags_n <= TAGS_MAX_CHARS, f"tags use {tags_n} characters"),
+        ("tags_keyword", "Main search phrase is a tag", 5,
+         any(keyword_in(kw, t) and keyword_in(t, kw) for t in tags) if kw else True, f"add the tag '{kw}'"),
+        ("playlist", "Added to a playlist", 5, bool(meta.get("playlist")), "choose a playlist"),
+        ("truthful", "No false or medical claims", 10, not claims, "remove: " + ", ".join(claims)),
+    ]
+    out = [{"id": i, "label": label, "max": pts, "points": pts if ok else 0, "ok": bool(ok),
+            "tip": "" if ok else tip} for i, label, pts, ok, tip in checks]
+    score = sum(c["points"] for c in out)
+    return {"score": score, "grade": "A" if score >= 90 else "B" if score >= 75 else "C" if score >= 60 else "D",
+            "checks": out}
+
+
+# ── repair ──────────────────────────────────────────────────────────────────────
+
+def _dedupe(items) -> list[str]:
+    seen, out = set(), []
+    for t in items:
+        t = " ".join(str(t).split()).strip(" ,#")
+        if t and t.lower() not in seen and "<" not in t and ">" not in t:
+            seen.add(t.lower())
+            out.append(t)
+    return out
+
+
+def fit_tags(tags: list[str], extra: list[str]) -> list[str]:
+    """Tags filled from *extra* up to the 500-character budget, never over it."""
+    out: list[str] = []
+    for t in _dedupe([*tags, *extra]):
+        t = t[:60]
+        if tag_chars(out + [t]) <= TAGS_MAX_CHARS:
+            out.append(t)
+    return out
+
+
+def _fix_title(title: str, kw: str, length_text: str, subjects: list[str] | None = None) -> str:
+    title = " ".join(title.split())
+    for rx, _ in _FALSE_CLAIMS[:2]:
+        title = " ".join(rx.sub("", title).split())
+    if length_text:                                   # the length goes last, added again below
+        title = re.sub(rf"\s*[|\-]?\s*{re.escape(length_text)}\s*$", "", title, flags=re.I).strip()
+    if length_text and length_text.lower() not in title.lower():
+        title = f"{title} | {length_text}"
+    if kw and not keyword_in(kw, title[:45]):
+        title = f"{kw.title()} - {title}"
+    for subject in subjects or []:                    # too short: name what is really on screen
+        if len(title) >= TITLE_MIN:
+            break
+        head, sep, tail = title.rpartition(" | ")
+        head, tail = (head, tail) if sep else (title, "")
+        longer = f"{head} with {subject.title()}" + (f" | {tail}" if tail else "")
+        if len(longer) <= TITLE_MAX:
+            title = longer
+    while len(title) > TITLE_MAX and " " in title:          # trim from the middle part, keep the length
+        head, _, tail = title.rpartition(" | ")
+        if head and len(tail) < 20:
+            head = head.rsplit(" ", 1)[0]
+            title = f"{head} | {tail}"
+        else:
+            title = title.rsplit(" ", 1)[0]
+    return title.strip(" -|")
+
+
+def complete_metadata(meta: dict, ctx: dict) -> dict:
+    """
+    Fix every rule that can be fixed from facts already known: the length in the title, the keyword up
+    front, false words removed, the keyword in the first lines of the description, a longer description
+    built from the video's real content, hashtags, the tag budget and the playlist. Nothing new is claimed.
+    """
+    meta = dict(meta)
+    kw = primary_keyword(ctx)
+    length_text = ctx.get("length_text") or ""
+    on_screen = [str(x) for x in ctx.get("on_screen") or [] if x]
+    meta["title"] = _fix_title(str(meta.get("title") or ctx.get("theme_label") or ""), kw, length_text,
+                               sorted(on_screen[:6], key=len))
+    desc = str(meta.get("description") or "")
+    for rx, _ in _FALSE_CLAIMS[:2]:
+        desc = rx.sub("", desc)
+    if kw and not keyword_in(kw, desc[:150]):
+        desc = f"{kw[:1].upper()}{kw[1:]} - {length_text or 'a long'} calm, uninterrupted session.\n\n{desc}"
+    if len(desc) < DESC_GOOD:
+        extra = []
+        if on_screen:
+            extra.append("What you will see:\n" + "\n".join(f"- {x[:1].upper()}{x[1:]}" for x in on_screen[:20]))
+        if ctx.get("sound_line"):
+            extra.append(f"What you will hear: {ctx['sound_line']}")
+        uses = ctx.get("uses") or []
+        if uses:
+            extra.append("Perfect for: " + ", ".join(uses) + ".")
+        more = [k for k in ctx.get("keywords") or [] if isinstance(k, str)][1:8]
+        if more:
+            extra.append("You may also be looking for: " + ", ".join(more) + ".")
+        extra.append("How to listen: lower the volume, dim the lights and let the sound play in the background; "
+                     "it stays calm from the first minute to the last, with no sudden changes.")
+        extra.append("If this helps you relax, subscribe and save it to a playlist so it is ready tonight.")
+        head, sep, rest = desc.partition("\n\n")
+        desc = head + "\n\n" + "\n\n".join(extra) + (sep + rest if rest else "")
+    tags_have = _hashtags(desc)
+    if len(tags_have) < HASHTAGS[0]:
+        want = _dedupe([*tags_have, *(ctx.get("hashtags") or []), "#meditation", "#relaxing", "#sleepmusic"])
+        add = [h if h.startswith("#") else "#" + h for h in want if h not in tags_have][:HASHTAGS[0] - len(tags_have)]
+        desc = desc.rstrip() + "\n\n" + " ".join(add)
+    elif len(tags_have) > HASHTAGS[1]:
+        for h in tags_have[HASHTAGS[1]:]:
+            desc = re.sub(rf"(?<!\w){re.escape(h)}(?!\w)\s?", "", desc, count=1)
+    meta["description"] = desc.strip()
+    pool = [*(meta.get("tags") or [])]
+    if kw:
+        pool.insert(0, kw)
+    meta["tags"] = fit_tags(pool, [*(ctx.get("keywords") or []), *(ctx.get("extra_tags") or [])])
+    if not meta.get("playlist") and ctx.get("playlist"):
+        meta["playlist"] = ctx["playlist"]
+    return meta

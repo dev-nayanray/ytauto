@@ -413,18 +413,20 @@ def design(img: Image.Image, label: str, sub: str, badge: str, style: str, serif
 def make_thumbnail(images: list[Path], label: str, sub: str, dest: Path,
                    style: str = "classic", mood: str = "day",
                    scores: dict[str, float] | None = None,
-                   badge: str = "") -> Path:
+                   badge: str = "", cover: Path | None = None) -> Path:
     """
     Generate a 1280x720 YouTube thumbnail under 2 MB.
     *style*: classic | cozy_ambience | scenic_4k | deep_sleep | quran
     *mood*: expected theme mood used by pick_cover when selecting from *images*
     *scores*: optional Vision QA scores keyed by image filename
     *badge*: optional pill text (e.g. '8 HOURS • 4K' or '432 Hz • 8 HRS')
+    *cover*: use this hero picture instead of choosing one from *images*
     """
     from thumb import save_thumbnail_jpeg
     images = [Path(p) for p in (images or []) if Path(p).exists()]
-    if images:
+    if cover is None and images:
         cover = pick_cover(images, mood=mood, scores=scores)
+    if cover is not None and Path(cover).exists():
         img = _cover_crop(Image.open(cover).convert("RGB"))
     else:
         img = Image.new("RGB", (W, H), (30, 38, 66))
@@ -443,3 +445,144 @@ def make_thumbnail(images: list[Path], label: str, sub: str, dest: Path,
     dest.parent.mkdir(parents=True, exist_ok=True)
     save_thumbnail_jpeg(img, dest)
     return dest
+
+
+# ── variants + choosing the strongest ───────────────────────────────────────────
+
+# For each house style, a second layout to test against it.
+_ALT_STYLE = {"cozy_ambience": "deep_sleep", "scenic_4k": "deep_sleep", "deep_sleep": "scenic_4k",
+              "classic": "deep_sleep", "quran": "quran"}
+
+
+def distinct_heroes(images: list[Path], mood: str = "day", scores: dict[str, float] | None = None,
+                    n: int = 3) -> list[Path]:
+    """The *n* best hero pictures that do not look alike (best first)."""
+    from meditation.footage import looks_like, preview_hash
+    scores = scores or {}
+
+    def rank(p: Path) -> float:
+        try:
+            base = score_cover(Image.open(p), mood=mood)
+        except Exception:
+            return -1e9
+        vs = scores.get(p.name)
+        if vs is None and p.stem.endswith(".hero"):
+            vs = scores.get(p.with_name(p.name.replace(".hero", "")).name)
+        return float(vs) * 25.0 + base * 0.35 if vs is not None else base
+
+    out, hashes = [], []
+    for p in sorted(hero_candidates([Path(x) for x in images if Path(x).exists()]), key=rank, reverse=True):
+        try:
+            h = preview_hash(Path(p).read_bytes())
+        except OSError:
+            continue
+        if looks_like(h, hashes):
+            continue
+        out.append(p)
+        hashes.append(h)
+        if len(out) >= n:
+            break
+    return out
+
+
+def make_variants(images: list[Path], label: str, sub: str, out_dir: Path, style: str = "classic",
+                  mood: str = "day", scores: dict[str, float] | None = None, badge: str = "") -> list[dict]:
+    """
+    Three thumbnail designs (thumbnail_v1..3.jpg in *out_dir*): the best hero in the house style, the
+    second-best (different-looking) hero in the house style, and the best hero in a second layout.
+    Returns [{"path", "style", "cover"}].
+    """
+    heroes = distinct_heroes(images, mood=mood, scores=scores, n=2)
+    plans = []
+    if heroes:
+        plans.append((heroes[0], style))
+        if len(heroes) > 1:
+            plans.append((heroes[1], style))
+        alt = _ALT_STYLE.get(style, "deep_sleep")
+        if alt != style:
+            plans.append((heroes[0], alt))
+    else:
+        plans.append((None, style))
+    out = []
+    for k, (cover, st) in enumerate(plans, start=1):
+        dest = Path(out_dir) / f"thumbnail_v{k}.jpg"
+        make_thumbnail(images, label, sub, dest, style=st, mood=mood, scores=scores, badge=badge, cover=cover)
+        out.append({"path": dest, "style": st, "cover": Path(cover).name if cover else None})
+    return out
+
+
+def _small_jpeg_b64(raw_or_path, width: int = 640) -> str:
+    import base64
+    import io
+    im = Image.open(io.BytesIO(raw_or_path) if isinstance(raw_or_path, (bytes, bytearray))
+                    else raw_or_path).convert("RGB")
+    if im.width > width:
+        im = im.resize((width, max(1, int(im.height * width / im.width))), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=82)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def choose_variant(variants: list[dict], title: str, mood: str, s=None, references: list[bytes] | None = None,
+                   slug: str = "") -> tuple[int, str]:
+    """
+    Claude Vision compares the designs (and, when given, the current top thumbnails of the niche) and
+    returns (index of the strongest design, reason). Without Claude: (0, ...) - the best hero in the
+    house style.
+    """
+    if len(variants) < 2:
+        return 0, "only one design"
+    try:
+        from meditation.director import claude_status
+        ok, why = claude_status(s)
+    except Exception:
+        ok, why = False, "unavailable"
+    if not ok:
+        return 0, f"house style (Claude not used: {why})"
+    try:
+        import json
+
+        import anthropic
+        from config import ANTHROPIC_API_KEY
+        content: list = []
+        for ref in (references or [])[:4]:
+            try:
+                content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                            "data": _small_jpeg_b64(ref, 480)}})
+            except Exception:
+                continue
+        n_refs = len(content)
+        for v in variants:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                        "data": _small_jpeg_b64(v["path"])}})
+        schema = {"type": "object", "properties": {
+            "best": {"type": "integer"}, "scores": {"type": "array", "items": {"type": "number"}},
+            "reason": {"type": "string"}}, "required": ["best", "scores", "reason"], "additionalProperties": False}
+        refs_txt = (f"The first {n_refs} images are thumbnails of the most-viewed videos in this niche right now: "
+                    "use them as the bar for what earns clicks. " if n_refs else "")
+        content.append({"type": "text", "text": (
+            f"{refs_txt}The last {len(variants)} images are candidate thumbnails (numbered 1-{len(variants)}) for a "
+            f"calm YouTube video titled '{title}' (mood: {mood}). Judge as a YouTube thumbnail expert: which one "
+            "gets the most clicks from people looking for sleep/relaxation videos while staying calm and premium? "
+            "Weigh: instant readability at small size, a striking but calm hero picture, clean composition, "
+            "text not covering the subject, colours that stand out in the feed, and a match to the title. "
+            "best = the number (1-based) of the strongest candidate; scores = 0-10 for each candidate in order.")})
+        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        model = getattr(s, "claude_model", "") or "claude-opus-5-5"
+        resp = client.beta.messages.create(
+            model=model, max_tokens=600, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+            output_config={"format": {"type": "json_schema", "schema": schema}},
+            messages=[{"role": "user", "content": content}])
+        try:
+            from cost_tracker import log_usage
+            log_usage("meditation_thumbnail", resp.model, resp.usage.input_tokens, resp.usage.output_tokens, slug=slug)
+        except Exception:
+            pass
+        texts = [b.text for b in resp.content if b.type == "text" and b.text.strip()]
+        ans = json.loads(texts[-1]) if texts else {}
+        best = int(ans.get("best") or 1) - 1
+        if not 0 <= best < len(variants):
+            return 0, "house style (unreadable answer)"
+        return best, str(ans.get("reason") or "")[:300]
+    except Exception as exc:
+        return 0, f"house style (vision pick failed: {type(exc).__name__})"
