@@ -56,6 +56,9 @@ class MeditationSettings:
     scenes_per_video: int = 4
     scenic_clips_count: int = 20         # different real clips per video (4-40); a stock clip is never reused
     vision_verify: bool = True           # verify footage previews with Claude Vision + mood heuristics
+    parallax_3d: str = "auto"            # 3D camera move on real footage: off | auto (still-camera clips) | all
+    parallax_strength: float = 1.0       # how far the 3D camera moves (0.3-2.0)
+    parallax_max_clips: int = 6          # most clips per video that get it (about 1-4 min of rendering each)
     color_grade: bool = True             # apply unified cinematic color grading per theme
     sleep_dim_minutes: int = 0           # 0 = off; gradually dim screen over first N minutes
     black_screen_after: int = 0          # 0 = off; fade smoothly to black screen after N minutes
@@ -190,6 +193,12 @@ class MeditationSettings:
             problems.append("music_avoid_recent must be 0-100")
         if self.max_cost_per_video_usd < 0 or self.ai_music_price_per_min < 0 or self.ai_sfx_cost_usd < 0:
             problems.append("costs and budgets cannot be negative")
+        if self.parallax_3d not in ("off", "auto", "all"):
+            problems.append("parallax_3d must be off, auto or all")
+        if not 0.3 <= self.parallax_strength <= 2.0:
+            problems.append("parallax_strength must be 0.3-2.0")
+        if not 0 <= self.parallax_max_clips <= 40:
+            problems.append("parallax_max_clips must be 0-40")
         if not 0 <= self.min_seo_score <= 100:
             problems.append("min_seo_score must be 0-100")
         if not 4 <= self.scenic_clips_count <= 40:

@@ -152,7 +152,7 @@ def quality_report(out_dir: Path, s, plan: dict | None, meta: dict | None, thumb
         clips.append({"shot": int(k) + 1, "source": c.get("source"), "width": c.get("width"),
                       "height": c.get("height"), "native": int(c.get("height") or 0) >= s.height
                       or bool(c.get("local_path")), "vision_score": c.get("vision_score"),
-                      "subject": describe_choice(c)})
+                      "subject": describe_choice(c), "parallax_3d": bool(c.get("parallax"))})
     video = out_dir / "video.mp4"
     final = {}
     if video.exists():
@@ -169,6 +169,7 @@ def quality_report(out_dir: Path, s, plan: dict | None, meta: dict | None, thumb
     report = {
         "clips": clips,
         "summary": {"clips": len(clips), "native_resolution": sum(c["native"] for c in clips),
+                    "parallax_3d": sum(c["parallax_3d"] for c in clips),
                     "avg_vision_score": round(sum(scores) / len(scores), 1) if scores else None,
                     "target": f"{s.width}x{s.height}", "bitrate_cap_mbps": s.effective_maxrate_mbps},
         "final": final,
@@ -339,7 +340,8 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
                     clips, previews, credits = got.clips, got.previews, got.credits
                     preview_scores = got.scores
                     sources = got.sources or ["pexels_video"]
-                    prog.done("motion", f"{len(got.previews)} verified scene(s)")
+                    prog.done("motion", f"{len(got.previews)} verified scene(s)"
+                              + (f", {got.parallax} with 3D camera move" if getattr(got, "parallax", 0) else ""))
                 except med_footage.FootageUnavailable as exc:
                     logger.warning(f"Quran background footage unavailable ({exc}) — using animated scenes")
                     clips = _render_scenes(plan, work, slug, _check_stop)
@@ -397,7 +399,9 @@ def run_one(theme: str | None = None, minutes: float | None = None, dry_run: boo
                         clips, previews, credits = got.clips, got.previews, got.credits
                         preview_scores = got.scores
                         sources, mode_used = got.sources or ["pexels_video"], "footage"
-                        prog.done("motion", f"{len(got.previews)} verified clips: " + ", ".join(got.queries[:5]))
+                        prog.done("motion", f"{len(got.previews)} verified clips"
+                                  + (f" ({got.parallax} in 3D)" if getattr(got, "parallax", 0) else "")
+                                  + ": " + ", ".join(got.queries[:5]))
                     except med_footage.FootageUnavailable as exc:
                         logger.warning(f"Real footage unavailable ({exc}) — using animated scenes instead")
             if mode_used == "animated":

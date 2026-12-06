@@ -55,7 +55,7 @@ def test_quality_report_lists_every_clip_and_the_scores(tmp_path):
     s.apply_resolution()
     rep = pipeline.quality_report(d, s, {"review": {"score": 91}, "place": "Lofoten"}, {"seo_score": 100},
                                   {"file": "thumbnail_v2.jpg", "reason": "bold"})
-    assert rep["summary"] == {"clips": 2, "native_resolution": 1, "avg_vision_score": 8.0,
+    assert rep["summary"] == {"clips": 2, "native_resolution": 1, "parallax_3d": 0, "avg_vision_score": 8.0,
                               "target": "3840x2160", "bitrate_cap_mbps": 20.0}
     assert rep["clips"][0]["subject"] == "frozen lake at dawn" and rep["clips"][1]["subject"] == "pines"
     assert rep["script"] == {"score": 91} and rep["seo_score"] == 100 and rep["thumbnail"]["file"] == "thumbnail_v2.jpg"

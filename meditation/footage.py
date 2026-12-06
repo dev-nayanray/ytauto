@@ -136,6 +136,7 @@ class FootageResult:
     queries: list[str] = field(default_factory=list)
     scores: dict[str, float] = field(default_factory=dict)  # preview filename -> quality score (0..10)
     sources: list[str] = field(default_factory=list)
+    parallax: int = 0                           # clips that got the 3D camera move
 
 
 def api_key() -> str:
@@ -1065,6 +1066,20 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
                 logger.warning(f"Footage {i + 1} failed ({type(exc).__name__}: {exc}) — trying another clip")
                 drop(i, choice, f"{type(exc).__name__}: {exc}", permanent=False)
                 continue
+            # 3D camera move (depth parallax) on still-camera clips, up to parallax_max_clips per video
+            if getattr(s, "parallax_3d", "off") in ("auto", "all"):
+                from meditation import parallax
+                known = loop.with_suffix(".3d.json").exists()
+                if known or parallax.applied_count(fdir) < int(getattr(s, "parallax_max_clips", 6) or 0):
+                    info = parallax.apply(loop, s, length, check_stop,
+                                          frame_source=raw if raw.exists() else None)
+                    if info is not None:
+                        choice["parallax"] = bool(info.get("applied"))
+                        if str(i) in cache:
+                            cache[str(i)]["parallax"] = choice["parallax"]
+                            save()
+                        if prev.exists() and info.get("applied") and not known:
+                            prev.unlink()
             still(loop, prev, at=min(4.0, length / 3))
             # the finished loop (with its colour grade) must still be a picture, not a black frame
             graded = None
@@ -1089,6 +1104,7 @@ def collect_footage(plan: dict, theme: dict, work: Path, s, check_stop=None, see
         res.previews.append(loop.with_suffix(".jpg"))
         res.credits.append(choice["credit"])
         res.queries.append(choice["query"])
+        res.parallax += bool(choice.get("parallax"))
         res.scores[loop.with_suffix(".jpg").name] = float(choice.get("vision_score") or 6.0)
         src_name = choice.get("source") or "pexels_video"
         if src_name not in res.sources:

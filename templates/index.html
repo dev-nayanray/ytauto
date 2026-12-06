@@ -6415,6 +6415,12 @@
                 <option value="unlisted">Unlisted</option><option value="private">Private</option></select></label>
             <label style="color:var(--text-3);">Channel name<input type="text" x-model="medSet.channel_name" class="input-field w-full mt-1"></label>
             <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.vision_verify"> Vision AI clip QA</label>
+            <label style="color:var(--text-3);" title="A depth map turns real footage into a slow 3D camera move (runs on this PC, free). Auto = only clips filmed from a still camera.">🎥 3D parallax on footage
+              <select x-model="medSet.parallax_3d" class="input-field w-full mt-1">
+                <option value="auto">Auto (still-camera clips)</option><option value="all">Every clip with depth</option>
+                <option value="off">Off</option></select></label>
+            <label style="color:var(--text-3);">3D strength (0.3-2)<input type="number" min="0.3" max="2" step="0.1" x-model.number="medSet.parallax_strength" class="input-field w-full mt-1"></label>
+            <label style="color:var(--text-3);" title="Each 3D clip takes about 1-4 minutes to render">3D clips per video<input type="number" min="0" max="40" x-model.number="medSet.parallax_max_clips" class="input-field w-full mt-1"></label>
             <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.color_grade"> Cinematic color grade</label>
             <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.generate_short"> Auto 9:16 Short</label>
             <label class="flex items-center gap-2" style="color:var(--text-3);"><input type="checkbox" x-model="medSet.auto_playlist"> Auto-assign Playlist</label>

@@ -157,6 +157,14 @@ python desktop.py --autostart on     # start with the computer, hidden in the tr
 python desktop.py --uninstall        # remove shortcuts and autostart
 ```
 
+### 3D parallax on meditation footage
+
+Real clips filmed from a still camera get a slow 3D camera move: a depth model (Depth Anything V2 Small,
+free, runs on your PC; downloaded once, about 100 MB) works out what is near and far, and the picture is
+re-drawn so near things shift more than far things. The move repeats exactly over each loop, so loops stay
+seamless. Drone and panning shots are left as they are. Meditation Studio → Settings: **3D parallax**
+(Auto / Every clip / Off), **3D strength** and **3D clips per video** (each takes about 1-4 minutes to render).
+
 ### Daily meditation schedule
 
 **Schedule** page: up to 6 runs a day, each with its own time, weekdays, length,
