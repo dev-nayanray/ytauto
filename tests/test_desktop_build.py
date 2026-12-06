@@ -69,7 +69,8 @@ def test_home_folder(monkeypatch, tmp_path):
 
 def test_secrets_and_user_data_never_ship():
     for rel in (".env", "token.json", "client_secrets.json", "token_meditation.json", "tokens/UC1.json",
-                "data/ytauto.db", "tests/test_x.py", ".github/workflows/a.yml", "desktop_build/build.py"):
+                "data/ytauto.db", "tests/test_x.py", ".github/workflows/a.yml", "desktop_build/build.py",
+                ".claude/CHANNEL-IDENTITY.md", "log.txt"):
         assert not build.shippable(rel), rel
     assert build.shippable("config.py") and build.shippable("templates/index.html")
 

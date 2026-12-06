@@ -34,7 +34,7 @@ IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
 
 # never shipped, even when tracked: tests, CI, build tooling, server-only files
-SKIP_PREFIXES = ("tests/", ".github/", "desktop_build/", "examples/")
+SKIP_PREFIXES = ("tests/", ".github/", "desktop_build/", "examples/", ".claude/")  # .claude = private channel notes
 SKIP_FILES = {"Dockerfile", "docker-entrypoint.sh", ".dockerignore", "requirements-ci.txt", ".gitignore",
               "pytest.ini", "ruff.toml"}
 SECRET_NAMES = {".env", "token.json", "client_secrets.json", "token_meditation.json"}
@@ -62,7 +62,7 @@ def shippable(rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1]
     if rel.startswith(SKIP_PREFIXES) or rel in SKIP_FILES or name in SECRET_NAMES:
         return False
-    if rel.startswith("tokens/") or rel.startswith("data/") or name.endswith((".mp4", ".log")):
+    if rel.startswith("tokens/") or rel.startswith("data/") or name.endswith((".mp4", ".log", ".db")) or name.startswith("log.txt"):
         return False
     return (ROOT / rel).is_file()
 
