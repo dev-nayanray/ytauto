@@ -4,7 +4,8 @@ Build the downloadable ytauto Studio app for the computer this runs on.
     python desktop_build/build.py            # Windows: installer .exe + portable .zip / Mac: .dmg
     python desktop_build/build.py --no-ffmpeg   # skip bundling ffmpeg (then it must be installed)
 
-Needs: pip install -r requirements-app.txt pyinstaller   (a clean virtual env keeps the app small).
+Needs Python 3.10+ and: pip install -r requirements-app.txt pyinstaller (a clean virtual env keeps the app small).
+On a Mac just run: bash desktop_build/build_mac.sh   (finds Python 3.10+, makes the env, builds).
 Output goes to desktop_build/dist/. GitHub Actions builds Windows + Mac (Apple Silicon and Intel) the
 same way: .github/workflows/desktop-app.yml.
 
@@ -239,11 +240,38 @@ def package_mac(built: Path) -> list[Path]:
     return [dmg]
 
 
+MIN_PYTHON = (3, 10)
+
+
+def check_python(version=None, executable: str | None = None) -> str | None:
+    """Why this Python cannot build the app, or None when it can."""
+    version = tuple(version or sys.version_info)[:2]
+    executable = executable or sys.executable
+    if version < MIN_PYTHON:
+        hint = ("install Python 3.12 from https://www.python.org/downloads/macos/ and run:\n"
+                "    bash desktop_build/build_mac.sh" if IS_MAC else
+                "install Python 3.12 from https://www.python.org/downloads/ and build from a fresh virtual env.")
+        return (f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is needed to build ytauto Studio.\n"
+                f"This is Python {version[0]}.{version[1]} ({executable}).\n"
+                f"Apple's built-in Python 3.9 cannot install the app's libraries: {hint}")
+    try:
+        import PyInstaller  # noqa: F401
+    except ImportError:
+        return ("PyInstaller is not installed in this Python. Run:\n"
+                "    python -m pip install --upgrade pip\n"
+                "    python -m pip install -r requirements-app.txt pyinstaller"
+                + ("\nor simply: bash desktop_build/build_mac.sh" if IS_MAC else ""))
+    return None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--no-ffmpeg", action="store_true", help="do not bundle ffmpeg")
     ap.add_argument("--skip-smoke", action="store_true", help="do not run the built app once")
     args = ap.parse_args()
+    problem = check_python()
+    if problem:
+        sys.exit("\n" + problem + "\n")
     DIST.mkdir(parents=True, exist_ok=True)
     stage()
     if not args.no_ffmpeg:

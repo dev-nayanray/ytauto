@@ -90,6 +90,19 @@ def test_shipped_files_cover_the_app():
     assert not [f for f in files if Path(f).name in build.SECRET_NAMES]
 
 
+def test_build_stops_early_on_apples_old_python():
+    problem = build.check_python((3, 9), "/Library/Developer/CommandLineTools/usr/bin/python3")
+    assert problem and "3.10" in problem and "3.9" in problem
+    ok = build.check_python((3, 12), "/x/python3")
+    assert ok is None or "PyInstaller" in ok                  # 3.12 passes; only a missing PyInstaller is left
+
+
+def test_mac_build_script_is_valid():
+    script = Path(__file__).resolve().parent.parent / "desktop_build" / "build_mac.sh"
+    text = script.read_text(encoding="utf-8")
+    assert "requirements-app.txt pyinstaller" in text and "(3, 10)" in text and "\r\n" not in text
+
+
 def test_installed_app_shortcuts_point_at_the_app(monkeypatch, tmp_path):
     import desktop
     monkeypatch.setattr(desktop, "FROZEN", True)

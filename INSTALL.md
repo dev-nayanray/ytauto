@@ -72,6 +72,20 @@ The app's folder is here:
 
 Uninstalling keeps your data folder. Delete that folder yourself to remove everything.
 
+## Build the Mac app yourself
+
+Use this when no `.dmg` is on the Releases page yet.
+
+1. Install **Python 3.12** from https://www.python.org/downloads/macos/ (the "macOS 64-bit universal2 installer"). Do not use the `python3` that comes with macOS: it is Python 3.9 and cannot install the app's libraries.
+2. Close Terminal, open it again, then run:
+   ```
+   cd ~/ytauto
+   git pull
+   rm -rf .venv .venv-build
+   bash desktop_build/build_mac.sh
+   ```
+3. The build takes 5–15 minutes. When it finishes, Finder opens `desktop_build/dist` with `ytauto-Studio-…-mac-apple-silicon.dmg` (or `-mac-intel.dmg`). Install it as in step 2 above.
+
 ## Problems
 
 - **"ytauto Studio could not start":** another copy is probably running. Quit it from the tray (Windows) or the Dock (Mac), then open the app again. The full error is saved in `data/desktop_error.log` and `data/app.log` in the app's folder.

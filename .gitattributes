@@ -1,3 +1,4 @@
 # Each system needs its own line endings in the double-click start files.
 *.bat       text eol=crlf
 *.command   text eol=lf
+*.sh        text eol=lf
