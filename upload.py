@@ -34,6 +34,7 @@ in the public API itself. Playlists and posting (non-pinned) comments ARE
 real API resources and are implemented below.
 """
 import json
+import os
 import logging
 
 from jsonio import atomic_write_text as _atomic_write_text
@@ -123,17 +124,51 @@ def workspace_token_file() -> Path | None:
 WEB_CLIENT_REDIRECT = "http://localhost:8090/"
 
 
-def _loopback_redirect(uris) -> tuple[str, int, bool] | None:
-    """(host, port, trailing_slash) of the first http://localhost|127.0.0.1:<port> redirect URI."""
+def _loopback_redirects(uris) -> list[tuple[str, int, bool]]:
+    """(host, port, trailing_slash) of every http://localhost|127.0.0.1:<port> redirect URI, in order."""
     from urllib.parse import urlparse
+    found = []
     for uri in uris or []:
         try:
             u = urlparse(str(uri))
+            port = u.port
         except Exception:
             continue
-        if u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1") and u.port                 and u.path in ("", "/"):
-            return u.hostname, u.port, str(uri).endswith("/")
-    return None
+        if u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1") and port and u.path in ("", "/"):
+            found.append((u.hostname, port, str(uri).endswith("/")))
+    return found
+
+
+def _loopback_redirect(uris) -> tuple[str, int, bool] | None:
+    found = _loopback_redirects(uris)
+    return found[0] if found else None
+
+
+def _login_port_free(port: int) -> bool:
+    """Can the login listener take *port*? False while ytauto's own dashboard or another program holds it."""
+    import socket
+    for host in ("127.0.0.1", "localhost"):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "nt":
+                s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
+            s.bind((host, port))
+        except OSError:
+            return False
+        finally:
+            s.close()
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.3)
+    try:
+        return s.connect_ex(("127.0.0.1", port)) != 0    # something answering there = taken
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
+class LoginPortBusy(OSError):
+    """The Google login listener could not take its port."""
 
 
 def oauth_client_info(data: dict | None = None) -> dict:
@@ -169,7 +204,20 @@ def oauth_client_info(data: dict | None = None) -> dict:
                 "console_url": None, "message": "ready (Desktop app client)"}
     console_url = ("https://console.cloud.google.com/apis/credentials/oauthclient/"
                    f"{inner['client_id']}" + (f"?project={inner['project_id']}" if inner.get("project_id") else ""))
-    redirect = _loopback_redirect(inner.get("redirect_uris"))
+    candidates = _loopback_redirects(inner.get("redirect_uris"))
+    free = [r for r in candidates if _login_port_free(r[1])]
+    redirect = free[0] if free else None
+    if redirect is None and candidates:
+        listed_8090 = [r for r in candidates if r[1] == 8090]
+        if listed_8090:                         # registered, just busy right now (a login still open)
+            redirect = listed_8090[0]
+        else:
+            busy = ", ".join(f"http://{h}:{p}/" for h, p, _ in candidates)
+            return {"ok": True, "kind": kind, "redirect": ("localhost", 8090, True),
+                    "needs_redirect_setup": True, "console_url": console_url,
+                    "message": (f"Web client saved, but its login address ({busy}) is a port ytauto Studio or another "
+                                f"program already uses. One step left in Google Cloud: add {WEB_CLIENT_REDIRECT} "
+                                "under 'Authorized redirect URIs' of this client and press Save.")}
     if redirect is None:
         # The JSON lists no localhost redirect. Google only checks its own copy of the
         # client, so adding WEB_CLIENT_REDIRECT there is enough — no re-download needed.
@@ -220,8 +268,18 @@ def run_login(scopes: list):
     extra = {"prompt": "select_account consent", "access_type": "offline"}
     if info["redirect"]:      # Web client: must use its registered redirect URI exactly
         host, port, slash = info["redirect"]
-        return flow.run_local_server(host=host, port=port, redirect_uri_trailing_slash=slash,
-                                     open_browser=True, timeout_seconds=180, **extra)
+        try:
+            return flow.run_local_server(host=host, port=port, redirect_uri_trailing_slash=slash,
+                                         open_browser=True, timeout_seconds=180, **extra)
+        except OSError as exc:
+            if isinstance(exc, LoginPortBusy) or exc.errno not in (48, 98, 10048)                     and "in use" not in str(exc).lower():
+                raise
+            raise LoginPortBusy(
+                f"Port {port} is busy, so the Google login (http://{host}:{port}/) cannot start. "
+                + ("Another Google login is probably still open: close that browser tab, wait a minute and try again."
+                   if port == 8090 else
+                   f"Add {WEB_CLIENT_REDIRECT} under 'Authorized redirect URIs' of your OAuth client in Google Cloud "
+                   "Console, press Save, wait 5 minutes, then try again.")) from exc
     return flow.run_local_server(port=0, timeout_seconds=180, **extra)
 
 

@@ -124,8 +124,10 @@ def _login_error(exc: Exception) -> str:
     if "NoneType" in msg or "timed out" in msg.lower() or "authorization_response" in msg:
         return ("The Google login was not completed within 3 minutes (the browser tab was closed, or Google showed "
                 "an error page such as redirect_uri_mismatch or access blocked). Fix that, then try again.")
+    if type(exc).__name__ == "LoginPortBusy":
+        return msg
     if "10048" in msg or "Address already in use" in msg:
-        return "Port 8090 is busy — another Google login window is still open. Close it, wait a minute, try again."
+        return "The Google login port is busy — another Google login window is still open. Close it, wait a minute, try again."
     if "access_denied" in msg:
         return ("Google refused access. In Google Cloud → OAuth consent screen → Test users, add the Google account "
                 "you signed in with, then try again.")

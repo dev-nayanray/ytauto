@@ -492,8 +492,10 @@ async def meditation_connect() -> JSONResponse:
             msg = (f"Google did not send the login back (redirect_uri_mismatch). Open {sec.get('console_url')} , "
                    f"add exactly {sec.get('redirect_uri')} (with the / at the end) under 'Authorized redirect URIs', "
                    "Save, wait ~5 minutes, then press Connect channel again.")
+        elif type(exc).__name__ == "LoginPortBusy":
+            pass                                   # already says which port and what to do
         elif "Address already in use" in msg or "10048" in msg:
-            msg = "Port 8090 is busy (another login window still open?). Close it and try again."
+            msg = "The Google login port is busy (another login window still open?). Close it and try again."
         elif "access_denied" in msg or "403" in msg:
             msg += (" - In Google Cloud Console > OAuth consent screen, add your Google account under "
                     "'Test users' (or publish the app), then try again.")

@@ -590,3 +590,44 @@ def test_stop_right_after_research_keeps_the_research_for_the_resume(s, monkeypa
     second = pipeline.run_one(s=s)
     assert researched == ["med_research"] and scripted == [first.slug]   # research reused, not paid again
     assert second.state == "failed" and second.slug == first.slug
+
+
+def test_login_never_uses_a_port_the_app_already_holds():
+    """A Web client whose only redirect is http://127.0.0.1:8000/ while ytauto Studio runs on 8000 (seen on a Mac)."""
+    import socket
+    import upload
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen(1)
+    busy = held.getsockname()[1]
+    try:
+        client = {"web": {"client_id": "a", "client_secret": "b", "redirect_uris": [f"http://127.0.0.1:{busy}/"]}}
+        info = upload.oauth_client_info(client)
+        assert info["ok"] and info["needs_redirect_setup"] and info["redirect"] == ("localhost", 8090, True)
+        assert str(busy) in info["message"] and "http://localhost:8090/" in info["message"]
+        free = socket.socket()
+        free.bind(("127.0.0.1", 0))
+        spare = free.getsockname()[1]
+        free.close()
+        client["web"]["redirect_uris"].append(f"http://localhost:{spare}/")
+        info = upload.oauth_client_info(client)                    # a second, free address is used instead
+        assert info["redirect"] == ("localhost", spare, True) and not info["needs_redirect_setup"]
+    finally:
+        held.close()
+
+
+def test_busy_login_port_error_names_the_port(monkeypatch):
+    import upload
+    from web import channel_seo
+    monkeypatch.setattr(upload, "_check_secrets_type", lambda: {"redirect": ("127.0.0.1", 8000, True)})
+    monkeypatch.setattr(upload.YOUTUBE_CLIENT_SECRETS.__class__, "exists", lambda self: True)
+
+    class Flow:
+        def run_local_server(self, **k):
+            raise OSError(48, "Address already in use")
+    import google_auth_oauthlib.flow as gflow
+    monkeypatch.setattr(gflow.InstalledAppFlow, "from_client_secrets_file", classmethod(lambda cls, *a, **k: Flow()))
+    with pytest.raises(upload.LoginPortBusy) as err:
+        upload.run_login(["x"])
+    msg = channel_seo._login_error(err.value)
+    assert "Port 8000" in msg and "http://localhost:8090/" in msg and "8090 is busy" not in msg
